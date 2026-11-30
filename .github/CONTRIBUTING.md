@@ -64,7 +64,7 @@
 
 ## 測試與檢查
 
-目前沒有自動執行測試的 CI，請在送出 Pull Request 前先在本機執行下列檢查，並在 Pull Request 說明中列出結果。
+推到 `New` 或對 `New` 開 Pull Request 時，GitHub Actions 的 [CI](workflows/ci.yml) 會跑後端測試、前端的 lint、單元測試、型別檢查與建置，並建置兩個 Docker 映像。送出 Pull Request 前，也請先在本機執行下列檢查，並在 Pull Request 說明中列出結果。
 
 **後端**：
 
@@ -105,7 +105,7 @@ bun x tsc --noEmit
 
 - **中英雙語**：README、CHANGELOG、`docs/`、ADR 與本文件都有 `_en` 結尾的英文版，修改時兩份一起更新。
 - **變更紀錄**：在 `CHANGELOG.md` 與 `CHANGELOG_en.md` 的 `[Unreleased]` 記下變更，分類沿用 Keep a Changelog（新增、變更、移除、修正、安全性）。
-- **版本號**：`backend/app/__init__.py` 的 `__version__` 與 `frontend/package.json` 的 `version` 在發行時由維護者更新，Pull Request 不需要修改。
+- **版本號**：`backend/app/__init__.py` 的 `__version__` 與 `frontend/package.json` 的 `version` 在發行時由維護者更新，Pull Request 不需要修改。維護者推送 `vX.Y.Z` 標籤後，[發行流程](workflows/release.yml)會先跑完整 CI，確認標籤與 `__version__` 一致，再以兩份 CHANGELOG 該版的內容建立 GitHub Release。
 - **臺灣用語**：使用者看得到的文字使用臺灣繁體中文用語，例如使用者名稱、電子郵件、權杖、字元。
 - **介紹頁同步**：介紹頁的互動示範在瀏覽器端重現後端規則。修改下列檔案（在 `backend/app/` 底下）的規則時，請同步更新 `site/index.html` 與 `site/main.js`：
   - `rag/research_session.py`：引用配號、網址來源限制

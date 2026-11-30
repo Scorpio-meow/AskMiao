@@ -11,6 +11,7 @@
 [繁體中文](README.md) | [English](README_en.md)
 
 [![Version](https://img.shields.io/badge/version-8.14.3-2563eb?style=flat)](CHANGELOG.md)
+[![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-19.3-61DAFB?style=flat&logo=react&logoColor=black)](https://react.dev/)

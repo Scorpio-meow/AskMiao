@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [New]
+  pull_request:
+    branches: [New]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ENABLE_WEB_SEARCH: "true"
+      CONVERSATION_HISTORY_MESSAGES: "6"
+      LOG_DIR: logs
+      SKILLS_DIR: data/skills
+      RRF_K: "60"
+      RERANK_RELEVANCE_THRESHOLD: "0.2"
+      WEB_FETCH_ALLOWED_DOMAINS: "*"
+      BLOCK_WEB_TOOLS_AFTER_KB: "true"
+      DOMAIN_PROFILE_PATH: config/domain_profile.json
+      ALLOW_REGISTRATION: "false"
+      LOGIN_MAX_FAILURES_PER_ACCOUNT: "5"
+      LOGIN_MAX_FAILURES_PER_ADDRESS: "20"
+      LOGIN_FAILURE_WINDOW_SECONDS: "900"
+      LOGIN_LOCKOUT_SECONDS: "900"
+      HOST: 127.0.0.1
+      RELOAD: "false"
+      COOKIE_SECURE: "false"
+      ENABLE_API_DOCS: "false"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache pip downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('backend/requirements.txt') }}
+          restore-keys: pip-${{ runner.os }}-
+
+      - name: Cache Hugging Face models
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-${{ hashFiles('backend/app/core/config.py') }}
+          restore-keys: hf-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: |
+          TORCH_VERSION="$(grep -m1 -oP '^torch==\K[0-9.]+' requirements.txt)"
+          pip install "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cpu
+          python ../deploy/filter_requirements.py --keep-tests < requirements.txt > "$RUNNER_TEMP/requirements.ci.txt"
+          pip install -r "$RUNNER_TEMP/requirements.ci.txt"
+
+      - name: Prepare test settings
+        run: |
+          echo "DATABASE_URL=sqlite:///$RUNNER_TEMP/askmiao-test.db" >> "$GITHUB_ENV"
+          key="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          echo "::add-mask::$key"
+          echo "TOOL_SECRETS_KEY=$key" >> "$GITHUB_ENV"
+
+      - name: Run pytest
+        run: python -m pytest -p no:cacheprovider
+
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun run test --run
+
+      - name: Type check
+        run: bun x tsc --noEmit
+
+      - name: Build
+        run: bun run build
+
+  docker:
+    name: Docker images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build backend image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile.backend
+          tags: askmiao-backend:ci
+          push: false
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile.frontend
+          tags: askmiao-web:ci
+          push: false
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web

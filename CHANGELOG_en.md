@@ -57,6 +57,13 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **CI and release workflows on GitHub Actions**:
+  - Pushes to `New` and pull requests against `New` run the [CI](.github/workflows/ci.yml): backend tests (on a throwaway SQLite database), frontend lint, unit tests, type check, and build, plus builds of both Docker images.
+  - Pushing a `vX.Y.Z` tag runs the [release workflow](.github/workflows/release.yml), which runs the same CI, checks that the tag matches the version in `backend/app/__init__.py`, and creates a GitHub Release from that version's entries in both changelogs.
+  - The README shows a CI status badge.
+
 ## [8.14.3] - 2026-11-30
 
 ### Fixed

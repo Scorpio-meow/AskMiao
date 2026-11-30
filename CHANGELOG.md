@@ -57,6 +57,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **GitHub Actions 的 CI 與發行流程**：
+  - 推到 `New` 或對 `New` 開 Pull Request 時，[CI](.github/workflows/ci.yml) 會跑後端測試（用暫存的 SQLite）、前端的 lint、單元測試、型別檢查與建置，並建置兩個 Docker 映像。
+  - 推送 `vX.Y.Z` 標籤時，[發行流程](.github/workflows/release.yml)會先跑同一套 CI，確認標籤與 `backend/app/__init__.py` 的版本一致，再以兩份 CHANGELOG 該版的內容建立 GitHub Release。
+  - README 加上 CI 狀態徽章。
+
 ## [8.14.3] - 2026-11-30
 
 ### Fixed
