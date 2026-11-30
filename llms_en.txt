@@ -19,6 +19,7 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [backend/app/rag/research_session.py](backend/app/rag/research_session.py): per-question citation numbers, `web_fetch` URL provenance, web tools disabled after knowledge-base reads, untrusted-data wrapping
 - [backend/app/prompts.py](backend/app/prompts.py): every piece of text sent to the model: the system prompt, tool and parameter descriptions, tool result and attachment wrapping, and the prompts for document summaries, OCR, and connection tests
 - [backend/app/rag/agent.py](backend/app/rag/agent.py): the ResearchAgent's system prompt assembly, tool loop, and streaming events
+- [backend/app/rag/agent_mode.py](backend/app/rag/agent_mode.py): agent mode's plan (`update_plan`), questions, and subagents (`delegate_research`)
 - [backend/app/rag/tools.py](backend/app/rag/tools.py): built-in tools plus registration and execution of custom API / MCP tools, `approval_requirement()`
 - [backend/app/rag/web_pages.py](backend/app/rag/web_pages.py): reading web pages (SSRF, content type), cutting passages, and picking relevant ones with BM25, shared by `web_search` and `web_fetch`
 - [backend/app/rag/tool_approval.py](backend/app/rag/tool_approval.py): `ToolApprovalBroker`, in-chat approval for tools with side effects (ADR-0006)
@@ -56,7 +57,7 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [backend/requirements.in](backend/requirements.in): the backend's direct dependencies; `requirements.txt` is generated from it with `uv pip compile`, pinning versions and hashes
 - [backend/docker-compose.yml](backend/docker-compose.yml) and [backend/init-app-role.sh](backend/init-app-role.sh): optional PostgreSQL 17; needs `POSTGRES_PASSWORD`, `POSTGRES_APP_USER`, and `POSTGRES_APP_PASSWORD`, and the backend connects as a non-superuser
 - [backend/app/__init__.py](backend/app/__init__.py): the backend version `__version__`
-- [deploy/](deploy/): Docker Compose deployment (PostgreSQL, backend, nginx frontend); `gen-env.sh` writes `deploy/.env`; steps in [docs/deployment_en.md](docs/deployment_en.md)
+- [deploy/](deploy/): Docker Compose deployment (PostgreSQL, backend, nginx frontend, SearXNG); `gen-env.sh` writes `deploy/.env` and `searxng/settings.yml` configures SearXNG; steps in [docs/deployment_en.md](docs/deployment_en.md)
 
 ### Frontend
 
@@ -72,15 +73,17 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [frontend/src/components/ui/](frontend/src/components/ui/): the component library built on the native `<dialog>` and ARIA
 - [frontend/src/components/FilePreviewPanel.tsx](frontend/src/components/FilePreviewPanel.tsx): the file preview side panel (to the right of the conversation on the chat page, docked to the right edge on the knowledge base page, resizable by dragging), which lays out the backend's preview JSON with React components and puts web page files in a `sandbox="allow-scripts"` iframe (edge to edge, with a desktop layout switch and a source tab)
 
-### Intro site
+### Intro site and releases
 
 - [site/](site/): the static GitHub Pages site; the interactive demos in `site/main.js` reproduce backend rules in the browser
+- [.github/workflows/](.github/workflows/): `ci.yml` runs the backend tests, frontend checks and build, and the two Docker images; `release.yml` runs CI after a `vX.Y.Z` tag is pushed and creates a GitHub Release if it passes; `deploy-pages.yml` deploys `site/`
+- [.github/scripts/](.github/scripts/): `release_notes.py` takes a release's entries from both changelogs as the release notes, and `stamp_site.py` stamps version information onto the intro site when it is deployed
 
 ## System constraints
 
 1. **chunk_id is the only key for chunks**: `rag_chunks`, FAISS, and BM25 are always matched by chunk_id. Add and delete chunks through the `HybridContextualRAG` methods, which update all three under `vector_store.lock`; embeddings are computed outside the lock, so keep slow work out of it; searches and writes run in worker threads via `asyncio.to_thread`.
 2. **Bump `TOKENIZER_RULES_VERSION` when tokenization rules change**: a signature mismatch triggers an automatic BM25 rebuild, and read-only evaluation refuses to run.
-3. **New settings have no hard-coded defaults**: add new settings as required, put example values in `backend/.env.example`, and update `docs/configuration.md` (both languages), the README list of required settings, and the environment variable list under "Verification".
+3. **New settings have no hard-coded defaults**: add new settings as required, put example values in `backend/.env.example`, and update `docs/configuration.md` (both languages), and the environment variable list under "Verification".
 4. **Tool results are untrusted data**: wrap them with `ResearchSession.wrap_tool_output()` before they reach the model; when adding a built-in tool, decide in `ResearchSession.record_tool_output()` whether it gets citation numbers and counts as a URL source.
 5. **Three limits on web tools**: `web_fetch` goes through `ResearchSession.refuse_tool_call()` (URL provenance, `BLOCK_WEB_TOOLS_AFTER_KB`), then `is_web_fetch_domain_allowed()` and SSRF validation. Result pages that `web_search` reads on its own also pass `is_web_fetch_domain_allowed()` and SSRF validation, and URLs in their passages become readable sources.
 6. **Validate outbound requests and pin the IP**: requests driven by user input go through `httpx.AsyncClient(transport=SSRFSafeTransport(<DnsPool>), follow_redirects=False)` with redirects followed by `send_following_redirects()` (redirect response bodies are never read), or through `safe_fetch_text()`; user-supplied URLs use `DnsPool.USER_URL` and admin-configured endpoints use `DnsPool.CONFIGURED_ENDPOINT`. Calling only `validate_url_ssrf()` and then connecting separately can be bypassed by DNS rebinding. SSRF rejection reasons go to the log only, and clients get an error code from `format_ssrf_rejection()`.
@@ -88,7 +91,7 @@ This file is for AI agents: read "System constraints" before changing code, and 
 8. **Admin endpoints depend on `get_current_admin_user`**: every endpoint of `/api/documents`, `/api/admin`, `/api/api-tools`, `/api/mcp`, and `/api/skills`, reads included; the only exceptions are `GET /api/skills/enabled` (sign-in required) and the MCP OAuth endpoints `GET /api/mcp/oauth/callback` and `GET /api/mcp/oauth/client-metadata.json` (public, on `oauth_callback_router`); `backend/tests/test_tool_admin_permissions.py` enumerates the tool routes to check this. Identity and permissions always come from the database account returned by `resolve_token_user()`, never from the token's `is_admin` or `role` claims.
 9. **MCP subprocess environments come from `build_stdio_env()`**: only `INHERITED_ENV_VARS` plus the server's `env_vars`; each subprocess runs in a fresh empty temporary directory and in its own process group, and closing it terminates the whole tree.
 10. **Sources list cited entries only**: `sources_detail` comes from `ResearchSession.cited_sources()`, driven by the `[n]` markers in the answer.
-11. **SSE event contract**: `start` → `step_start` / (`approval_required` / `approval_resolved` when approval is needed) / `step_end` / (`file` when a conversation file tool succeeds) → `token` → `sources` → `done`, with `error` on exceptions. The backend `app/api/chat.py` and the frontend `useChat.ts` and `sse.ts` follow it, so change event names or fields in all three places.
+11. **SSE event contract**: `start` → `step_start` / (`approval_required` / `approval_resolved` when approval is needed; `question` / `question_resolved` when agent mode asks the user, and `plan` when it updates its plan) / `step_end` / (`file` when a conversation file tool succeeds) → `token` (`answer_reset` when a draft is discarded) → `sources` → `done`, with `error` on exceptions; see [docs/api/chat_en.md](docs/api/chat_en.md#post-apichatsend) for each event's fields. The backend `app/api/chat.py` and the frontend `useChat.ts` and `sse.ts` follow it, so change event names or fields in all three places.
 12. **Keep the intro site in sync**: when changing `rag/research_session.py`, `rag/retrievers/hybrid.py`, `WEB_FETCH_ALLOWED_DOMAINS` in `rag/tools.py` and `core/config.py`, `core/ssrf_protection.py`, `INHERITED_ENV_VARS` in `services/mcp_service.py`, the approval rules and timeout in `rag/tool_approval.py` and `rag/agent.py`, the limits in `core/limits.py`, login throttling in `core/login_throttle.py` and `api/auth.py`, the `tokens_valid_after` check in `core/jwt_auth.py`, or the masking rules in `core/tool_secrets.py`, update `site/index.html` and `site/main.js` too (the same list as in `.github/CONTRIBUTING_en.md`).
 13. **Bilingual documentation**: README, CHANGELOG, `docs/`, the ADRs, and the community files in `.github/` (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `ACCESSIBILITY`) all have `_en` versions; update both and record changes under `[Unreleased]` in `CHANGELOG.md`.
 14. **Bump versions together**: `__version__` in `backend/app/__init__.py`, `version` in `frontend/package.json`, and `CHANGELOG.md`; new required settings or changes to API permissions or the index format are breaking and bump the major version.
@@ -109,13 +112,16 @@ This file is for AI agents: read "System constraints" before changing code, and 
 ## Documentation
 
 - [README](README_en.md): features, quick start, creating the first admin
-- [API reference](docs/api_en.md): endpoint permissions, request and response formats, SSE events, known limitations
-- [Architecture](docs/architecture_en.md): startup, data model, retrieval pipeline, agent loop, LLM layer, security design
+- [API reference](docs/api_en.md): conventions, the endpoint overview, error codes, and known limitations; request and response formats per path are in [docs/api/](docs/api/), and SSE events in [docs/api/chat_en.md](docs/api/chat_en.md)
+- [Architecture](docs/architecture_en.md): layers, project structure, startup, data model, frontend architecture, deployment and operations
+- [Document processing and retrieval](docs/retrieval_en.md): text extraction, chunking, chunk storage and index consistency, hybrid retrieval and reranking
+- [Research agent and tools](docs/agent_en.md): research loop, prompts, agent mode, tool call approval, conversation files, the LLM layer, custom API tools, and MCP
+- [Authentication and security design](docs/security-design_en.md): authentication and authorization, threat coverage, SSRF protection, the tool-output trust boundary, error codes, and log redaction
 - [Configuration reference](docs/configuration_en.md): every environment variable's default and effect, provider routing, threshold calibration, resource limits
 - [Deployment guide](docs/deployment_en.md): Docker Compose deployment, HTTPS, backups, and updates
 - [Troubleshooting](docs/troubleshooting_en.md): common errors at startup, sign-in, in the frontend, and with tools
-- [Upgrade guide](docs/upgrading_en.md): upgrading from 2.x to 3.0.0, from 3.0.0 to 4.0.0, from 4.0.0 to 5.0.0, from 5.0.0 to 6.0.0, from 6.0.0 to 7.0.0, from 7.0.0 to 8.0.0, from 8.0.x to 8.1.0, from 8.1.0 to 8.2.0, from 8.2.0 to 8.2.1, from 8.2.1 to 8.2.2, from 8.2.2 to 8.3.0, from 8.3.0 to 8.4.0, from 8.4.0 to 8.5.0, from 8.5.0 to 8.5.1, from 8.5.1 to 8.6.0, from 8.6.0 to 8.7.0, from 8.7.0 to 8.8.0, from 8.8.0 to 8.9.0, from 8.9.0 to 8.9.1, from 8.9.1 to 8.10.0, from 8.10.0 to 8.11.0, from 8.11.0 to 8.12.0, from 8.12.0 to 8.12.1, from 8.12.1 to 8.12.2, from 8.12.2 to 8.13.0, from 8.13.0 to 8.14.0, from 8.14.0 to 8.14.1, from 8.14.1 to 8.14.2, from 8.14.2 to 8.14.3, from 8.14.3 to 9.0.0, and from 9.0.0 to 9.0.1, and rolling back
-- [Architecture decision records](docs/adr/README_en.md): ADR-0001 to ADR-0007
+- [Upgrade guide](docs/upgrading_en.md): upgrade steps and rollback for every release from 8.0.0 on; 2.x to 7.0.0 is in [Upgrading from Older Releases](docs/upgrading-legacy_en.md)
+- [Architecture decision records](docs/adr/README_en.md): ADR-0001 to ADR-0008
 - [Changelog](CHANGELOG_en.md): changes in each release
 - [Contributing](.github/CONTRIBUTING_en.md): branches and commit messages, tests, dependencies, bilingual documentation, and intro site sync
 - [Security policy](.github/SECURITY_en.md): supported versions, private vulnerability reporting, and scope

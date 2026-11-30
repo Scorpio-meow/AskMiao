@@ -83,7 +83,7 @@ Vite 開發與預覽伺服器只監聽 `localhost`，這是刻意的限制（開
 
 <details><summary><b><code>bun install</code> 失敗，訊息為 <code>lockfile had changes, but lockfile is frozen</code></b></summary>
 
-`frontend/bunfig.toml` 設定 `frozenLockfile = true`，`package.json` 與 `bun.lock` 不一致時安裝直接失敗，不會改寫鎖定的版本。請確認兩個檔案來自同一個版本；有意新增或升級套件時，依 [相依套件](../README.md#相依套件) 更新 `bun.lock` 並一起提交。
+`frontend/bunfig.toml` 設定 `frozenLockfile = true`，`package.json` 與 `bun.lock` 不一致時安裝直接失敗，不會改寫鎖定的版本。請確認兩個檔案來自同一個版本；有意新增或升級套件時，依 [相依套件](../.github/CONTRIBUTING.md#相依套件) 更新 `bun.lock` 並一起提交。
 
 </details>
 

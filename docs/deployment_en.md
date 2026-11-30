@@ -109,7 +109,7 @@ Back up together:
 
 1. The database: `docker compose exec postgres pg_dump -U postgres chatbot > askmiao.sql`.
 2. `deploy/.env` (it holds `TOOL_SECRETS_KEY` and the database passwords).
-3. The uploaded files and skill files in `backend_data`. The FAISS and BM25 indexes need no backup: at startup the backend fills in missing indexes from `rag_chunks` in the database (see [architecture: reconciliation at startup](architecture_en.md#reconciliation-at-startup)), and the model cache can be downloaded again.
+3. The uploaded files and skill files in `backend_data`. The FAISS and BM25 indexes need no backup: at startup the backend fills in missing indexes from `rag_chunks` in the database (see [Document Processing & Retrieval: reconciliation at startup](retrieval_en.md#reconciliation-at-startup)), and the model cache can be downloaded again.
 
 `docker compose down` keeps the volumes; `docker compose down -v` deletes them along with all data.
 
@@ -135,5 +135,5 @@ Run from `deploy/`:
 | `docker compose ps` | Status and health check results of the four services |
 | `docker compose logs -f backend` | Follow the backend log |
 | `docker compose up -d` | Apply changes to `deploy/.env` by recreating the containers whose configuration changed (`restart` does not reread `deploy/.env`) |
-| `docker compose exec backend python scripts/<script>` | Run a maintenance script; see [README: Maintenance scripts](../README_en.md#maintenance-scripts) |
+| `docker compose exec backend python scripts/<script>` | Run a maintenance script; see [README: Maintenance scripts](architecture_en.md#maintenance-scripts) |
 | `docker compose down` | Stop and remove the containers, keeping the volumes |

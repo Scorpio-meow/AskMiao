@@ -4,6 +4,8 @@
 
 > Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.0.1** (to upgrade from 9.0.0, see the [upgrade guide](upgrading_en.md#upgrading-from-900-to-901)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
+## Contents
+
 - [How settings are read](#how-settings-are-read)
 - [Required settings](#required-settings)
 - [LLM providers and models](#llm-providers-and-models)
@@ -22,8 +24,6 @@
 - [Domain profile](#domain-profile)
 - [Calibrating the relevance threshold](#calibrating-the-relevance-threshold)
 - [Frontend environment variables](#frontend-environment-variables)
-
----
 
 ## How settings are read
 
@@ -119,7 +119,7 @@ Under "Admin → System models", an admin picks one shared connection, one of it
 - Only shared connections can be chosen, and the cost goes to that connection. Chat attachments use the same OCR model, with at most `MAX_PDF_OCR_PAGES` pages per attachment (see [resource limits](#resource-limits)).
 - The reasoning effort is required and has the same choices as chat (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); it is mapped per provider before it is sent, and the UI disables levels the model does not support. Higher levels are slower: thinking models on Ollama (such as qwen3.5 or gemma4) can exceed `LLM_TIMEOUT` on a single summary when thinking stays on, so `none` is recommended for small local models (Ollama then gets `think: false`). Choices made before this column existed become `none` on upgrade.
 - When the shared connection is deleted, or edited so that it no longer offers the chosen model, that purpose is cleared automatically. If the connection's key cannot be decrypted (for example after `TOOL_SECRETS_KEY` changed), the purpose is treated as unset and a warning is logged.
-- See [API reference: system models](api_en.md#86-system-models) for the endpoints.
+- See [API reference: system models](api/admin_en.md#system-models) for the endpoints.
 
 ### Provider routing
 
@@ -666,7 +666,7 @@ Other options: `--min-mrr 0.6` or `--min-passage-ndcg 0.8` exits with code 1 whe
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5
 ```
 
-**Evaluating the final answers**: `scripts/evaluate_answers.py` also builds a temporary knowledge base from `--corpus`, then runs the full research loop with the model you name, and grades each answer on its facts, citations, whether it searched the knowledge base, and a judge model; see [Architecture: answer evaluation](architecture_en.md#6-hybrid-retrieval-and-reranking) for how. The model connection comes from the arguments, not from the API connections in the database; when a key is needed, put it in an environment variable and pass the variable's name with `--api-key-env`. The number of runs per question, the number of questions asked at once, the judge model, whether the web may be used (`--allow-web`), and whether web tools are disabled after internal data is read (`--block-web-after-kb`) must all be given explicitly; none of them is taken from `.env`:
+**Evaluating the final answers**: `scripts/evaluate_answers.py` also builds a temporary knowledge base from `--corpus`, then runs the full research loop with the model you name, and grades each answer on its facts, citations, whether it searched the knowledge base, and a judge model; see [Document Processing & Retrieval: answer evaluation](retrieval_en.md#hybrid-retrieval-and-reranking) for how. The model connection comes from the arguments, not from the API connections in the database; when a key is needed, put it in an environment variable and pass the variable's name with `--api-key-env`. The number of runs per question, the number of questions asked at once, the judge model, whether the web may be used (`--allow-web`), and whether web tools are disabled after internal data is read (`--block-web-after-kb`) must all be given explicitly; none of them is taken from `.env`:
 
 ```bash
 python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl \

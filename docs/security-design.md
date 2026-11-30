@@ -1,0 +1,174 @@
+# 認證與安全設計
+
+[繁體中文](security-design.md) | [English](security-design_en.md)
+
+> AskMiao 的認證與授權、出站請求防護、工具輸出信任邊界、錯誤代碼與日誌遮蔽。發現漏洞請依 [安全政策](../.github/SECURITY.md) 私下通報。
+
+## 目錄
+
+- [防護總覽](#防護總覽)
+- [防護對照](#防護對照)
+- [認證與授權](#認證與授權)
+- [SSRF 防護](#ssrf-防護)
+- [工具輸出信任邊界與聯網限制](#工具輸出信任邊界與聯網限制)
+- [錯誤代碼（CWE-209 / CWE-497）](#錯誤代碼cwe-209--cwe-497)
+- [日誌雙層遮蔽](#日誌雙層遮蔽)
+- [其他防護](#其他防護)
+
+## 防護總覽
+
+- **認證**：RSA-2048 簽署的 JWT 存取權杖（RSA 金鑰無法載入時拒絕啟動），每次請求都以資料庫中的帳號狀態與權限為準；重新整理權杖存放在 HttpOnly Cookie，只能使用一次；登出時兩者寫入撤銷名單；變更密碼後，該帳號先前簽發的所有權杖立即失效；密碼以 Argon2 雜湊（舊的 bcrypt 雜湊在登入時自動升級）。
+- **登入與註冊**：同一登入識別或同一來源位址在時間視窗內失敗達門檻後暫停登入，回傳 `429` 與 `Retry-After`（門檻由 `LOGIN_*` 設定）；`ALLOW_REGISTRATION=false` 時不開放自行註冊，帳號由管理員以 `scripts/create_user.py` 建立。
+- **出站請求**：OpenAPI 規格網址、`web_fetch`、自訂 API 工具與 MCP HTTP 傳輸都經 `ssrf_protection.py` 驗證，每一次轉址都重新檢查並把連線固定在驗證過的 IP，阻擋內網、雲端中繼資料端點與危險連接埠；使用者提供的網址與管理員設定的端點各用一個 DNS 執行緒池。
+- **工具憑證與參數**：工具憑證以 `TOOL_SECRETS_KEY`（Fernet）加密存放，管理 API 不再讀出；自訂 API 工具只接受 `parameters_schema` 宣告的參數，其他參數回傳 `400`。
+- **資源上限**：請求本文、訊息長度、附件數量與大小、聊天附件的解析量、工具結果、同時串流數與附件儲存量都有上限，詳見 [資源上限](configuration.md#資源上限)。
+- **錯誤代碼**：未預期例外只對外回傳隨機錯誤代碼，完整堆疊只寫入伺服器日誌（CWE-209 / CWE-497）。
+- **日誌遮蔽**：物件遞迴與正規表示式雙層遮罩，密碼、權杖與 Authorization 標頭一律呈現為 `[REDACTED]`。
+- **相依套件**：後端 `requirements.txt` 以雜湊鎖定所有套件的版本，安裝時驗證雜湊；前端提交 `bun.lock` 並設定 `frozenLockfile = true`。
+- **部署**：compose 的 PostgreSQL 以非超級使用者連線；`HOST`、`RELOAD`、`COOKIE_SECURE` 必須明確設定；互動式 API 文件只在 `ENABLE_API_DOCS=true` 時提供。
+- **其他**：安全回應標頭、依來源 IP 的速率限制（預設不採信 `X-Forwarded-For`，信任的反向代理以 `FORWARDED_ALLOW_IPS` 指定）、CORS 白名單、檔名與路徑遍歷檢查、前端反點擊劫持與建置時寫入 `index.html` 的 CSP。
+
+## 防護對照
+
+| 威脅 | 防護 | 位置 |
+|---|---|---|
+| 文件或網頁夾帶提示注入 | 工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內；`web_fetch` 只能讀使用者訊息或本次工具結果中出現過的完整網址 | `rag/research_session.py` |
+| SSRF 與 DNS rebinding | 協定、連接埠、主機名稱、IP 與 DNS 結果逐跳驗證，連線固定在核可的 IP | `core/ssrf_protection.py` |
+| Agent 擅自改動外部系統 | 有副作用的工具呼叫前由發問者核准 | `rag/tool_approval.py` |
+| 工具設定被濫用 | 工具管理只限管理員；`stdio` 子行程不繼承後端金鑰，在空的暫存目錄執行 | `api/api_tools.py`、`api/mcp.py`、`services/mcp_service.py` |
+| 模型夾帶工具沒有開放的參數 | 自訂 API 工具只接受 `parameters_schema` 宣告的參數；工具網址中固定的查詢參數不可覆寫 | `api/api_tools.py` |
+| 資料庫或備份外流時洩漏工具憑證 | 自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密存放，管理 API 只回傳遮蔽字樣 | `core/tool_secrets.py` |
+| 帳號停用後權杖仍有效 | 每次請求依 `sub` 讀取帳號狀態與角色，重新整理權杖只能使用一次 | `core/jwt_auth.py`、`api/auth.py` |
+| 權杖外洩後持續換發 | 變更密碼時更新 `users.tokens_valid_after`，先前簽發的存取與重新整理權杖一律無效 | `core/jwt_auth.py`、`crud/crud_user.py` |
+| 密碼猜測 | 依登入識別與來源位址分別計數，達門檻後暫停登入並回傳 `429` | `core/login_throttle.py` |
+| 任何人都能註冊並使用知識庫與工具 | `ALLOW_REGISTRATION=false` 時註冊回傳 `403`，帳號由管理員建立 | `api/auth.py`、`backend/scripts/create_user.py` |
+| 資源耗盡 | 請求本文、附件與附件解析量、工具結果、串流數與密碼雜湊數都有上限 | `core/limits.py`、`core/body_limit.py` |
+| 內部資訊外洩 | 對外只回錯誤代碼，日誌雙層遮蔽並限制欄位長度 | `core/error_response.py`、`core/security_logging.py` |
+| SQL 注入進一步執行系統指令 | compose 的 PostgreSQL 以非超級使用者連線，不能以 `COPY ... TO PROGRAM` 執行指令或讀取伺服器檔案 | `backend/init-app-role.sh` |
+| 注入的 HTML 執行腳本 | 建置時把 CSP 寫入 `index.html`，只允許建置產物與內嵌腳本雜湊 | `frontend/vite.config.js` |
+| 安裝到被竄改或未經審查的套件版本 | 後端依雜湊安裝 `requirements.txt`，前端依凍結的 `bun.lock` 安裝 | `backend/requirements.in`、`frontend/bun.lock` |
+
+## 認證與授權
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 使用者（前端）
+    participant API as FastAPI
+    participant BL as 撤銷名單（記憶體）
+    participant DB as 資料庫
+
+    User->>API: POST /api/auth/login（使用者名稱或電子郵件、密碼）
+    API->>API: 登入節流：識別或來源位址暫停中時直接回傳 429
+    API->>DB: 查詢帳號並以 Argon2 驗證密碼（失敗時計入節流）
+    API-->>User: 存取權杖（JSON）＋ 重新整理權杖（HttpOnly Cookie）
+    User->>API: 呼叫 API（Authorization: Bearer）
+    API->>BL: 檢查權杖是否已撤銷
+    API->>API: 驗證 RS256 簽章、到期時間與權杖類型
+    API->>DB: 依 sub 讀取帳號：存在、啟用、權杖簽發不早於 tokens_valid_after
+    API-->>User: 回應（身分與權限取自資料庫）
+    Note over User,API: 存取權杖剩不到 5 分鐘或收到 401 時，前端自動呼叫 /api/auth/refresh
+    User->>API: POST /api/auth/refresh（Cookie）
+    API->>DB: 同樣依 sub 確認帳號存在、啟用且權杖不早於 tokens_valid_after
+    API->>BL: 撤銷用過的重新整理權杖
+    API-->>User: 新的存取權杖＋重設 Cookie
+    User->>API: POST /api/auth/logout（只驗簽章，存取權杖過期也可）
+    API->>BL: 兩個權杖寫入撤銷名單直到各自到期
+    API-->>User: 刪除 Cookie
+```
+
+| 項目 | 設計 |
+|---|---|
+| 簽章 | 一律 RSA-2048 RS256；金鑰對在 `backend/keys/`，首次啟動自動產生。金鑰無法載入或產生時，任何環境都拒絕啟動，沒有共用金鑰的退路 |
+| 存取權杖 | 有效 `ACCESS_TOKEN_EXPIRE_MINUTES` 分鐘，內含 `sub`、`username`、`email`、`role`、`is_admin`、`iat` 與 `type: access` |
+| 帳號綁定 | 每次請求由 `resolve_token_user()` 依 `sub` 讀取帳號：不存在、已停用，或 `iat` 早於帳號的 `tokens_valid_after`（建立帳號時等於 `created_at`，防止帳號刪除後 id 被重用；變更密碼時更新為當下；`iat` 保留微秒，同一秒內稍早簽發的權杖同樣無效）時回傳 `401`；`username`、`role`、`is_admin` 取自資料庫而非權杖 |
+| 重新整理權杖 | 有效 `REFRESH_TOKEN_EXPIRE_DAYS` 天，只含 `sub` 與 `type: refresh`，存在 HttpOnly Cookie（路徑 `/api/auth`，`Secure` 由必填的 `COOKIE_SECURE` 決定，不再依 `ENVIRONMENT` 推導，`SameSite` 預設 `lax`）；只能使用一次，換發時撤銷舊權杖並重設 Cookie |
+| 密碼 | Argon2 雜湊；舊的 bcrypt 雜湊仍可驗證，登入成功時自動改存 Argon2。註冊與改密碼要求 8 至 256 字元並包含大小寫字母與數字；雜湊與驗證在執行緒中進行，同時最多 4 個 |
+| 變更密碼 | `POST /api/auth/change-password` 把 `tokens_valid_after` 更新為當下並清除重新整理權杖 Cookie：該帳號先前簽發的權杖（含其他裝置、可能已外洩者與目前這一個）全部失效，前端隨即清除登入狀態並導回登入頁 |
+| 登入節流 | `app/core/login_throttle.py` 對登入識別（不分大小寫、忽略前後空白）與來源位址分別計數：`LOGIN_FAILURE_WINDOW_SECONDS` 內失敗達 `LOGIN_MAX_FAILURES_PER_ACCOUNT` 或 `LOGIN_MAX_FAILURES_PER_ADDRESS` 次，該識別或位址的登入暫停 `LOGIN_LOCKOUT_SECONDS` 秒，期間不驗證密碼，直接回傳 `429` 與 `Retry-After`（`LOGIN_THROTTLED` 寫入安全日誌）。拿到密碼雜湊名額後會再檢查一次是否鎖定，失敗也在釋放名額前記錄，同時送出的大量請求在鎖定後最多只有已在驗證中的 4 個會完成。不存在或已停用的帳號同樣計數，並對假雜湊驗一次密碼，回應內容與時間都與存在的帳號相同；登入成功只清除該識別的紀錄。計數在行程記憶體中，追蹤的識別與位址各最多 10,000 個，最久沒有新失敗者先淘汰 |
+| 註冊 | `ALLOW_REGISTRATION=false` 時 `POST /api/auth/register` 回傳 `403` 並寫入安全日誌（`REGISTER_REJECTED`）；`GET /api/auth/registration`（不需登入）回傳 `{"enabled": bool}`，前端據此顯示或隱藏註冊入口。帳號（含第一位管理員）由 `backend/scripts/create_user.py` 建立，套用與註冊相同的規則，`--admin` 建立管理員，密碼以互動方式輸入；管理員也可以在管理後台以 `POST /api/admin/users` 建立帳號（安全日誌 `ADMIN_USER_CREATED`） |
+| 授權 | 管理員端點依資料庫中該帳號的 `is_admin` 判斷，變更後下一個請求就生效。`GET /api/admin/users` 與 `PUT /api/admin/users/{user_id}` 的回應只含 `UserProfile` 欄位，不含密碼雜湊；變更帳號權限、狀態與刪除帳號時寫入安全日誌（`ADMIN_USER_UPDATED`、`ADMIN_USER_DELETED`）。管理員以 `PUT /api/admin/users/{user_id}/password` 重設其他帳號的密碼（自己的密碼仍要在個人資料變更），同樣把 `tokens_valid_after` 更新為當下，並寫入安全日誌（`ADMIN_PASSWORD_RESET`） |
+| 撤銷 | 登出時把權杖的 SHA-256 雜湊（不是權杖本身）寫入行程內撤銷名單，保留到權杖到期，並自動清理過期項目；名單最多 100,000 筆，滿了先淘汰最早到期者。登出只驗存取權杖的簽章，存取權杖過期時仍能撤銷重新整理權杖並清除 Cookie，但仍要求 `Authorization` 標頭，跨站表單無法觸發登出 |
+
+**已知限制**：撤銷名單與登入失敗計數在後端重啟後清空，多行程部署時也不共享。詳見 [API 參考：已知限制](api.md#已知限制)。
+
+## SSRF 防護
+
+所有由使用者輸入驅動的出站請求（OpenAPI 規格網址、`web_fetch`、自訂 API 工具、MCP HTTP 傳輸，以及非管理員使用者的個人 LLM API 連線）都經過 `app/core/ssrf_protection.py`：
+
+```mermaid
+flowchart LR
+    Input["網址"] --> Scheme{"協定<br/>http / https"}
+    Scheme --> Port{"連接埠<br/>危險埠清單"}
+    Port --> Host{"主機名稱<br/>localhost、.internal 等"}
+    Host --> Resolve["DNS 解析取得所有 IP<br/>依來源使用專用執行緒池，5 秒逾時"]
+    Resolve --> IPCheck{"IP 範圍"}
+    IPCheck -->|私有、迴環、連結本地、保留、雲端中繼資料| Block["拒絕（SSRFProtectionError）"]
+    IPCheck -->|公開位址| Allow["連線固定到驗證過的 IP 送出；每次轉址重新驗證"]
+```
+
+| 類別 | 封鎖清單 |
+|---|---|
+| IPv4 | `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`（含雲端中繼資料 `169.254.169.254`）、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/4`、`240.0.0.0/4`、`255.255.255.255/32` |
+| IPv6 | `::/128`、`::1/128`、`::ffff:0:0/96`（另會拆出內嵌的 IPv4 再檢查）、`64:ff9b::/96`、`64:ff9b:1::/48`（NAT64 local-use）、`100::/64`、`2001::/23`、`2001:db8::/32`、`2002::/16`（6to4）、`fc00::/7`、`fe80::/10`、`ff00::/8` |
+| 主機名稱 | `localhost`、`localhost.localdomain`、`broadcasthost`、`ip6-localhost`、`ip6-loopback`、`local`、`internal`、`metadata.google.internal`、`metadata.internal`，以及 `.localhost`、`.local`、`.internal`、`.lan`、`.home.arpa`、`.localdomain`、`.corp` 結尾的名稱 |
+| 連接埠 | 22、23、25、111、135、139、445、1433、1521、2375、2376、3306、5432、6379、11211、27017 |
+
+自訂 API 工具與 MCP HTTP 傳輸的 httpx 用戶端使用 `SSRFSafeTransport`：第一個請求與每次轉址前都重新驗證，並把連線固定在驗證時核可的 IP（`Host` 標頭與 TLS SNI、憑證驗證仍使用原主機名稱），避免驗證與連線各做一次 DNS 解析時被 DNS rebinding 導向內網；轉址由 `send_following_redirects` 手動跟隨，轉址回應的本文不讀取。`safe_fetch_text`（`web_fetch` 與規格網址）手動逐跳驗證轉址、同樣固定 IP，並限制下載大小與轉址次數。DNS 查詢依來源分到兩個專用執行緒池：使用者網址（`web_fetch` 與非管理員的個人 LLM API 連線端點，`DnsPool.USER_URL`，8 條執行緒）與管理員設定的端點（自訂 API 工具、MCP HTTP 伺服器、OpenAPI 規格網址，`DnsPool.CONFIGURED_ENDPOINT`，4 條執行緒）。`getaddrinfo` 無法取消，使用者以慢速網域占滿前者時，工具與規格匯入的檢查不受影響；5 秒逾時視為無法解析，兩個池都不占用共用執行緒池。這些用戶端不讀取 `HTTP_PROXY`、`HTTPS_PROXY` 環境變數。`backend/tests/test_ssrf_protection.py` 涵蓋這些行為。
+
+LLM API 連線依擁有者決定是否檢查：非管理員使用者的個人連線在建立與更新時先以上述規則驗證 API 位址，實際送出的請求（聊天、測試連線、取得模型清單）也經 `SSRFSafeTransport`（Claude 的 SDK 用戶端為 `SSRFSafeHttpx2Transport`）在每個請求前重新驗證並固定在驗證過的 IP，不能連到內網位址。共用連線、管理員的個人連線與系統模型由管理員設定，不做這項檢查（`public_only=False`），可以指向內網的模型服務。
+
+> [!NOTE]
+> 介紹頁（`site/`）的 SSRF 互動示範在瀏覽器端重現這裡的檢查順序與封鎖清單，修改規則時請同步更新 `site/index.html` 與 `site/main.js`。
+
+## 工具輸出信任邊界與聯網限制
+
+工具結果（知識庫片段、網頁內容、外部 API 回應）可能夾帶提示注入。Agent 一律把工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內，系統提示要求只把它當資料看，也不把對話或知識庫內容拼進網址或搜尋字串。程式層另有三道限制：
+
+1. **網址來源限制**：`web_fetch` 只能讀取使用者訊息或本次內建工具結果資料欄位中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對，實際送出比對到的網址）。
+2. **網域白名單**：`WEB_FETCH_ALLOWED_DOMAINS` 限定可讀取的網域（含子網域），明確寫 `*` 才表示不限制；初始網址與每一次轉址的目標都要在白名單內；`web_search` 自動讀取的網頁也一樣。
+3. **讀過內部資料後停用聯網**：`BLOCK_WEB_TOOLS_AFTER_KB=true` 時，同一次提問只要讀過內部資料（知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片），之後的 `web_search` 與 `web_fetch` 一律拒絕，避免這些內容被拼進送往外部搜尋引擎的查詢。代理模式的子代理各自記錄，開始時沿用主代理當下的值。前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。
+
+工具結果包裝前會刪掉內容中的 `<untrusted_tool_result>` 標記，網頁無法用偽造的結束標記把後面的文字變成標記外的指示。
+
+Agent Skills 的內容例外：技能由管理員上傳，`activate_skill` 與 `read_skill_resource` 的結果以 `<skill_content>`、`<skill_resource>` 原樣交給模型當作指示，其中出現的網址也列入網址來源。上傳的 zip 拒絕絕對路徑、`..` 與符號連結，並以實際解壓的位元組數計算上限；直接上傳的資料夾同樣拒絕絕對路徑與 `..`；兩者都拒絕含冒號的路徑段落，避免在 Windows 上以磁碟代號或替代資料流寫到技能目錄外。技能中的腳本預設不會執行；管理員為技能開啟 `allow_scripts` 後，`run_skill_script` 的結果包上不可信標記，每次執行都要使用者核准。腳本在暫存複本中以最小環境變數執行，但**不是沙箱**：它以後端的系統帳號執行，能讀取該帳號可讀的檔案並連上網路，不受上述三道限制，只應為信任的技能開啟。技能的 `allowed-tools` 會讓列出的工具在該次提問中略過核准（包括有副作用的外部工具；列出 `run_skill_script` 時只限該技能自己的腳本；`delete_conversation_file` 不受影響，一律要核准），因此安裝技能前也要檢查這個欄位。
+
+自訂 API 與 MCP 工具的結果同樣包上不可信標記，但不列入網址來源與引用編號，它們的出站請求不受上述三道限制（已知風險，見 [ADR-0003](adr/0003-rrf-relevance-citations-and-tool-trust.md)）。緩解方式是呼叫前核准：有副作用的工具由發問的使用者看過工具、送出的位置與參數後才執行（[ADR-0006](adr/0006-tool-call-approval.md)）；自訂 API 工具也只接受管理員在 `parameters_schema` 宣告的參數，不能夾帶其他查詢參數或本文欄位（見 [研究 Agent 與工具：外部工具與 MCP](agent.md#外部工具與-mcp)）。
+
+## 錯誤代碼（CWE-209 / CWE-497）
+
+`app/core/error_response.py`：
+
+- `log_and_get_error_id()`：把完整例外與堆疊寫入伺服器日誌，回傳 12 碼隨機代碼。
+- `format_client_error()` / `build_error_payload()`：組出不含內部細節的訊息與 `error_id`；`build_error_payload()` 另附當下請求的 `request_id`，日誌中同一行也帶著這個 ID（見 [日誌與請求追蹤](architecture.md#日誌與請求追蹤)）。
+- `SafeClientError`：標記「訊息只描述使用者輸入本身」的驗證錯誤，可原樣回傳，讓使用者知道如何修正。
+
+- `format_ssrf_rejection()`：SSRF 拒絕原因可能含伺服器端解析出的內網 IP 或轉址目標，對外只說明遭拒並附錯誤代碼（`parse-spec`、自訂 API 工具與 `web_fetch` 都適用）。
+
+REST 回應、SSE 的 `error` 事件，以及研究迴圈中以 `token` 回報的錯誤都使用錯誤代碼。
+
+## 日誌雙層遮蔽
+
+`app/core/security_logging.py` 在寫入安全日誌前套用兩道遮罩：
+
+1. **物件遞迴遮罩（`sanitize_sensitive_data`）**：走訪字典、清單與 tuple，鍵名（不分大小寫）包含 `password`、`pass`、`passwd`、`secret`、`token`、`api_key`、`apikey`、`authorization`、`auth`、`cred`、`credentials`、`private_key`、`ssn`、`card_number`、`credit_card`、`cookie` 等字樣的值一律換成 `[REDACTED]`。
+2. **字串正規表示式遮罩**：序列化成 JSON 後再掃描一次，遮蔽殘留的敏感欄位。
+
+安全日誌的單一字串欄位（例如匿名請求可控的帳號名稱、User-Agent）最多保留 200 字元；安全事件只寫入 `security.log`，不再重複寫進 `app.log`，兩者都以 10 MiB × 5 份輪替。`httpx` 與 `httpcore` 的日誌層級固定為 `WARNING`，完整請求網址（可能含查詢字串型 API 金鑰）不會寫入日誌。
+
+## 其他防護
+
+| 機制 | 內容 |
+|---|---|
+| 安全回應標頭 | `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`（回應自己帶 CSP `frame-ancestors` 時不加，例如網頁檔的隔離預覽）、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy: geolocation=(), microphone=(), camera=()`，並移除 `Server` 標頭 |
+| 請求本文上限 | `RequestBodyLimitMiddleware`（純 ASGI，只在不讀本文的存取日誌之內）在 FastAPI 讀取本文前檢查：一般請求 1 MiB；聊天送出只有帶著簽章有效、未撤銷的存取權杖時才放寬，文件上傳與技能上傳（`/api/skills/upload`、`/api/skills/upload-folder`）另要求權杖帶有 `is_admin` 聲明（只用來決定本文上限，路由本身仍以資料庫判定是否為管理員）；`Content-Length` 超過即回 `413`，分塊傳輸邊讀邊計數 |
+| 速率限制 | 每個來源 IP 在 60 秒滑動視窗內最多 `RATE_LIMIT_PER_MINUTE` 次，超過回傳 `429` 與 `Retry-After`；追蹤的位址最多 10,000 個，最久未活動者先淘汰。來源 IP 預設是實際連線對端（uvicorn 的 `proxy_headers` 只在設定 `FORWARDED_ALLOW_IPS` 時開啟），用戶端自行附上的 `X-Forwarded-For` 不會被採信。同一個 IP 在一個視窗內只在第一次被擋時寫一筆警告，視窗結束時再彙總被擋次數與路徑 |
+| 部署設定 | `HOST`、`RELOAD`、`COOKIE_SECURE`、`ENABLE_API_DOCS` 都是必填設定，沒有預設值；列出所有端點與參數的互動式文件（`/docs`、`/redoc`、`/openapi.json`）只在 `ENABLE_API_DOCS=true` 時提供 |
+| 資料庫帳號 | compose 的 PostgreSQL 由 `backend/init-app-role.sh` 建立後端連線用的 `POSTGRES_APP_USER`（`NOSUPERUSER`、`NOCREATEDB`、`NOCREATEROLE`），只授予資料庫的 `CONNECT` 與 `public` schema 的 `USAGE`、`CREATE`，並把資料表交給它擁有；SQL 注入無法以 `COPY ... TO PROGRAM` 執行系統指令或讀取伺服器檔案 |
+| 相依套件 | `backend/requirements.txt` 由 `requirements.in` 以 `uv pip compile --universal --generate-hashes` 產生，安裝時驗證雜湊；`frontend/bun.lock` 隨版本庫提交，`frontend/bunfig.toml` 設定 `frozenLockfile = true` |
+| CORS | 只允許 `ALLOWED_ORIGINS`（可加上 `DEVTUNNEL_URL`），允許攜帶 Cookie |
+| 上傳檢查 | 檔名長度與危險字元、副檔名白名單、檔頭特徵、大小上限、OOXML 壓縮炸彈檢查；聊天附件另有解析預算（見 [文件處理與檢索](retrieval.md#文件擷取與切塊)） |
+| 資源上限 | 訊息長度、附件數量與大小、聊天附件的解析預算、工具結果長度、每位使用者的同時串流數與附件儲存量等，集中定義在 `app/core/limits.py`，完整清單見 [設定參考：資源上限](configuration.md#資源上限) |
+| 前端渲染 | 回答以 react-markdown 渲染，不渲染原始 HTML；GFM 語法由 `remarkGfmSafe` 轉換，它沿用 remark-gfm，但自動連結轉換前先以線性時間估算每個文字節點的掃描量，超過上限（一長串「.」「-」「_」或重複的「www.」會讓原本的轉換耗時隨長度平方成長）的節點不產生自動連結；Markdown 圖片改為點擊才開啟的連結，不自動向外部主機載入；外部連結以解析後的網址判斷，在新分頁開啟並標示實際主機；研究軌跡的參數與輸出預覽一律轉成文字顯示 |
+| 建置產物的 CSP | `bun run build` 由 `frontend/vite.config.js` 的外掛把 CSP `<meta>` 寫入 `index.html`：`default-src 'self'`；`script-src`、`style-src` 只允許同源與 `index.html` 內嵌內容的 SHA-256 雜湊；`img-src 'self' data: blob:`；`connect-src` 與 `frame-src` 另加入 `VITE_API_BASE`／`VITE_API_URL` 的來源（`frame-src` 也讓網頁預覽的 iframe 無法被導向外部網址）；`object-src 'none'`、`base-uri 'none'`、`form-action 'self'`。網頁伺服器沒有設定 CSP 時，被注入的 HTML 也無法執行腳本。只在建置時套用，開發伺服器需要內嵌的 HMR 腳本 |
+| 反點擊劫持 | Vite 開發與預覽伺服器送出 `X-Frame-Options: DENY` 與 `Content-Security-Policy: frame-ancestors 'none'; img-src 'self' data: blob:`；`index.html` 另有內嵌樣式守衛，頁面被嵌入 iframe 時保持隱藏。`<meta>` 形式的 CSP 不支援 `frame-ancestors`，正式環境的反框架標頭須由網頁伺服器送出 |

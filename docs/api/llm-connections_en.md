@@ -1,0 +1,26 @@
+# API connections `/api/llm-connections`
+
+[繁體中文](llm-connections.md) | [English](llm-connections_en.md)
+
+> Conventions, permission levels and the error format are in the [API reference](../api_en.md).
+
+The account's own personal connections (sign-in required). Connection object:
+
+| Field | Description |
+|---|---|
+| `id`, `name`, `provider`, `api_base`, `models` | Connection ID, name, provider (`openai`, `anthropic`, `gemini`, `foundry`, `ollama`, `vllm`), API address, model list |
+| `max_output_tokens` | Output token limit (used by Claude and vLLM), `null` when unset |
+| `has_api_key` | Whether a key is stored; the key itself is never returned |
+| `scope` | `personal` or `shared` |
+| `created_at`, `updated_at` | When the connection was created and last updated |
+| `allowed_user_ids` | Only in [Shared API connections](admin_en.md#shared-api-connections) responses; `null` means all accounts |
+
+- `GET /api/llm-connections/providers`: `{"providers": [{provider, label, api_base, models, requires_api_key, uses_max_output_tokens}]}`, used by the frontend to prefill new connections.
+- `GET /api/llm-connections`: `{"personal": [connection objects], "shared": [shared connection objects]}`; shared connections use the shape described in [`GET /api/chat/models`](chat_en.md#get-apichatmodels).
+- `POST /api/llm-connections`: body with `name`, `provider`, `api_base`, `api_key` (optional), `models`, `max_output_tokens` (optional); returns `201` with the connection object.
+- `PUT /api/llm-connections/{connection_id}`: updates only the fields sent; setting `name`, `provider`, `api_base`, or `models` to `null` returns `400` `這些欄位不可設為空值：<fields>` ("these fields cannot be null"). A missing (or `null`) `api_key` keeps the stored key, and an empty string returns `422`; but changing `provider` or `api_base` without a new key clears the stored key, so providers that need a key then return `400` `這個供應商需要 API 金鑰；變更供應商或 API 位址後不會沿用原本的金鑰，請重新輸入` ("this provider needs an API key; the old key is not kept after the provider or API address changes, enter it again"). Someone else's connection returns `404`.
+- `DELETE /api/llm-connections/{connection_id}`: deletes the connection and its key.
+- `POST /api/llm-connections/{connection_id}/test`: body `{"model_name": "gpt-6-sol"}`; sends one short message with that model and returns `{"ok": true, "reply": "OK"}`, or `{"ok": false, "error": "reason"}` (still status `200`) when it fails. A connection that does not exist or that the caller may not test returns `404` `找不到這個 API 連線` ("connection not found"), and a `model_name` missing from the connection's model list returns `400` `這個 API 連線沒有提供此模型` ("model not offered by this connection"). A vLLM connection also sends one test tool to check that the server has tool calling turned on.
+- `POST /api/llm-connections/discover-models`: body with `provider` and `api_base`, plus `api_key` or `connection_id` (reuses that connection's stored key only when both `provider` and `api_base` match the connection, and otherwise queries without a key; owner only for personal connections, admins only for shared ones, and a connection that does not exist or is not permitted returns `404` `找不到這個 API 連線`, "connection not found"). Returns `{"models": [...]}` (sorted, at most 500) or `400` with the reason. It queries the OpenAI-compatible `{api_base}/models`, Gemini's `/v1beta/openai/models`, Claude's Models API, or Ollama's `/api/tags`; Foundry cannot list deployments and returns `400`. A member's query can likewise only reach public addresses; the timeout is `LLM_TAGS_TIMEOUT`.
+
+Saving checks that Anthropic, Gemini, and Foundry have a key; that Claude deployments on Foundry have `max_output_tokens` and use a `*.services.ai.azure.com` endpoint; and that a member's `api_base` resolves to a public address. Failures return `400` with the reason; malformed fields return `422`.

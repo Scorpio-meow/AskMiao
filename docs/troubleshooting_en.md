@@ -83,7 +83,7 @@ The Vite dev and preview servers listen on `localhost` only, on purpose (dev-ser
 
 <details><summary><b><code>bun install</code> fails with <code>lockfile had changes, but lockfile is frozen</code></b></summary>
 
-`frontend/bunfig.toml` sets `frozenLockfile = true`, so the install fails whenever `package.json` and `bun.lock` disagree instead of rewriting the pinned versions. Make sure both files come from the same revision; to add or upgrade a package on purpose, update `bun.lock` as described under [Dependencies](../README_en.md#dependencies) and commit both.
+`frontend/bunfig.toml` sets `frozenLockfile = true`, so the install fails whenever `package.json` and `bun.lock` disagree instead of rewriting the pinned versions. Make sure both files come from the same revision; to add or upgrade a package on purpose, update `bun.lock` as described under [Dependencies](../.github/CONTRIBUTING_en.md#dependencies) and commit both.
 
 </details>
 

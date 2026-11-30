@@ -4,6 +4,8 @@
 
 > 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.0.1**（從 9.0.0 升級見 [升級指南](upgrading.md#從-900-升級到-901)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
+## 目錄
+
 - [讀取規則](#讀取規則)
 - [必填設定](#必填設定)
 - [LLM 供應商與模型](#llm-供應商與模型)
@@ -22,8 +24,6 @@
 - [領域設定檔](#領域設定檔)
 - [校準相關性門檻](#校準相關性門檻)
 - [前端環境變數](#前端環境變數)
-
----
 
 ## 讀取規則
 
@@ -119,7 +119,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 - 只能指定共用連線，費用算在該連線上。聊天附件的 OCR 也用這裡的模型，每份附件最多送 `MAX_PDF_OCR_PAGES` 頁（見 [資源上限](#資源上限)）。
 - 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位。程度越高越慢：Ollama 上的思考模型（例如 qwen3.5、gemma4）不關閉思考時，產生一份摘要可能超過 `LLM_TIMEOUT`，小型本機模型建議選 `none`（Ollama 會送 `think: false`）。資料表在加入這個欄位前已有的指定，升級後為 `none`。
 - 共用連線被刪除，或編輯後不再提供指定的模型時，該用途自動取消指定；連線的金鑰無法解密（例如更換了 `TOOL_SECRETS_KEY`）時視同未指定，並記錄警告。
-- 端點見 [API 參考：系統模型](api.md#86-系統模型)。
+- 端點見 [API 參考：系統模型](api/admin.md#系統模型)。
 
 ### 供應商路由
 
@@ -666,7 +666,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5
 ```
 
-**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈，依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [系統架構：答案評估](architecture.md#6-混合檢索與重排)。模型連線由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。每題重跑幾次、同時問幾題、評分用哪個模型、可不可以上網（`--allow-web`）與讀過內部資料後是否停用聯網（`--block-web-after-kb`）都要明確指定，不沿用 `.env`：
+**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈，依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [文件處理與檢索：答案評估](retrieval.md#混合檢索與重排)。模型連線由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。每題重跑幾次、同時問幾題、評分用哪個模型、可不可以上網（`--allow-web`）與讀過內部資料後是否停用聯網（`--block-web-after-kb`）都要明確指定，不沿用 `.env`：
 
 ```bash
 python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl \

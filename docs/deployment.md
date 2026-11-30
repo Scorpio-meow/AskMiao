@@ -109,7 +109,7 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 
 1. 資料庫：`docker compose exec postgres pg_dump -U postgres chatbot > askmiao.sql`。
 2. `deploy/.env`（含 `TOOL_SECRETS_KEY` 與資料庫密碼）。
-3. `backend_data` 中的上傳檔與技能檔案。FAISS 與 BM25 索引不必備份：後端啟動時會依資料庫的 `rag_chunks` 補齊缺少的索引（見 [系統架構：啟動時校正](architecture.md#啟動時校正)），模型快取也可以重新下載。
+3. `backend_data` 中的上傳檔與技能檔案。FAISS 與 BM25 索引不必備份：後端啟動時會依資料庫的 `rag_chunks` 補齊缺少的索引（見 [文件處理與檢索：啟動時校正](retrieval.md#啟動時校正)），模型快取也可以重新下載。
 
 `docker compose down` 會保留 volume；`docker compose down -v` 會連同所有資料一起刪除。
 
@@ -135,5 +135,5 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 | `docker compose ps` | 查看四個服務的狀態與健康檢查結果 |
 | `docker compose logs -f backend` | 追蹤後端日誌 |
 | `docker compose up -d` | 修改 `deploy/.env` 後套用：重建設定有變更的容器（`restart` 不會重新讀取 `deploy/.env`） |
-| `docker compose exec backend python scripts/<腳本>` | 執行維運腳本，見 [README：維運腳本](../README.md#維運腳本) |
+| `docker compose exec backend python scripts/<腳本>` | 執行維運腳本，見 [README：維運腳本](architecture.md#維運腳本) |
 | `docker compose down` | 停止並移除容器，保留 volume |

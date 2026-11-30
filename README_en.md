@@ -43,8 +43,6 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
-- [Project Structure](#project-structure)
-- [Development and Testing](#development-and-testing)
 - [Troubleshooting](#troubleshooting)
 - [Documentation](#documentation)
 - [Versioning](#versioning)
@@ -112,7 +110,7 @@ flowchart LR
 - **Both tracks always run**: chunks found by only one track still reach the reranker, so proper nouns and codes are no longer drowned out.
 - **The threshold reads the reranker probability**: exact URL, post ID, and date matches are exempt and ranked first.
 - **The database is the source of truth**: chunks live in the `rag_chunks` table, and FAISS (`IndexIDMap2`) and BM25 are keyed by chunk_id; startup reconciles both indexes automatically, and deleting a document removes only its vectors.
-- **Measurable**: `scripts/evaluate_retrieval.py` computes hit@k, recall@k, MRR, and the negative rejection rate from a golden set, adds chunk-level precision@k, nDCG@k, and candidate recall when verbatim snippets are labelled, and compares several thresholds at once; `--corpus` compares retrieval settings on the built-in benchmark corpus in a temporary environment. `scripts/evaluate_answers.py` runs the full research loop with a real model and judges the final answers on their facts, citations, and a judge model, with per-question stability across repeated runs.
+- **Measurable**: `scripts/evaluate_retrieval.py` measures retrieval quality against a golden set and compares relevance thresholds, and `scripts/evaluate_answers.py` evaluates the final answers with a real model; see [maintenance scripts](docs/architecture_en.md#maintenance-scripts).
 
 ### Multi-provider LLM
 
@@ -125,7 +123,7 @@ flowchart LR
 
 - 32 file extensions: `.txt`, `.md`, `.markdown`, `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.xml`, `.html`, `.htm`, `.log`, `.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.java`, `.cpp`, `.c`, `.sql`, `.sh`, `.ini`, `.env`, `.png`, `.jpg`, `.jpeg`, `.webp`.
 - **Images**: PNG, JPEG, and WebP are turned into text by the OCR system model the admin chose, then stored; phone photos are turned upright from their EXIF orientation first, and anything over 25 MP is shrunk first. Without an OCR model, images cannot be uploaded.
-- **Robust PDF extraction**: PyMuPDF extracts text; before that, alternate glyphs in embedded TrueType fonts that the ToUnicode map leaves unmapped (or maps to U+FFFD) get a mapping found by reversing the font's GSUB single substitutions, such as the Noto Sans TC digits Illustrator exports, which would otherwise come out as characters like 俸; blank or garbled pages go to the OCR system model an admin chose (no OCR when none is chosen), with pypdf as the last fallback.
+- **Robust PDF extraction**: PyMuPDF extracts text and repairs wrong characters caused by embedded fonts that lack Unicode mappings; blank or garbled pages go to the OCR system model an admin chose (no OCR when none is chosen), with pypdf as the last fallback. See [text extraction](docs/retrieval_en.md#text-extraction) for details.
 - **Smart chunking**: JSON, JSONL, YAML, CSV, and XLSX are parsed into structured records that become one chunk each (nested fields kept, long records split into parts that repeat the header), Q&A documents that start with a "Q:" line become one chunk per question-answer pair (pairs longer than the chunk size are split), and everything else is split recursively on Chinese punctuation.
 - **AI outlines and summaries**: uploads get a summary from the document summary system model an admin chose, which can be regenerated or edited; rule-based summaries take over when no system model is chosen or the call fails. The summaries also form the knowledge-base catalog the agent uses to decide which document to search.
 
@@ -135,12 +133,12 @@ flowchart LR
 - **MCP client**: `stdio` and HTTP transports (2026-07-28 protocol first, with legacy handshake-only servers still supported) and OAuth for remote servers, automatic tool discovery, and tools added to the agent as `mcp_<server>_<tool>`; presets for time and filesystem servers are built in (the filesystem preset exposes only the dedicated sandbox directory `backend/mcp_filesystem_sandbox`).
 - **Loaded dynamically**: enabled tools are read from the database whenever tool definitions are assembled, so changes need no restart.
 - **Approval before calls**: tools with side effects run only after the asking user approves them in the chat; see [tool call approval](#tool-call-approval) below.
-- **Admins only**: tools are shared by every user's agent, so `/api/api-tools`, `/api/mcp`, `/api/skills`, and the AI tools page are admin-only (except the MCP OAuth callback and client metadata endpoints); `stdio` subprocesses inherit only system variables such as `PATH`, never see the backend's keys, run in a fresh empty temporary directory, and are terminated together with their whole process tree on close ([ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation_en.md)).
+- **Admins only**: tools are shared by every user's agent, so `/api/api-tools`, `/api/mcp`, `/api/skills`, and the AI tools page are admin-only (except the MCP OAuth callback and client metadata endpoints); `stdio` subprocesses never see the backend's keys and run in an empty temporary directory ([ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation_en.md)).
 - **Credentials encrypted at rest**: custom API tools' headers and auth settings and MCP servers' environment variables and headers are encrypted with `TOOL_SECRETS_KEY` before they reach the database; the admin API returns only `••••••••`, and leaving the mask unchanged when editing keeps the stored value.
 
 ### Agent Skills
 
-Skills following the [Agent Skills](https://agentskills.io/specification) specification are supported; see [API reference: Agent Skills](docs/api_en.md#7-agent-skills-apiskills).
+Skills following the [Agent Skills](https://agentskills.io/specification) specification are supported; see [API reference: Agent Skills](docs/api/skills_en.md).
 
 - **Upload**: "AI tools → Upload skill" accepts a folder, a `.zip` of the skill directory, or a single instructions-only `SKILL.md`. Every directory in the folder that contains a `SKILL.md` is installed as one skill, so a collection such as `~/.agents/skills` installs in one go; invalid or duplicate skills are skipped and listed with the reason.
 - **Progressive loading**: with enabled skills, the agent gets two tools, `activate_skill` and `read_skill_resource`. The tool description lists only skill names and descriptions; the `SKILL.md` body and file list arrive after the model activates a skill, and reference files are read one at a time when needed.
@@ -150,12 +148,7 @@ Skills following the [Agent Skills](https://agentskills.io/specification) specif
 
 ### Tool call approval
 
-The agent can look things up on its own, but it will not submit a request, delete a record, or call a write API on your behalf by itself. When it calls a tool marked "requires approval":
-
-1. The stream sends `approval_required` (with the `approval_id`, the tool's display name, the `target` where the request is actually sent, and its arguments) and the agent pauses.
-2. A confirmation card appears in the answer, listing the tool, where the request goes, and every argument; control and format characters (such as bidirectional controls and zero-width characters) are marked as `⟦U+…⟧`.
-3. The asking user clicks 核准執行 (approve) or 拒絕 (deny); the frontend calls `POST /api/chat/approvals/{approval_id}` and the stream then sends `approval_resolved`.
-4. The tool runs only if approved. On a denial or no answer within 300 seconds, the model is told the user did not approve and is asked not to call the same tool again.
+The agent can look things up on its own, but it will not submit a request, delete a record, or call a write API on your behalf by itself. When it calls a tool marked "requires approval", the agent pauses and a confirmation card appears in the answer, listing the tool, where the request is actually sent, and every argument; the tool runs only if the asking user approves, and a denial or no answer within 300 seconds means it does not run. See [Research Agent & Tools: tool call approval](docs/agent_en.md#tool-call-approval) for the flow and stream events.
 
 | Tool type | Default | Notes |
 |---|---|---|
@@ -172,54 +165,12 @@ The agent can look things up on its own, but it will not submit a request, delet
 
 ### Security
 
-- **Authentication**: RSA-2048 signed JWT access tokens (the backend refuses to start without usable RSA keys), with the account's status and permissions read from the database on every request; the refresh token lives in an HttpOnly cookie and is single-use; logout revokes both; a password change invalidates every token the account was issued before; passwords are hashed with Argon2 (legacy bcrypt hashes are upgraded at login).
-- **Sign-in and registration**: once one login identifier or one source address reaches its failure threshold within the time window, logins pause and return `429` with `Retry-After` (thresholds set by the `LOGIN_*` settings); with `ALLOW_REGISTRATION=false`, self-registration is closed and an admin creates accounts with `scripts/create_user.py`.
-- **Outbound requests**: OpenAPI spec URLs, `web_fetch`, custom API tools, and the MCP HTTP transport go through `ssrf_protection.py`, which re-checks every redirect, pins the connection to the validated IP, and blocks private networks, cloud metadata endpoints, and dangerous ports; user-supplied URLs and admin-configured endpoints each use their own DNS thread pool.
-- **Tool credentials and parameters**: tool credentials are encrypted at rest with `TOOL_SECRETS_KEY` (Fernet) and can no longer be read through the admin API; custom API tools accept only the parameters declared in `parameters_schema` and answer anything else with `400`.
-- **Resource limits**: request bodies, message length, attachment count and size, chat attachment parsing, tool results, concurrent streams, and attachment storage are all capped; see [resource limits](docs/configuration_en.md#resource-limits).
-- **Error codes**: unexpected exceptions reach clients only as a random error code, while full stack traces stay in the server log (CWE-209 / CWE-497).
-- **Log redaction**: recursive object masking plus regex masking render passwords, tokens, and Authorization headers as `[REDACTED]`.
-- **Dependencies**: the backend's `requirements.txt` pins every package version by hash, and the hashes are verified on install; the frontend commits `bun.lock` and sets `frozenLockfile = true`.
-- **Deployment**: the compose PostgreSQL is accessed as a non-superuser; `HOST`, `RELOAD`, and `COOKIE_SECURE` must be set explicitly; the interactive API docs are served only with `ENABLE_API_DOCS=true`.
-- **More**: security response headers, per-IP rate limiting (`X-Forwarded-For` is ignored unless a trusted reverse proxy is named in `FORWARDED_ALLOW_IPS`), a CORS allowlist, filename and path traversal checks, clickjacking protection in the frontend, and a CSP written into `index.html` at build time.
+- **Authentication**: RSA-signed JWT access tokens, single-use refresh tokens, Argon2 password hashing, and login failure throttling; every request checks the account's current state in the database.
+- **Outbound requests**: every connection made by web reading, custom API tools, and the MCP HTTP transport is checked for SSRF hop by hop and pinned to the verified IP.
+- **Tools**: credentials are encrypted with `TOOL_SECRETS_KEY`; tool results are wrapped in untrusted-data markers, so instructions hidden in documents or web pages are not followed.
+- **Public surface**: unexpected errors return only an error code, logs mask passwords and tokens, and every entry point has resource limits.
 
-#### Threat coverage
-
-| Threat | Protection | Where |
-|---|---|---|
-| Prompt injection hidden in documents or web pages | Tool results are wrapped in `<untrusted_tool_result>` tags with a per-question id; `web_fetch` can only read full URLs that appeared in the user's message or this question's tool results | `rag/research_session.py` |
-| SSRF and DNS rebinding | Scheme, port, hostname, IP, and DNS results are validated on every hop, and connections are pinned to the approved IP | `core/ssrf_protection.py` |
-| The agent changing external systems on its own | Tool calls with side effects need the asking user's approval | `rag/tool_approval.py` |
-| Abuse of tool configuration | Only admins manage tools; `stdio` subprocesses never inherit backend secrets and run in an empty temporary directory | `api/api_tools.py`, `api/mcp.py`, `services/mcp_service.py` |
-| The model slipping in parameters a tool does not offer | Custom API tools accept only the parameters declared in `parameters_schema`; query parameters fixed in the tool URL cannot be overridden | `api/api_tools.py` |
-| Tool credentials leaking with a database or backup | Custom API tools' headers and auth settings and MCP servers' environment variables and headers are encrypted with `TOOL_SECRETS_KEY`, and the admin API returns only a mask | `core/tool_secrets.py` |
-| Tokens outliving a disabled account | Account status and role are read by `sub` on every request, and refresh tokens are single-use | `core/jwt_auth.py`, `api/auth.py` |
-| A stolen token renewing indefinitely | A password change updates `users.tokens_valid_after`, invalidating every access and refresh token issued before it | `core/jwt_auth.py`, `crud/crud_user.py` |
-| Password guessing | Failures are counted per login identifier and per source address, and logins pause with `429` once a threshold is reached | `core/login_throttle.py` |
-| Anyone registering and using the knowledge base and tools | With `ALLOW_REGISTRATION=false`, registration returns `403` and admins create the accounts | `api/auth.py`, `backend/scripts/create_user.py` |
-| Resource exhaustion | Request bodies, attachments and attachment parsing, tool results, streams, and concurrent password hashes are capped | `core/limits.py`, `core/body_limit.py` |
-| Leaking internals | Clients only get error codes; logs are redacted in two layers with field lengths capped | `core/error_response.py`, `core/security_logging.py` |
-| SQL injection escalating to system commands | The compose PostgreSQL is accessed as a non-superuser, which cannot run commands with `COPY ... TO PROGRAM` or read server files | `backend/init-app-role.sh` |
-| Injected HTML running scripts | The build writes a CSP into `index.html` that allows only the built scripts and the hashes of inline scripts | `frontend/vite.config.js` |
-| Installing tampered or unreviewed package versions | The backend installs `requirements.txt` by hash, and the frontend installs from the frozen `bun.lock` | `backend/requirements.in`, `frontend/bun.lock` |
-
-#### Key resource limits
-
-| Item | Limit | When exceeded |
-|---|---|---|
-| General request body | 1 MiB (chat sends with a valid access token, and document and skill uploads whose token carries `is_admin`, are allowed more) | `413` |
-| One chat message | 20,000 characters | `422` |
-| Attachments per message | 5, up to 15 MiB each and 20 MiB in total | `422` |
-| Chat attachment parsing | 8 MiB of docx / pptx XML built into a DOM, 64 MiB uncompressed in total, 10,000 members | The attachment is not read, and the model is told so |
-| Chat attachments parsed at once | 2 per backend process | Queued |
-| Attachment and conversation file storage per user | 200 MiB | `413`; the research assistant can no longer create files |
-| Files per conversation | 100, up to 15 MiB each | No more files can be saved |
-| Concurrent answer streams per user | 2 | `429` |
-| One tool result passed to the model | 20,000 characters | Truncated |
-| Pending tool approval | 300 seconds | Counts as a denial |
-| Failed logins | `LOGIN_MAX_FAILURES_PER_ACCOUNT` per login identifier and `LOGIN_MAX_FAILURES_PER_ADDRESS` per source address (within `LOGIN_FAILURE_WINDOW_SECONDS` seconds) | `429`; logins pause for `LOGIN_LOCKOUT_SECONDS` seconds |
-
-See [resource limits](docs/configuration_en.md#resource-limits) for the full list.
+See [Authentication & Security Design](docs/security-design_en.md) for the overview and threat coverage, and [configuration reference: resource limits](docs/configuration_en.md#resource-limits) for each limit.
 
 ### Frontend experience
 
@@ -312,44 +263,7 @@ flowchart TB
     ToolAPI --> DB
 ```
 
-The journey of one question:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as User
-    participant FE as Frontend
-    participant API as POST /api/chat/send
-    participant AG as ResearchAgent
-    participant LLM as Model provider
-    participant T as Tools
-
-    U->>FE: Ask a question (optionally with images or files)
-    FE->>API: Send the message
-    API->>API: Save the user message, load recent history
-    API-->>FE: event: start
-    loop Until the model stops calling tools
-        AG->>LLM: Conversation and tool definitions
-        LLM-->>AG: Tool calls
-        API-->>FE: event: step_start
-        opt The tool requires approval
-            API-->>FE: event: approval_required
-            U->>FE: Approve or deny
-            FE->>API: POST /api/chat/approvals/…
-            API-->>FE: event: approval_resolved
-        end
-        AG->>T: Run tools (URL provenance and web limits checked first)
-        T-->>AG: Results (numbered for citation, wrapped as untrusted data)
-        API-->>FE: event: step_end
-    end
-    LLM-->>AG: Final answer (citing sources as [n])
-    API-->>FE: event: token
-    API-->>FE: event: sources (cited sources only)
-    API->>API: Save the answer, sources, and research trace
-    API-->>FE: event: done
-```
-
-See [Architecture & Design](docs/architecture_en.md) for module-level details.
+See [Architecture](docs/architecture_en.md) for module-level design; retrieval, the research agent, and security each have their own document: [Document Processing & Retrieval](docs/retrieval_en.md), [Research Agent & Tools](docs/agent_en.md), and [Authentication & Security Design](docs/security-design_en.md).
 
 ## Quick Start
 
@@ -477,157 +391,15 @@ docker compose up -d
 
 The container is published on the loopback address `127.0.0.1:7690` only, so neither the LAN nor the internet can reach it. `POSTGRES_PASSWORD` is only for compose and database administration, and the backend never reads it; the backend connects as a non-superuser, so even a SQL injection cannot run system commands or read server files. If a password contains characters such as `@`, `:`, or `/`, percent-encode them in `DATABASE_URL`.
 
-A data volume initialized by an older compose file does not get the application account automatically: after setting the variables above and recreating the container with `docker compose up -d --wait` so that it is ready, run `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh` once; see the [upgrade guide](docs/upgrading_en.md#upgrading-from-400-to-500).
-
 ### Deploying with Docker Compose
 
 To deploy AskMiao on a host (for example a VM) for a team, `deploy/` provides a Docker Compose setup with PostgreSQL, the backend, nginx, and SearXNG; see the **[deployment guide](docs/deployment_en.md)** for the steps.
 
 ## Configuration
 
-Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values (`TOOL_SECRETS_KEY` must be generated). These 20 have no defaults, and the backend refuses to start if any is missing (`ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`); see [configuration reference: required settings](docs/configuration_en.md#required-settings) for each template value and effect:
+Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 20 settings have no default and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings) for the list. Model providers are not configured in `.env` but as API connections in the UI.
 
-- **Database and paths**: `DATABASE_URL`, `LOG_DIR`, `SKILLS_DIR`, `DOMAIN_PROFILE_PATH`
-- **Accounts and security**: `TOOL_SECRETS_KEY`, `ALLOW_REGISTRATION`, `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, `LOGIN_LOCKOUT_SECONDS`, `COOKIE_SECURE`, `ENABLE_API_DOCS`
-- **Server**: `HOST`, `RELOAD`
-- **Agent and retrieval**: `ENABLE_WEB_SEARCH`, `CONVERSATION_HISTORY_MESSAGES`, `WEB_FETCH_ALLOWED_DOMAINS`, `BLOCK_WEB_TOOLS_AFTER_KB`, `RRF_K`, `RERANK_RELEVANCE_THRESHOLD`
-
-Common optional settings:
-
-| Variable | Description |
-|---|---|
-| `LLM_TIMEOUT`, `OLLAMA_TEMPERATURE`, `OLLAMA_NUM_PREDICT`, `OLLAMA_NUM_CTX` | LLM call timeout, and generation settings applied to every Ollama connection |
-| `CHUNK_SIZE`, `CHUNK_OVERLAP` | Chunk length and overlap (template 300 / 100) |
-| `HF_HOME`, `HF_HUB_OFFLINE` | Model cache location and offline mode |
-| `ALLOWED_ORIGINS` | CORS origins (needed when the frontend calls the backend directly) |
-| `FORWARDED_ALLOW_IPS` | Address of a reverse proxy that overwrites `X-Forwarded-For`; when unset, rate limiting and per-address login throttling use the direct peer |
-
-Every setting, with defaults, template values, provider routing rules, resource limits, and frontend variables, is in the **[configuration reference](docs/configuration_en.md)**.
-
-## Project Structure
-
-```text
-AskMiao/
-├── backend/                          # FastAPI backend
-│   ├── main.py                       # Entry point (python main.py)
-│   ├── app/
-│   │   ├── __init__.py               # Backend version __version__
-│   │   ├── api/                      # Routers: auth, chat, documents, api_tools, mcp, skills, llm_connections, admin
-│   │   ├── core/                     # Settings, auth, security, and the LLM layer
-│   │   │   ├── config.py             # Settings: every environment variable and its validation
-│   │   │   ├── lifespan.py           # Startup: create tables, initialize RAG, watch uploads
-│   │   │   ├── llm_client.py         # One calling layer for six providers (tool calls, streaming)
-│   │   │   ├── jwt_auth.py           # RSA JWT, Argon2 password hashing, revocation checks
-│   │   │   ├── login_throttle.py     # Login failure throttling (per login identifier and source address)
-│   │   │   ├── tool_secrets.py       # Tool credential encryption and admin API masking
-│   │   │   ├── limits.py             # Resource limit constants (request bodies, attachments, tool results, logs, ...)
-│   │   │   ├── body_limit.py         # Request body size limit middleware
-│   │   │   ├── ssrf_protection.py    # Outbound URL validation, per-hop SSRF checks, and IP pinning
-│   │   │   ├── error_response.py     # Client-facing error codes
-│   │   │   ├── security_logging.py   # Two-layer log redaction
-│   │   │   └── domain_profile.py     # Domain profile loading and validation
-│   │   ├── models/                   # SQLAlchemy tables and Pydantic request models
-│   │   ├── rag/                      # Retrieval and agentic RAG core
-│   │   │   ├── contextual_rag.py     # HybridContextualRAG: facade for reconciliation, writes, and search
-│   │   │   ├── agent.py              # ResearchAgent: ReAct tool loop and streaming events
-│   │   │   ├── research_session.py   # Per-question citations, URL provenance, untrusted-data wrapping
-│   │   │   ├── tools.py              # Built-in tools plus custom API / MCP tool registration and execution
-│   │   │   ├── tool_approval.py      # In-chat approval for tools with side effects
-│   │   │   ├── pipeline.py           # Chunking and the agent streaming pipeline
-│   │   │   ├── tokenizers.py         # jieba tokenizer and tokenizer signature
-│   │   │   ├── evaluator.py          # Retrieval evaluation (hit@k, MRR, negative rejection)
-│   │   │   ├── indices/              # chunk_store (rag_chunks), vector_store (FAISS), bm25_store
-│   │   │   └── retrievers/hybrid.py  # RRF fusion, exact matches, reranking, relevance threshold
-│   │   ├── services/                 # Chat, document processing (with PDF OCR), OpenAPI and Arazzo, MCP client and OAuth, Agent Skills, API connections and system models
-│   │   └── tasks/uploads_watcher.py  # Missing-upload watcher (warnings only)
-│   ├── config/domain_profile.json    # Domain profile
-│   ├── eval/                         # Retrieval evaluation golden sets and the built-in benchmark corpus (corpus/)
-│   ├── scripts/                      # Maintenance scripts (including create_user.py for accounts)
-│   ├── tests/                        # pytest suite
-│   ├── docker-compose.yml            # Optional PostgreSQL 17 (local 127.0.0.1:7690, needs POSTGRES_PASSWORD and POSTGRES_APP_*)
-│   ├── init.sql                      # PostgreSQL schema bootstrap
-│   ├── init-app-role.sh              # PostgreSQL account the backend connects with (non-superuser)
-│   ├── init_db.py                    # Compatibility patch for older PostgreSQL databases
-│   ├── requirements.in               # Direct dependencies; edit this file to add or upgrade packages
-│   ├── requirements.txt              # Generated from requirements.in, with pinned versions and hashes
-│   └── .env.example                  # Backend settings template
-├── frontend/                         # React 19 + TypeScript + Vite 8
-│   ├── src/
-│   │   ├── pages/                    # Chat/, AiTools/, Admin/, Documents, AdminDashboard, login, register, profile
-│   │   ├── components/               # Layout, route guards, LlmConnections/, and the ui/ component library
-│   │   ├── hooks/                    # useChat (streaming, stop, retry), useAuth, useDocuments, useLlmProviders, and more
-│   │   ├── services/                 # api.ts (Axios and token refresh), sse.ts (SSE parser)
-│   │   ├── contexts/ThemeContext.tsx # Light / dark / follow system
-│   │   └── styles/                   # Design tokens and reset
-│   ├── package.json                  # Frontend version and scripts
-│   ├── bun.lock                      # Pinned frontend dependencies (never rewritten by bun install)
-│   └── .env.example
-├── deploy/                           # Docker Compose deployment: PostgreSQL, backend, nginx frontend, SearXNG (searxng/settings.yml), and gen-env.sh
-├── site/                             # GitHub Pages intro site (static)
-├── docs/
-│   ├── api.md                        # API reference
-│   ├── architecture.md               # Architecture and design
-│   ├── configuration.md              # Configuration reference
-│   ├── deployment.md                 # Deployment guide (Docker Compose)
-│   ├── troubleshooting.md            # Troubleshooting
-│   ├── upgrading.md                  # Upgrade guide
-│   └── adr/                          # Architecture decision records
-├── .github/workflows/deploy-pages.yml # Deploys site/ to GitHub Pages when it changes
-├── llms.txt                          # Project guide for AI agents
-├── CHANGELOG.md                      # Release notes
-└── LICENSE
-```
-
-Every document has an English counterpart ending in `_en`.
-
-## Development and Testing
-
-### Backend tests
-
-```bash
-cd backend
-python -m pytest
-```
-
-- The tests load the settings, so the required settings must be available in `backend/.env` or the environment.
-- The tests use the configured `DATABASE_URL` directly and empty tables such as `agent_skills`. Point it at a throwaway SQLite database through an environment variable (for example `DATABASE_URL=sqlite:///./test-run.db`), never at a development or production database.
-- Some tests load the real embedding and reranker models (the model cache is needed), so a full run takes a few minutes.
-- On Windows accounts whose user name contains non-ASCII characters, pass an ASCII temp path such as `--basetemp=C:\pytest-tmp`; otherwise FAISS fails to write its temporary indexes.
-
-### Frontend checks
-
-```bash
-cd frontend
-bun run test --run   # Vitest unit tests
-bun run lint         # ESLint (JS / JSX)
-bun x tsc --noEmit   # TypeScript type check
-bun run build        # Build into build/
-```
-
-`bun run build` writes a CSP `<meta>` tag into `build/index.html`: scripts are limited to the built files and the hashes of the inline scripts in `index.html`, and `connect-src` adds the API origin from `VITE_API_BASE`/`VITE_API_URL`, so changing either setting requires a rebuild. The dev server does not apply this CSP.
-
-### Dependencies
-
-- **Backend**: `requirements.in` lists only direct dependencies; `requirements.txt` is generated from it and pins every package (transitive ones included) by version and hash, and `pip install -r requirements.txt` verifies each one. To add or upgrade a package, edit `requirements.in`, regenerate `requirements.txt` with uv in `backend/`, and commit both files:
-
-  ```bash
-  uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
-  ```
-
-- **Frontend**: `bun.lock` is committed and `frontend/bunfig.toml` sets `frozenLockfile = true`: `bun install` installs only what `bun.lock` records and fails when it disagrees with `package.json`, and `bun add` cannot rewrite `bun.lock` either. To add or upgrade a package, temporarily set `frozenLockfile` to `false` to update `bun.lock`, set it back to `true`, and commit `package.json` and `bun.lock` together.
-
-### Maintenance scripts
-
-Run them from `backend/` with `python scripts/<script>`:
-
-| Script | Purpose |
-|---|---|
-| `create_user.py` | Create an account (including the first admin): `--username` and `--email` are required, `--admin` creates an admin, and the password is entered interactively; see [Create the first admin](#4-create-the-first-admin) |
-| `evaluate_retrieval.py` | Evaluate retrieval quality with a golden set and compare relevance thresholds (read-only, safe to run alongside the backend; `--corpus` builds a knowledge base from given files in a temporary environment instead); see [calibrating the relevance threshold](docs/configuration_en.md#calibrating-the-relevance-threshold) |
-| `evaluate_answers.py` | Run the full research loop with a given model and grade the final answers (facts, citations, whether the knowledge base was searched, a judge model), repeating each question to measure stability; builds a knowledge base from the `--corpus` files in a temporary environment; see [evaluating the final answers](docs/configuration_en.md#calibrating-the-relevance-threshold) |
-| `reprocess_existing_docs.py` | Runs the same rebuild as Rebuild index, offline: re-extract text, generate summaries for documents without one (existing summaries are kept), re-chunk, and re-index. Stop the backend first |
-| `reset_faiss.py` | Delete the index files that `FAISS_INDEX_PATH`, `METADATA_PATH`, and `BM25_INDEX_DIR` point to, then recompute them from `rag_chunks` (asks for confirmation first) |
-| `docx_to_txt.py` | Convert `.docx` files in the upload directory to `.txt` |
+Every setting's default, template value, and effect, along with provider routing, resource limits, and frontend variables, is in the **[configuration reference](docs/configuration_en.md)**.
 
 ## Troubleshooting
 
@@ -637,12 +409,15 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 | Document | Contents |
 |---|---|
-| [API Reference](docs/api_en.md) | Every endpoint's permission, request and response format, the SSE event contract, and error codes |
-| [Architecture & Design](docs/architecture_en.md) | Layers, data model, retrieval pipeline, agent loop, authentication, and security design |
-| [Configuration Reference](docs/configuration_en.md) | Defaults and effects of every environment variable, provider routing, threshold calibration, frontend settings |
 | [Deployment Guide](docs/deployment_en.md) | Deploying on a host with Docker Compose, HTTPS, backups, and updates |
+| [Configuration Reference](docs/configuration_en.md) | Defaults and effects of every environment variable, provider routing, resource limits, threshold calibration, frontend settings |
+| [Upgrade Guide](docs/upgrading_en.md) | Steps, rollback, and troubleshooting for every release from 8.0.0 on; older releases are in [Upgrading from Older Releases](docs/upgrading-legacy_en.md) |
 | [Troubleshooting](docs/troubleshooting_en.md) | Common errors at startup, sign-in, in the frontend, and with tools, and how to fix them |
-| [Upgrade Guide](docs/upgrading_en.md) | Steps from 2.x to 3.0.0 and every release since (up to 9.0.0 to 9.0.1), rollback, and troubleshooting |
+| [API Reference](docs/api_en.md) | Conventions, the endpoint overview, and error codes; request and response formats per path live in [`docs/api/`](docs/api/) |
+| [Architecture](docs/architecture_en.md) | Layers, project structure, startup, data model, frontend architecture, deployment and operations |
+| [Document Processing & Retrieval](docs/retrieval_en.md) | Text extraction, chunking, chunk storage and index consistency, hybrid retrieval and reranking |
+| [Research Agent & Tools](docs/agent_en.md) | Research loop, prompts, agent mode, tool call approval, conversation files, the LLM layer, custom API tools, and MCP |
+| [Authentication & Security Design](docs/security-design_en.md) | Authentication and authorization, threat coverage, SSRF protection, the tool-output trust boundary, error codes, and log redaction |
 | [Architecture Decision Records](docs/adr/README_en.md) | Context, trade-offs, and amendments of major design decisions |
 | [llms_en.txt](llms_en.txt) | File map, system constraints, and verification steps for AI agents |
 | [Changelog](CHANGELOG_en.md) | What was added, changed, removed, and fixed in each release |
@@ -656,7 +431,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Contributing
 
-Issues and pull requests are welcome. See [Contributing](.github/CONTRIBUTING_en.md) for the rules on branches and commit messages, tests, dependencies, bilingual documentation, and keeping the intro site in sync, and read the [Code of Conduct](.github/CODE_OF_CONDUCT_en.md) before taking part.
+Issues and pull requests are welcome. See [Contributing](.github/CONTRIBUTING_en.md) for the rules on branches and commit messages, test and check commands, dependencies, bilingual documentation, and keeping the intro site in sync, and read the [Code of Conduct](.github/CODE_OF_CONDUCT_en.md) before taking part.
 
 - **Reporting problems**: bugs, feature requests, documentation issues, and accessibility barriers each have an [issue template](https://github.com/Scorpio-meow/AskMiao/issues/new/choose).
 - **Security vulnerabilities**: report them privately as described in the [Security Policy](.github/SECURITY_en.md), not in a public issue.

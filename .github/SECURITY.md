@@ -61,4 +61,4 @@
 
 ## 現有的安全設計
 
-現有的防護與對應的程式位置見 README 的[安全設計](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/README.md#安全設計)，設計背景見[架構決策紀錄](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/adr/README.md)。
+現有的防護與對應的程式位置見[認證與安全設計](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/security-design.md)，設計背景見[架構決策紀錄](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/adr/README.md)。

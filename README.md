@@ -43,8 +43,6 @@
 - [系統架構](#系統架構)
 - [快速開始](#快速開始)
 - [設定](#設定)
-- [專案結構](#專案結構)
-- [開發與測試](#開發與測試)
 - [疑難排解](#疑難排解)
 - [文件導覽](#文件導覽)
 - [版本資訊](#版本資訊)
@@ -112,7 +110,7 @@ flowchart LR
 - **兩軌必跑**：只有單一軌道找到的片段也能進入重排候選，專有名詞與代碼查詢不再被淹沒。
 - **相關性門檻看重排機率**：精確比對到網址、貼文 ID、日期的片段不受門檻限制，並排在最前面。
 - **以資料庫為準**：片段存放在 `rag_chunks` 資料表，FAISS（`IndexIDMap2`）與 BM25 都以 chunk_id 對應；後端啟動時自動校正兩份索引，刪除文件只移除該文件的向量。
-- **可量測**：`scripts/evaluate_retrieval.py` 以問答集計算 hit@k、recall@k、MRR 與反例拒絕率，標註原文片段時另計片段層級的 precision@k、nDCG@k 與候選召回，並能一次比較多個門檻；`--corpus` 以內建基準語料在暫存環境比較檢索設定。`scripts/evaluate_answers.py` 用真實模型跑完整的研究迴圈，依答案事實、引用與評分模型判定最後的回答對不對，並列出每題重跑的穩定度。
+- **可量測**：`scripts/evaluate_retrieval.py` 以問答集評估檢索品質並比較相關性門檻，`scripts/evaluate_answers.py` 用真實模型評估最後的回答，見 [維運腳本](docs/architecture.md#維運腳本)。
 
 ### 多供應商 LLM
 
@@ -125,7 +123,7 @@ flowchart LR
 
 - 支援 32 種副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`、`.png`、`.jpg`、`.jpeg`、`.webp`。
 - **圖片**：PNG、JPEG、WebP 交給管理員指定的 OCR 系統模型辨識成文字後入庫，手機照片先依 EXIF 轉正，超過 25 MP 先縮小；未指定 OCR 模型時圖片無法上傳。
-- **PDF 強化擷取**：PyMuPDF 擷取文字，擷取前先替內嵌 TrueType 字型中 ToUnicode 沒有對應（或對到 U+FFFD）的替代字形補上對應：依字型 GSUB 的單一替換反查原本的字元，例如 Illustrator 輸出的 Noto Sans TC 數字，否則會被擷取成「俸」這類字；空白或亂碼頁交給管理員指定的 OCR 系統模型辨識（未指定時不做 OCR），最後以 pypdf 備援。
+- **PDF 強化擷取**：PyMuPDF 擷取文字，並修正內嵌字型缺少 Unicode 對應造成的錯字；空白或亂碼頁交給管理員指定的 OCR 系統模型辨識（未指定時不做 OCR），最後以 pypdf 備援，細節見 [文字擷取](docs/retrieval.md#文字擷取)。
 - **智慧切塊**：JSON、JSONL、YAML、CSV、XLSX 解析成結構化記錄逐筆成為片段（保留巢狀欄位，過長的記錄分段並重複標頭），以「Q：」開頭的 Q&A 文件一問一答成一個片段（超過切塊長度的再切開），其餘依中文標點遞迴切塊。
 - **AI 大綱與摘要**：上傳時以管理員指定的摘要系統模型生成文件摘要，可重新生成或手動修訂；未指定系統模型或呼叫失敗時改用規則摘要。摘要也會組成知識庫目錄，幫助 Agent 判斷該查哪份文件。
 
@@ -135,12 +133,12 @@ flowchart LR
 - **MCP 用戶端**：支援 `stdio` 與 HTTP 傳輸（以 2026-07-28 協定為主，相容只支援交握的舊版伺服器），遠端伺服器可用 OAuth 授權；自動探索工具並以 `mcp_<伺服器>_<工具>` 名稱加入 Agent 工具集；內建時間與檔案系統兩個範本（檔案系統範本只開放專屬沙箱目錄 `backend/mcp_filesystem_sandbox`）。
 - **動態載入**：啟用中的工具在每次組裝工具定義時從資料庫載入，變更後不需重啟。
 - **呼叫前核准**：有副作用的工具由發問者在對話中核准後才執行，見下方 [工具呼叫核准](#工具呼叫核准)。
-- **只限管理員**：工具由所有使用者的 Agent 共用，`/api/api-tools`、`/api/mcp`、`/api/skills` 與「AI 工具」頁只開放管理員（MCP 的 OAuth 回呼與 client metadata 兩個端點除外）；`stdio` 子行程只繼承 `PATH` 等系統變數，拿不到後端的金鑰，在每次新建的空暫存目錄執行，關閉時連同整個子行程樹一起終止（[ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation.md)）。
+- **只限管理員**：工具由所有使用者的 Agent 共用，`/api/api-tools`、`/api/mcp`、`/api/skills` 與「AI 工具」頁只開放管理員（MCP 的 OAuth 回呼與 client metadata 兩個端點除外）；`stdio` 子行程拿不到後端的金鑰，在空的暫存目錄執行（[ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation.md)）。
 - **憑證加密存放**：自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密後寫入資料庫；管理 API 只回傳 `••••••••`，編輯時保持遮蔽字樣即沿用原值。
 
 ### Agent Skills
 
-支援 [Agent Skills](https://agentskills.io/specification) 規格的技能，詳見 [API 參考：Agent Skills](docs/api.md#7-agent-skills-apiskills)。
+支援 [Agent Skills](https://agentskills.io/specification) 規格的技能，詳見 [API 參考：Agent Skills](docs/api/skills.md)。
 
 - **上傳**：「AI 工具 → 上傳技能」可以直接選資料夾、技能目錄的 `.zip`，或只有指示的單一 `SKILL.md`。資料夾中每個含 `SKILL.md` 的目錄各安裝成一個技能，所以能一次裝完 `~/.agents/skills` 這類技能集合；不合規或同名的技能略過並列出原因。
 - **漸進載入**：有啟用的技能時，Agent 多出 `activate_skill` 與 `read_skill_resource` 兩個工具。工具說明只列技能名稱與描述，模型啟用技能後才讀到 `SKILL.md` 內文與檔案清單，需要時再逐一讀取參考檔。
@@ -150,12 +148,7 @@ flowchart LR
 
 ### 工具呼叫核准
 
-Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄或呼叫會寫入的 API。標記為「需要核准」的工具被呼叫時：
-
-1. 串流送出 `approval_required`（含 `approval_id`、工具顯示名稱、實際送出的位置 `target` 與參數），Agent 暫停。
-2. 回答中出現確認卡片，列出工具、送出的位置與每一個參數；控制字元與格式字元（例如雙向文字控制、零寬字元）以 `⟦U+…⟧` 標示。
-3. 發問者按下「核准執行」或「拒絕」，前端呼叫 `POST /api/chat/approvals/{approval_id}`，串流接著送出 `approval_resolved`。
-4. 核准才執行；拒絕或 300 秒未回應時，模型收到「使用者未核准」，並被要求不要再次呼叫同一工具。
+Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄或呼叫會寫入的 API。標記為「需要核准」的工具被呼叫時，Agent 先暫停，回答中出現確認卡片，列出工具、實際送出的位置與每一個參數；發問者核准才執行，拒絕或 300 秒未回應時不執行。流程與串流事件見 [研究 Agent 與工具：工具呼叫核准](docs/agent.md#工具呼叫核准)。
 
 | 工具類型 | 預設 | 說明 |
 |---|---|---|
@@ -172,54 +165,12 @@ Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄�
 
 ### 安全設計
 
-- **認證**：RSA-2048 簽署的 JWT 存取權杖（RSA 金鑰無法載入時拒絕啟動），每次請求都以資料庫中的帳號狀態與權限為準；重新整理權杖存放在 HttpOnly Cookie，只能使用一次；登出時兩者寫入撤銷名單；變更密碼後，該帳號先前簽發的所有權杖立即失效；密碼以 Argon2 雜湊（舊的 bcrypt 雜湊在登入時自動升級）。
-- **登入與註冊**：同一登入識別或同一來源位址在時間視窗內失敗達門檻後暫停登入，回傳 `429` 與 `Retry-After`（門檻由 `LOGIN_*` 設定）；`ALLOW_REGISTRATION=false` 時不開放自行註冊，帳號由管理員以 `scripts/create_user.py` 建立。
-- **出站請求**：OpenAPI 規格網址、`web_fetch`、自訂 API 工具與 MCP HTTP 傳輸都經 `ssrf_protection.py` 驗證，每一次轉址都重新檢查並把連線固定在驗證過的 IP，阻擋內網、雲端中繼資料端點與危險連接埠；使用者提供的網址與管理員設定的端點各用一個 DNS 執行緒池。
-- **工具憑證與參數**：工具憑證以 `TOOL_SECRETS_KEY`（Fernet）加密存放，管理 API 不再讀出；自訂 API 工具只接受 `parameters_schema` 宣告的參數，其他參數回傳 `400`。
-- **資源上限**：請求本文、訊息長度、附件數量與大小、聊天附件的解析量、工具結果、同時串流數與附件儲存量都有上限，詳見 [資源上限](docs/configuration.md#資源上限)。
-- **錯誤代碼**：未預期例外只對外回傳隨機錯誤代碼，完整堆疊只寫入伺服器日誌（CWE-209 / CWE-497）。
-- **日誌遮蔽**：物件遞迴與正規表示式雙層遮罩，密碼、權杖與 Authorization 標頭一律呈現為 `[REDACTED]`。
-- **相依套件**：後端 `requirements.txt` 以雜湊鎖定所有套件的版本，安裝時驗證雜湊；前端提交 `bun.lock` 並設定 `frozenLockfile = true`。
-- **部署**：compose 的 PostgreSQL 以非超級使用者連線；`HOST`、`RELOAD`、`COOKIE_SECURE` 必須明確設定；互動式 API 文件只在 `ENABLE_API_DOCS=true` 時提供。
-- **其他**：安全回應標頭、依來源 IP 的速率限制（預設不採信 `X-Forwarded-For`，信任的反向代理以 `FORWARDED_ALLOW_IPS` 指定）、CORS 白名單、檔名與路徑遍歷檢查、前端反點擊劫持與建置時寫入 `index.html` 的 CSP。
+- **認證**：RSA 簽署的 JWT 存取權杖、只能使用一次的重新整理權杖、Argon2 密碼雜湊與登入失敗節流；每次請求都以資料庫中的帳號狀態為準。
+- **出站請求**：網頁讀取、自訂 API 工具與 MCP HTTP 傳輸的每一次連線都逐跳驗證 SSRF，並固定連到驗證過的 IP。
+- **工具**：憑證以 `TOOL_SECRETS_KEY` 加密存放；工具結果包在不可信資料標記內，文件或網頁夾帶的指令不會被執行。
+- **對外**：未預期的錯誤只回傳錯誤代碼，日誌遮蔽密碼與權杖，每個入口都有資源上限。
 
-#### 防護對照
-
-| 威脅 | 防護 | 位置 |
-|---|---|---|
-| 文件或網頁夾帶提示注入 | 工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內；`web_fetch` 只能讀使用者訊息或本次工具結果中出現過的完整網址 | `rag/research_session.py` |
-| SSRF 與 DNS rebinding | 協定、連接埠、主機名稱、IP 與 DNS 結果逐跳驗證，連線固定在核可的 IP | `core/ssrf_protection.py` |
-| Agent 擅自改動外部系統 | 有副作用的工具呼叫前由發問者核准 | `rag/tool_approval.py` |
-| 工具設定被濫用 | 工具管理只限管理員；`stdio` 子行程不繼承後端金鑰，在空的暫存目錄執行 | `api/api_tools.py`、`api/mcp.py`、`services/mcp_service.py` |
-| 模型夾帶工具沒有開放的參數 | 自訂 API 工具只接受 `parameters_schema` 宣告的參數；工具網址中固定的查詢參數不可覆寫 | `api/api_tools.py` |
-| 資料庫或備份外流時洩漏工具憑證 | 自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密存放，管理 API 只回傳遮蔽字樣 | `core/tool_secrets.py` |
-| 帳號停用後權杖仍有效 | 每次請求依 `sub` 讀取帳號狀態與角色，重新整理權杖只能使用一次 | `core/jwt_auth.py`、`api/auth.py` |
-| 權杖外洩後持續換發 | 變更密碼時更新 `users.tokens_valid_after`，先前簽發的存取與重新整理權杖一律無效 | `core/jwt_auth.py`、`crud/crud_user.py` |
-| 密碼猜測 | 依登入識別與來源位址分別計數，達門檻後暫停登入並回傳 `429` | `core/login_throttle.py` |
-| 任何人都能註冊並使用知識庫與工具 | `ALLOW_REGISTRATION=false` 時註冊回傳 `403`，帳號由管理員建立 | `api/auth.py`、`backend/scripts/create_user.py` |
-| 資源耗盡 | 請求本文、附件與附件解析量、工具結果、串流數與密碼雜湊數都有上限 | `core/limits.py`、`core/body_limit.py` |
-| 內部資訊外洩 | 對外只回錯誤代碼，日誌雙層遮蔽並限制欄位長度 | `core/error_response.py`、`core/security_logging.py` |
-| SQL 注入進一步執行系統指令 | compose 的 PostgreSQL 以非超級使用者連線，不能以 `COPY ... TO PROGRAM` 執行指令或讀取伺服器檔案 | `backend/init-app-role.sh` |
-| 注入的 HTML 執行腳本 | 建置時把 CSP 寫入 `index.html`，只允許建置產物與內嵌腳本雜湊 | `frontend/vite.config.js` |
-| 安裝到被竄改或未經審查的套件版本 | 後端依雜湊安裝 `requirements.txt`，前端依凍結的 `bun.lock` 安裝 | `backend/requirements.in`、`frontend/bun.lock` |
-
-#### 主要資源上限
-
-| 項目 | 上限 | 超過時 |
-|---|---|---|
-| 一般請求本文 | 1 MiB（帶有效權杖的聊天送出，以及權杖帶有 `is_admin` 的文件與技能上傳另計） | `413` |
-| 單則聊天訊息 | 20,000 字 | `422` |
-| 每則訊息的附件 | 5 個，單檔 15 MiB、合計 20 MiB | `422` |
-| 聊天附件的解析量 | docx／pptx 建成 DOM 的 XML 合計 8 MiB，解壓合計 64 MiB，成員 10,000 個 | 不讀取該附件，並告知模型 |
-| 同時解析的聊天附件 | 每個後端行程 2 個 | 排隊等候 |
-| 每位使用者的附件與對話檔案儲存量 | 200 MiB | `413`，研究助理無法再建立檔案 |
-| 每個對話的檔案 | 100 個，單檔 15 MiB | 無法再存檔 |
-| 每位使用者同時進行的回答串流 | 2 個 | `429` |
-| 單次工具結果放進模型 | 20,000 字 | 截斷 |
-| 待核准的工具呼叫 | 300 秒 | 視為拒絕 |
-| 登入失敗 | 同一登入識別 `LOGIN_MAX_FAILURES_PER_ACCOUNT` 次、同一來源位址 `LOGIN_MAX_FAILURES_PER_ADDRESS` 次（`LOGIN_FAILURE_WINDOW_SECONDS` 秒內） | `429`，暫停登入 `LOGIN_LOCKOUT_SECONDS` 秒 |
-
-完整清單見 [資源上限](docs/configuration.md#資源上限)。
+防護總覽與威脅對照見 [認證與安全設計](docs/security-design.md)，各項上限見 [設定參考：資源上限](docs/configuration.md#資源上限)。
 
 ### 前端體驗
 
@@ -312,44 +263,7 @@ flowchart TB
     ToolAPI --> DB
 ```
 
-一次提問的完整旅程：
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as 使用者
-    participant FE as 前端
-    participant API as POST /api/chat/send
-    participant AG as ResearchAgent
-    participant LLM as 模型供應商
-    participant T as 工具
-
-    U->>FE: 輸入問題（可附圖片或檔案）
-    FE->>API: 送出訊息
-    API->>API: 儲存使用者訊息、讀取最近前文
-    API-->>FE: event: start
-    loop 直到模型不再呼叫工具
-        AG->>LLM: 對話與工具定義
-        LLM-->>AG: 工具呼叫
-        API-->>FE: event: step_start
-        opt 工具需要核准
-            API-->>FE: event: approval_required
-            U->>FE: 核准或拒絕
-            FE->>API: POST /api/chat/approvals/…
-            API-->>FE: event: approval_resolved
-        end
-        AG->>T: 執行工具（先檢查網址來源與聯網限制）
-        T-->>AG: 結果（配上引用編號、包進不可信資料標記）
-        API-->>FE: event: step_end
-    end
-    LLM-->>AG: 最終答案（以 [n] 標註出處）
-    API-->>FE: event: token
-    API-->>FE: event: sources（只列被引用的來源）
-    API->>API: 儲存回答、來源與研究歷程
-    API-->>FE: event: done
-```
-
-各模組的設計細節見 [系統架構與設計](docs/architecture.md)。
+各模組的設計見 [系統架構](docs/architecture.md)；檢索、研究 Agent 與安全另有專文：[文件處理與檢索](docs/retrieval.md)、[研究 Agent 與工具](docs/agent.md)、[認證與安全設計](docs/security-design.md)。
 
 ## 快速開始
 
@@ -477,157 +391,15 @@ docker compose up -d
 
 容器只在本機回送位址 `127.0.0.1:7690` 開放，區網與公網都連不到。`POSTGRES_PASSWORD` 只供 compose 與資料庫管理使用，後端不讀取；後端以非超級使用者連線，即使出現 SQL 注入也無法執行系統指令或讀取伺服器檔案。密碼含 `@`、`:`、`/` 等字元時，`DATABASE_URL` 中需改寫成百分比編碼。
 
-以舊版 compose 初始化的 volume 不會自動建立應用程式帳號：設定上述變數並以 `docker compose up -d --wait` 重建容器、等它就緒後，執行一次 `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh`，詳見 [升級指南](docs/upgrading.md#從-400-升級到-500)。
-
 ### 以 Docker Compose 部署
 
 要部署到一台主機（例如 VM）給團隊使用時，`deploy/` 提供 PostgreSQL、後端、nginx 與 SearXNG 四個容器的 Docker Compose 設定，步驟見 **[部署指南](docs/deployment.md)**。
 
 ## 設定
 
-後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值（`TOOL_SECRETS_KEY` 須自行產生）。下列 20 項沒有預設值，缺少任一項後端就無法啟動（`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`），各項的範本值與作用見 [設定參考：必填設定](docs/configuration.md#必填設定)：
+後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 20 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
 
-- **資料庫與路徑**：`DATABASE_URL`、`LOG_DIR`、`SKILLS_DIR`、`DOMAIN_PROFILE_PATH`
-- **帳號與安全**：`TOOL_SECRETS_KEY`、`ALLOW_REGISTRATION`、`LOGIN_MAX_FAILURES_PER_ACCOUNT`、`LOGIN_MAX_FAILURES_PER_ADDRESS`、`LOGIN_FAILURE_WINDOW_SECONDS`、`LOGIN_LOCKOUT_SECONDS`、`COOKIE_SECURE`、`ENABLE_API_DOCS`
-- **伺服器**：`HOST`、`RELOAD`
-- **Agent 與檢索**：`ENABLE_WEB_SEARCH`、`CONVERSATION_HISTORY_MESSAGES`、`WEB_FETCH_ALLOWED_DOMAINS`、`BLOCK_WEB_TOOLS_AFTER_KB`、`RRF_K`、`RERANK_RELEVANCE_THRESHOLD`
-
-常用的選填設定：
-
-| 變數 | 說明 |
-|---|---|
-| `LLM_TIMEOUT`、`OLLAMA_TEMPERATURE`、`OLLAMA_NUM_PREDICT`、`OLLAMA_NUM_CTX` | LLM 呼叫逾時，以及套用到所有 Ollama 連線的生成參數 |
-| `CHUNK_SIZE`、`CHUNK_OVERLAP` | 切塊長度與重疊（範本 300 / 100） |
-| `HF_HOME`、`HF_HUB_OFFLINE` | 模型快取位置與離線模式 |
-| `ALLOWED_ORIGINS` | CORS 允許來源（前端直接呼叫後端時需要） |
-| `FORWARDED_ALLOW_IPS` | 會覆寫 `X-Forwarded-For` 的反向代理位址；未設定時速率限制與依位址的登入節流都以實際連線對端計算 |
-
-所有設定（含預設值、範本值、供應商路由規則、資源上限與前端環境變數）請見 **[設定參考](docs/configuration.md)**。
-
-## 專案結構
-
-```text
-AskMiao/
-├── backend/                          # FastAPI 後端
-│   ├── main.py                       # 進入點（python main.py）
-│   ├── app/
-│   │   ├── __init__.py               # 後端版本號 __version__
-│   │   ├── api/                      # 路由：auth、chat、documents、api_tools、mcp、skills、llm_connections、admin
-│   │   ├── core/                     # 設定、認證、安全與 LLM 呼叫層
-│   │   │   ├── config.py             # Settings：所有環境變數與驗證規則
-│   │   │   ├── lifespan.py           # 啟動流程：建表、初始化 RAG、上傳檔監看
-│   │   │   ├── llm_client.py         # 六家供應商的統一呼叫層（工具呼叫、串流）
-│   │   │   ├── jwt_auth.py           # RSA JWT、Argon2 密碼雜湊、撤銷名單檢查
-│   │   │   ├── login_throttle.py     # 登入失敗節流（依登入識別與來源位址）
-│   │   │   ├── tool_secrets.py       # 工具憑證加密與管理 API 遮蔽
-│   │   │   ├── limits.py             # 資源上限常數（請求本文、附件、工具結果、日誌等）
-│   │   │   ├── body_limit.py         # 請求本文大小上限中介層
-│   │   │   ├── ssrf_protection.py    # 出站網址驗證、逐跳 SSRF 檢查與連線 IP 固定
-│   │   │   ├── error_response.py     # 對外錯誤代碼
-│   │   │   ├── security_logging.py   # 日誌雙層遮蔽
-│   │   │   └── domain_profile.py     # 領域設定檔載入與驗證
-│   │   ├── models/                   # SQLAlchemy 資料表與 Pydantic 請求模型
-│   │   ├── rag/                      # 檢索與 Agentic RAG 核心
-│   │   │   ├── contextual_rag.py     # HybridContextualRAG：索引校正、寫入與檢索的門面
-│   │   │   ├── agent.py              # ResearchAgent：ReAct 工具迴圈與串流事件
-│   │   │   ├── research_session.py   # 單次提問的引用編號、網址來源限制與不可信資料包裝
-│   │   │   ├── tools.py              # 內建工具與自訂 API / MCP 工具的註冊與執行
-│   │   │   ├── tool_approval.py      # 有副作用工具的對話內核准
-│   │   │   ├── pipeline.py           # 切塊與 Agent 串流管線
-│   │   │   ├── tokenizers.py         # jieba 斷詞與斷詞簽章
-│   │   │   ├── evaluator.py          # 檢索評估（hit@k、MRR、反例拒絕率）
-│   │   │   ├── indices/              # chunk_store（rag_chunks）、vector_store（FAISS）、bm25_store
-│   │   │   └── retrievers/hybrid.py  # RRF 融合、精確比對、重排與相關性門檻
-│   │   ├── services/                 # 對話、文件處理（含 PDF OCR）、OpenAPI 與 Arazzo、MCP 用戶端與 OAuth、Agent Skills、API 連線與系統模型
-│   │   └── tasks/uploads_watcher.py  # 上傳檔遺失監看（只記警告）
-│   ├── config/domain_profile.json    # 領域設定檔
-│   ├── eval/                         # 檢索評估問答集與內建基準語料（corpus/）
-│   ├── scripts/                      # 維運腳本（含建立帳號的 create_user.py）
-│   ├── tests/                        # pytest 測試
-│   ├── docker-compose.yml            # 選用的 PostgreSQL 17（本機 127.0.0.1:7690，需設 POSTGRES_PASSWORD 與 POSTGRES_APP_*）
-│   ├── init.sql                      # PostgreSQL 初始化結構
-│   ├── init-app-role.sh              # PostgreSQL 後端連線帳號（非超級使用者）
-│   ├── init_db.py                    # 舊版 PostgreSQL 資料庫的相容補丁
-│   ├── requirements.in               # 直接依賴；新增或升級套件時修改這個檔案
-│   ├── requirements.txt              # 由 requirements.in 產生，鎖定版本與雜湊
-│   └── .env.example                  # 後端設定範本
-├── frontend/                         # React 19 + TypeScript + Vite 8
-│   ├── src/
-│   │   ├── pages/                    # Chat/、AiTools/、Admin/、Documents、AdminDashboard、登入、註冊、個人資料
-│   │   ├── components/               # Layout、路由守衛、LlmConnections/ 與 ui/ 元件庫
-│   │   ├── hooks/                    # useChat（串流、停止與重送）、useAuth、useDocuments、useLlmProviders 等
-│   │   ├── services/                 # api.ts（Axios 與權杖更新）、sse.ts（SSE 解析器）
-│   │   ├── contexts/ThemeContext.tsx # 淺色／深色／跟隨系統
-│   │   └── styles/                   # 設計 token 與 reset
-│   ├── package.json                  # 前端版本號與指令
-│   ├── bun.lock                      # 鎖定的前端相依套件（bun install 不會改寫）
-│   └── .env.example
-├── deploy/                           # Docker Compose 部署：PostgreSQL、後端、nginx 前端、SearXNG（searxng/settings.yml）與 gen-env.sh
-├── site/                             # GitHub Pages 介紹頁（純靜態）
-├── docs/
-│   ├── api.md                        # API 參考
-│   ├── architecture.md               # 系統架構與設計
-│   ├── configuration.md              # 設定參考
-│   ├── deployment.md                 # 部署指南（Docker Compose）
-│   ├── troubleshooting.md            # 疑難排解
-│   ├── upgrading.md                  # 升級指南
-│   └── adr/                          # 架構決策紀錄
-├── .github/workflows/deploy-pages.yml # site/ 有變更時部署到 GitHub Pages
-├── llms.txt                          # 給 AI Agent 的專案導覽
-├── CHANGELOG.md                      # 版本變更紀錄
-└── LICENSE
-```
-
-每份文件都有 `_en` 結尾的英文版。
-
-## 開發與測試
-
-### 後端測試
-
-```bash
-cd backend
-python -m pytest
-```
-
-- 測試會載入設定，必填設定須放在 `backend/.env` 或環境變數中。
-- 測試直接使用設定的 `DATABASE_URL`，並會清空 `agent_skills` 等資料表。請以環境變數讓它指向拋棄式的 SQLite（例如 `DATABASE_URL=sqlite:///./test-run.db`），不要對開發或正式資料庫執行。
-- 部分測試會載入實際的嵌入與重排模型（需要模型快取），完整執行約需數分鐘。
-- Windows 使用者名稱含中文等非 ASCII 字元時，請加上 `--basetemp=C:\pytest-tmp` 之類的 ASCII 路徑，否則 FAISS 寫入暫存索引會失敗。
-
-### 前端檢查
-
-```bash
-cd frontend
-bun run test --run   # Vitest 單元測試
-bun run lint         # ESLint（JS / JSX）
-bun x tsc --noEmit   # TypeScript 型別檢查
-bun run build        # 產出 build/
-```
-
-`bun run build` 會把 CSP 以 `<meta>` 寫入 `build/index.html`：腳本只允許建置產物與 `index.html` 內嵌腳本的雜湊，`connect-src` 依 `VITE_API_BASE`／`VITE_API_URL` 加入 API 來源，因此變更這兩個設定後需要重新建置。開發伺服器不套用這份 CSP。
-
-### 相依套件
-
-- **後端**：`requirements.in` 只列直接依賴；`requirements.txt` 由它產生，鎖定每個套件（含間接依賴）的版本與雜湊，`pip install -r requirements.txt` 會逐一驗證。新增或升級套件時修改 `requirements.in`，在 `backend/` 以 uv 重新產生 `requirements.txt`，兩個檔案一起提交：
-
-  ```bash
-  uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
-  ```
-
-- **前端**：`bun.lock` 隨版本庫提交，`frontend/bunfig.toml` 設定 `frozenLockfile = true`：`bun install` 只依 `bun.lock` 安裝，與 `package.json` 不一致時直接失敗，`bun add` 也無法改寫 `bun.lock`。新增或升級套件時，暫時把 `frozenLockfile` 改為 `false` 更新 `bun.lock`，再改回 `true`，並把 `package.json` 與 `bun.lock` 一起提交。
-
-### 維運腳本
-
-在 `backend/` 以 `python scripts/<腳本>` 執行：
-
-| 腳本 | 用途 |
-|---|---|
-| `create_user.py` | 建立帳號（含第一位管理員）：`--username`、`--email` 必填，`--admin` 建立管理員，密碼以互動方式輸入；見 [建立第一位管理員](#4-建立第一位管理員) |
-| `evaluate_retrieval.py` | 以問答集評估檢索品質並比較相關性門檻（唯讀，可與後端同時執行；`--corpus` 改在暫存環境以指定文件建立知識庫），見 [校準相關性門檻](docs/configuration.md#校準相關性門檻) |
-| `evaluate_answers.py` | 用指定的模型跑完整的研究迴圈，評估最後的回答（答案事實、引用、有沒有查知識庫、評分模型），每題可重跑多次看穩定度；在暫存環境以 `--corpus` 的文件建立知識庫，見 [評估最後的回答](docs/configuration.md#校準相關性門檻) |
-| `reprocess_existing_docs.py` | 離線執行與「重建索引」相同的重建：重新擷取文字、替沒有摘要的文件生成摘要（既有摘要保留）、切塊並寫入索引。請先停止後端 |
-| `reset_faiss.py` | 刪除 `FAISS_INDEX_PATH`、`METADATA_PATH` 與 `BM25_INDEX_DIR` 指向的索引檔，再依 `rag_chunks` 重新計算（會先詢問確認） |
-| `docx_to_txt.py` | 把上傳目錄中的 `.docx` 轉成 `.txt` |
+每個設定的預設值、範本值與作用，以及供應商路由、資源上限與前端環境變數，見 **[設定參考](docs/configuration.md)**。
 
 ## 疑難排解
 
@@ -637,12 +409,15 @@ bun run build        # 產出 build/
 
 | 文件 | 內容 |
 |---|---|
-| [API 參考](docs/api.md) | 所有端點的權限、請求與回應格式、SSE 事件規格與錯誤代碼 |
-| [系統架構與設計](docs/architecture.md) | 分層架構、資料模型、檢索管線、Agent 迴圈、認證與安全設計 |
-| [設定參考](docs/configuration.md) | 每個環境變數的預設值與作用、供應商路由、門檻校準、前端設定 |
 | [部署指南](docs/deployment.md) | 以 Docker Compose 部署到主機、HTTPS、備份與更新 |
+| [設定參考](docs/configuration.md) | 每個環境變數的預設值與作用、供應商路由、資源上限、門檻校準、前端設定 |
+| [升級指南](docs/upgrading.md) | 8.0.0 以後各版的升級步驟、回退方式與常見問題；更早的版本見 [舊版升級指南](docs/upgrading-legacy.md) |
 | [疑難排解](docs/troubleshooting.md) | 啟動、登入、前端與工具的常見錯誤與處理方式 |
-| [升級指南](docs/upgrading.md) | 從 2.x 升級到 3.0.0，以及之後各版（到 9.0.0 升級到 9.0.1）的步驟、回退方式與常見問題 |
+| [API 參考](docs/api.md) | 通用約定、端點總覽與錯誤代碼；各路徑的請求與回應格式分列在 [`docs/api/`](docs/api/) |
+| [系統架構](docs/architecture.md) | 分層架構、專案結構、啟動流程、資料模型、前端架構、部署與維運 |
+| [文件處理與檢索](docs/retrieval.md) | 文字擷取、切塊、片段儲存與索引一致性、混合檢索與重排 |
+| [研究 Agent 與工具](docs/agent.md) | 研究迴圈、提示詞、代理模式、工具呼叫核准、對話檔案、LLM 呼叫層、自訂 API 工具與 MCP |
+| [認證與安全設計](docs/security-design.md) | 認證與授權、威脅對照、SSRF 防護、工具輸出信任邊界、錯誤代碼與日誌遮蔽 |
 | [架構決策紀錄（ADR）](docs/adr/README.md) | 重大設計的背景、取捨與後續修訂 |
 | [llms.txt](llms.txt) | 給 AI Agent 讀的檔案地圖、系統約束與驗證方式 |
 | [版本變更紀錄](CHANGELOG.md) | 每個版本的新增、變更、移除與修正 |
@@ -656,7 +431,7 @@ bun run build        # 產出 build/
 
 ## 貢獻指南
 
-歡迎透過 Issue 與 Pull Request 參與改進。分支與 Commit 訊息、測試、相依套件、文件雙語與介紹頁同步的規則見 [貢獻指南](.github/CONTRIBUTING.md)，參與前請先閱讀 [行為準則](.github/CODE_OF_CONDUCT.md)。
+歡迎透過 Issue 與 Pull Request 參與改進。分支與 Commit 訊息、測試與檢查指令、相依套件、文件雙語與介紹頁同步的規則見 [貢獻指南](.github/CONTRIBUTING.md)，參與前請先閱讀 [行為準則](.github/CODE_OF_CONDUCT.md)。
 
 - **回報問題**：錯誤、功能建議、文件問題與無障礙問題各有 [Issue 範本](https://github.com/Scorpio-meow/AskMiao/issues/new/choose)。
 - **安全漏洞**：請依 [安全政策](.github/SECURITY.md) 私下通報，不要開公開的 Issue。

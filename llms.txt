@@ -19,6 +19,7 @@
 - [backend/app/rag/research_session.py](backend/app/rag/research_session.py): 單次提問的引用編號、`web_fetch` 網址來源限制、讀過知識庫後停用聯網、不可信資料包裝
 - [backend/app/prompts.py](backend/app/prompts.py): 送給模型的所有文字：系統提示詞、工具與參數說明、工具結果與附件的包裝、文件摘要、OCR 與連線測試的提示詞
 - [backend/app/rag/agent.py](backend/app/rag/agent.py): ResearchAgent 組裝系統提示詞、工具迴圈與串流事件
+- [backend/app/rag/agent_mode.py](backend/app/rag/agent_mode.py): 代理模式的計畫（`update_plan`）、提問與子代理（`delegate_research`）
 - [backend/app/rag/tools.py](backend/app/rag/tools.py): 內建工具與自訂 API / MCP 工具的註冊與執行、`approval_requirement()`
 - [backend/app/rag/web_pages.py](backend/app/rag/web_pages.py): 讀取網頁（SSRF、內容類型）、切段落與以 BM25 挑選相關段落，`web_search` 與 `web_fetch` 共用
 - [backend/app/rag/tool_approval.py](backend/app/rag/tool_approval.py): `ToolApprovalBroker`，有副作用工具的對話內核准（ADR-0006）
@@ -56,7 +57,7 @@
 - [backend/requirements.in](backend/requirements.in): 後端的直接依賴；`requirements.txt` 由它以 `uv pip compile` 產生並鎖定版本與雜湊
 - [backend/docker-compose.yml](backend/docker-compose.yml) 與 [backend/init-app-role.sh](backend/init-app-role.sh): 選用的 PostgreSQL 17；需要 `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD`，後端以非超級使用者連線
 - [backend/app/__init__.py](backend/app/__init__.py): 後端版本號 `__version__`
-- [deploy/](deploy/): Docker Compose 部署（PostgreSQL、後端、nginx 前端）；`gen-env.sh` 產生 `deploy/.env`，步驟見 [docs/deployment.md](docs/deployment.md)
+- [deploy/](deploy/): Docker Compose 部署（PostgreSQL、後端、nginx 前端、SearXNG）；`gen-env.sh` 產生 `deploy/.env`，`searxng/settings.yml` 是 SearXNG 的設定，步驟見 [docs/deployment.md](docs/deployment.md)
 
 ### 前端
 
@@ -72,15 +73,17 @@
 - [frontend/src/components/ui/](frontend/src/components/ui/): 以原生 `<dialog>` 與 ARIA 實作的元件庫
 - [frontend/src/components/FilePreviewPanel.tsx](frontend/src/components/FilePreviewPanel.tsx): 檔案預覽側邊面板（聊天頁在對話右側、知識庫頁固定在畫面右側，可拖曳調整寬度），依後端的預覽 JSON 以 React 元件排版，網頁檔放在 `sandbox="allow-scripts"` 的 iframe（滿版顯示，可切換電腦版面與原始碼）
 
-### 介紹頁
+### 介紹頁與發行
 
 - [site/](site/): GitHub Pages 純靜態介紹頁，`site/main.js` 的互動示範在瀏覽器端重現後端規則
+- [.github/workflows/](.github/workflows/): `ci.yml` 跑後端測試、前端檢查與建置及兩個 Docker 映像；`release.yml` 在推送 `vX.Y.Z` 標籤後先跑 CI，通過才建立 GitHub Release；`deploy-pages.yml` 部署 `site/`
+- [.github/scripts/](.github/scripts/): `release_notes.py` 從兩份 CHANGELOG 取出該版內容當發行說明，`stamp_site.py` 在部署介紹頁時蓋上版本資訊
 
 ## 系統約束
 
 1. **chunk_id 是片段唯一的鍵**：`rag_chunks`、FAISS 與 BM25 一律以 chunk_id 對應。新增、刪除片段都經由 `HybridContextualRAG` 的方法，在 `vector_store.lock` 內同步更新三者；向量在鎖外計算，不要在持鎖時做耗時的工作；檢索與寫入以 `asyncio.to_thread` 在背景執行緒執行。
 2. **斷詞規則改變時遞增 `TOKENIZER_RULES_VERSION`**：簽章不符會觸發 BM25 自動重建，唯讀評估則拒絕執行。
-3. **新設定沒有寫死的預設值**：新增的設定以必填為原則，範例值寫在 `backend/.env.example`，並同步更新 `docs/configuration.md`（中英）、README 的必填設定清單與下方「驗證」的環境變數清單。
+3. **新設定沒有寫死的預設值**：新增的設定以必填為原則，範例值寫在 `backend/.env.example`，並同步更新 `docs/configuration.md`（中英）與下方「驗證」的環境變數清單。
 4. **工具結果是不可信資料**：交給模型前一律經 `ResearchSession.wrap_tool_output()` 包裝；新增內建工具時，在 `ResearchSession.record_tool_output()` 決定是否配引用編號、是否記為網址來源。
 5. **聯網工具的三道限制**：`web_fetch` 先經 `ResearchSession.refuse_tool_call()`（網址來源、`BLOCK_WEB_TOOLS_AFTER_KB`），再經 `is_web_fetch_domain_allowed()` 與 SSRF 驗證。`web_search` 自動讀取的結果網頁也經過 `is_web_fetch_domain_allowed()` 與 SSRF 驗證，段落中的網址會加入可讀取的來源。
 6. **出站請求先驗證並固定 IP**：使用者輸入驅動的外部請求以 `httpx.AsyncClient(transport=SSRFSafeTransport(<DnsPool>), follow_redirects=False)` 送出並以 `send_following_redirects()` 跟隨轉址（不讀取轉址回應的本文），或使用 `safe_fetch_text()`；使用者提供的網址用 `DnsPool.USER_URL`，管理員設定的端點用 `DnsPool.CONFIGURED_ENDPOINT`。只呼叫 `validate_url_ssrf()` 後自行連線會被 DNS rebinding 繞過。SSRF 拒絕原因只寫日誌，對外以 `format_ssrf_rejection()` 回傳錯誤代碼。
@@ -88,7 +91,7 @@
 8. **管理端點依賴 `get_current_admin_user`**：`/api/documents`、`/api/admin`、`/api/api-tools`、`/api/mcp`、`/api/skills` 的每個端點（含查詢），例外只有 `GET /api/skills/enabled`（需要登入）與 MCP OAuth 的 `GET /api/mcp/oauth/callback`、`GET /api/mcp/oauth/client-metadata.json`（公開，掛在 `oauth_callback_router`）；`backend/tests/test_tool_admin_permissions.py` 會逐一列舉工具路由檢查。身分與權限一律取自 `resolve_token_user()` 讀到的資料庫帳號，不讀權杖內的 `is_admin`、`role` 聲明。
 9. **MCP 子行程環境由 `build_stdio_env()` 組成**：只繼承 `INHERITED_ENV_VARS` 與伺服器的 `env_vars`；子行程在每次新建的空暫存目錄執行，自成行程群組，關閉時終止整棵樹。
 10. **來源只列被引用的條目**：`sources_detail` 由 `ResearchSession.cited_sources()` 依答案中的 `[n]` 產生。
-11. **SSE 事件約定**：`start` → `step_start` /（需要核准時 `approval_required` / `approval_resolved`）/ `step_end` /（對話檔案工具成功時 `file`）→ `token` → `sources` → `done`，例外時 `error`。後端 `app/api/chat.py` 與前端 `useChat.ts`、`sse.ts` 依此約定，修改事件名稱或欄位時三處一起改。
+11. **SSE 事件約定**：`start` → `step_start` /（需要核准時 `approval_required` / `approval_resolved`；代理模式提問時 `question` / `question_resolved`，更新計畫時 `plan`）/ `step_end` /（對話檔案工具成功時 `file`）→ `token`（草稿作廢時 `answer_reset`）→ `sources` → `done`，例外時 `error`；各事件的欄位見 [docs/api/chat.md](docs/api/chat.md#post-apichatsend)。後端 `app/api/chat.py` 與前端 `useChat.ts`、`sse.ts` 依此約定，修改事件名稱或欄位時三處一起改。
 12. **介紹頁同步**：修改 `rag/research_session.py`、`rag/retrievers/hybrid.py`、`rag/tools.py` 與 `core/config.py` 的 `WEB_FETCH_ALLOWED_DOMAINS`、`core/ssrf_protection.py`、`services/mcp_service.py` 的 `INHERITED_ENV_VARS`、`rag/tool_approval.py` 與 `rag/agent.py` 的核准規則與逾時、`core/limits.py` 的上限、`core/login_throttle.py` 與 `api/auth.py` 的登入節流、`core/jwt_auth.py` 的 `tokens_valid_after` 比對與 `core/tool_secrets.py` 的遮蔽規則時，同步更新 `site/index.html` 與 `site/main.js`（清單與 `.github/CONTRIBUTING.md` 相同）。
 13. **文件中英雙語**：README、CHANGELOG、`docs/`、ADR 與 `.github/` 的社群檔案（`CONTRIBUTING`、`CODE_OF_CONDUCT`、`SECURITY`、`ACCESSIBILITY`）都有 `_en` 版本，兩份一起更新；變更記在 `CHANGELOG.md` 的 `[Unreleased]`。
 14. **版本號一起更新**：`backend/app/__init__.py` 的 `__version__`、`frontend/package.json` 的 `version` 與 `CHANGELOG.md`；新增必填設定、改變 API 權限或索引格式屬於破壞性變更，升主版號。
@@ -109,13 +112,16 @@
 ## 詳細文件
 
 - [README](README.md): 功能、快速開始、建立第一位管理員
-- [API 參考](docs/api.md): 端點權限、請求與回應格式、SSE 事件、已知限制
-- [系統架構](docs/architecture.md): 啟動流程、資料模型、檢索管線、Agent 迴圈、LLM 呼叫層、安全設計
+- [API 參考](docs/api.md): 通用約定、端點總覽、錯誤代碼與已知限制；各路徑的請求與回應格式在 [docs/api/](docs/api/)，SSE 事件在 [docs/api/chat.md](docs/api/chat.md)
+- [系統架構](docs/architecture.md): 分層架構、專案結構、啟動流程、資料模型、前端架構、部署與維運
+- [文件處理與檢索](docs/retrieval.md): 文字擷取、切塊、片段儲存與索引一致性、混合檢索與重排
+- [研究 Agent 與工具](docs/agent.md): 研究迴圈、提示詞、代理模式、工具呼叫核准、對話檔案、LLM 呼叫層、自訂 API 工具與 MCP
+- [認證與安全設計](docs/security-design.md): 認證與授權、威脅對照、SSRF 防護、工具輸出信任邊界、錯誤代碼與日誌遮蔽
 - [設定參考](docs/configuration.md): 每個環境變數的預設值與作用、供應商路由、門檻校準、資源上限
 - [部署指南](docs/deployment.md): Docker Compose 部署、HTTPS、備份與更新
 - [疑難排解](docs/troubleshooting.md): 啟動、登入、前端與工具的常見錯誤
-- [升級指南](docs/upgrading.md): 2.x 升級到 3.0.0、3.0.0 升級到 4.0.0、4.0.0 升級到 5.0.0、5.0.0 升級到 6.0.0、6.0.0 升級到 7.0.0、7.0.0 升級到 8.0.0、8.0.x 升級到 8.1.0、8.1.0 升級到 8.2.0、8.2.0 升級到 8.2.1、8.2.1 升級到 8.2.2、8.2.2 升級到 8.3.0、8.3.0 升級到 8.4.0、8.4.0 升級到 8.5.0、8.5.0 升級到 8.5.1、8.5.1 升級到 8.6.0、8.6.0 升級到 8.7.0、8.7.0 升級到 8.8.0、8.8.0 升級到 8.9.0、8.9.0 升級到 8.9.1、8.9.1 升級到 8.10.0、8.10.0 升級到 8.11.0、8.11.0 升級到 8.12.0、8.12.0 升級到 8.12.1、8.12.1 升級到 8.12.2、8.12.2 升級到 8.13.0、8.13.0 升級到 8.14.0、8.14.0 升級到 8.14.1、8.14.1 升級到 8.14.2、8.14.2 升級到 8.14.3、8.14.3 升級到 9.0.0、9.0.0 升級到 9.0.1 的步驟與回退
-- [架構決策紀錄](docs/adr/README.md): ADR-0001 至 ADR-0007
+- [升級指南](docs/upgrading.md): 8.0.0 以後各版的升級步驟與回退；2.x 到 7.0.0 見 [舊版升級指南](docs/upgrading-legacy.md)
+- [架構決策紀錄](docs/adr/README.md): ADR-0001 至 ADR-0008
 - [版本變更紀錄](CHANGELOG.md): 各版本變更
 - [貢獻指南](.github/CONTRIBUTING.md): 分支與 Commit 訊息、測試、相依套件、文件雙語與介紹頁同步
 - [安全政策](.github/SECURITY.md): 支援的版本、私人漏洞通報與範圍

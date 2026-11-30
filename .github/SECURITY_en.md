@@ -61,4 +61,4 @@ The code and configuration in this repository, including `backend/`, `frontend/`
 
 ## Existing security design
 
-See [Security](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/README_en.md#security) in the README for the existing safeguards and where they live in the code, and the [Architecture Decision Records](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/adr/README_en.md) for the reasoning behind them.
+See [Authentication & Security Design](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/security-design_en.md) for the existing safeguards and where they live in the code, and the [Architecture Decision Records](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/adr/README_en.md) for the reasoning behind them.

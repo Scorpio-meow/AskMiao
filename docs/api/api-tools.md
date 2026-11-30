@@ -1,0 +1,284 @@
+# 自訂 API 工具 `/api/api-tools`
+
+[繁體中文](api-tools.md) | [English](api-tools_en.md)
+
+> 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
+
+## 目錄
+
+- [工具物件](#工具物件)
+- [POST /api/api-tools/parse-spec](#post-apiapi-toolsparse-spec)
+- [POST /api/api-tools/import](#post-apiapi-toolsimport)
+- [GET /api/api-tools](#get-apiapi-tools)
+- [POST /api/api-tools](#post-apiapi-tools)
+- [GET /api/api-tools/{tool_id}](#get-apiapi-toolstool_id)
+- [PUT /api/api-tools/{tool_id}](#put-apiapi-toolstool_id)
+- [PATCH /api/api-tools/{tool_id}/toggle](#patch-apiapi-toolstool_idtoggle)
+- [DELETE /api/api-tools/{tool_id}](#delete-apiapi-toolstool_id)
+- [POST /api/api-tools/{tool_id}/test](#post-apiapi-toolstool_idtest)
+- [Arazzo 工作流程工具](#arazzo-工作流程工具)
+
+把外部 HTTP API 註冊成 Agent 可呼叫的工具。啟用中的工具會在每次組裝工具定義時載入，變更後不需重啟。
+
+> 本模組所有端點（含查詢）都需要**管理員**權限：工具由所有使用者的 Agent 共用，並以設定中的憑證呼叫外部 API（憑證加密存放，回應中以 `••••••••` 遮蔽）。詳見 [ADR-0004](../adr/0004-tool-admin-permissions-and-subprocess-isolation.md)。
+
+## 工具物件
+
+| 欄位 | 型態 | 說明 |
+|---|---|---|
+| `id` | integer | 工具 ID |
+| `name` | string | 供模型呼叫的唯一名稱（英數與底線，最長 64 字元） |
+| `display_name` | string | 顯示名稱 |
+| `description` | string | 用途描述，會影響模型是否呼叫 |
+| `category` | string | 分類，預設 `custom_api` |
+| `method` | string | HTTP 方法，可為任何 HTTP token（例如 OpenAPI 3.2 的 `QUERY` 或 `additionalOperations` 的 `PURGE`）；Arazzo 工作流程工具為 `WORKFLOW` |
+| `url` | string | 完整請求網址，路徑參數以 `{名稱}` 表示 |
+| `base_url` / `path` | string | 基底位址與路徑；`url` 為空時以兩者組合 |
+| `headers` | object | 固定的請求標頭；回應中除了 `Accept`、`Accept-Encoding`、`Accept-Language`、`Cache-Control`、`Content-Type`、`User-Agent` 以外，每個標頭的值都以 `••••••••` 遮蔽 |
+| `auth_type` | string | `none`、`bearer`、`api_key`、`basic`、`oauth2_client_credentials`；其他值回傳 `422` |
+| `auth_config` | object | 認證設定，見下表；`token`、`key_value`、`password`、`client_secret` 在回應中以 `••••••••` 遮蔽 |
+| `body_content_type` | string | 請求主體的媒體型別，例如 `application/json`（預設）、`application/merge-patch+json`、`application/x-www-form-urlencoded`、`multipart/form-data`、`application/xml`、`text/plain`；不是 `type/subtype` 格式時回傳 `422` |
+| `parameters_schema` | object | 參數的 JSON Schema，直接作為模型看到的 `parameters`；呼叫時只接受其中 `properties` 宣告的參數 |
+| `request_body_schema` | object | 請求主體結構；有 `properties` 時也用來檢查 `request_body` 的欄位 |
+| `param_locations` | object | 每個參數的位置：`path`、`query`、`querystring`、`header`、`cookie`、`body` |
+| `param_styles` | object | 每個參數的序列化方式（匯入時依規格產生）：`name`（實際送出的名稱，與參數名不同時用於避開同名衝突）、`in`、`style`、`explode`、`allow_reserved`、`content_type`（以媒體型別序列化的參數或本文欄位）、`whole`（整個取代請求主體的 `request_body`）；`$body` 鍵可帶 XML 根元素名稱 `xml_root`。沒有設定時依位置採 OpenAPI 預設值 |
+| `workflow_definition` | object | 只出現在 Arazzo 工作流程工具：匯入時解析好的工作流程、步驟與對應的操作，見 [Arazzo 工作流程工具](#arazzo-工作流程工具) |
+| `response_mapping` | string | 保留欄位，目前未使用 |
+| `is_enabled` | boolean | 是否啟用 |
+| `requires_approval` | boolean | Agent 呼叫前是否需要發問的使用者在對話中核准（見 [`POST /api/chat/approvals/{approval_id}`](chat.md#post-apichatapprovalsapproval_id)）。建立或匯入時未指定則依方法決定：`GET`、`HEAD`、`OPTIONS` 為 `false`，其他方法為 `true` |
+| `timeout` | integer | 逾時秒數，預設 15 |
+| `spec_version` | string | 來源規格版本：`swagger_2.0`、`openapi_3.0`、`openapi_3.1`、`openapi_3.2`、`arazzo_1.0`、`arazzo_1.1`，手動建立為 `manual` |
+| `created_at` / `updated_at` | string | 時間戳記 |
+| `credentials_unreadable` | boolean | 只出現在回應中：`headers` 或 `auth_config` 無法以目前的 `TOOL_SECRETS_KEY` 解密時為 `true`，無法解密的欄位回傳 `null`，需要重新輸入 |
+
+| `auth_type` | `auth_config` 欄位 |
+|---|---|
+| `bearer` | `token` |
+| `api_key` | `key_name`（預設 `X-API-Key`）、`key_value`、`key_in`（`header`、`query` 或 `cookie`） |
+| `basic` | `username`、`password` |
+| `oauth2_client_credentials` | `token_url`、`client_id`、`client_secret`、`scope`、`client_auth`（`basic` 以 HTTP Basic 送出 client 憑證，`post` 放在表單本文） |
+
+**OAuth2 client credentials**：呼叫前以 `grant_type=client_credentials`（與 `scope`）向 `token_url` POST 表單取得存取權杖，以 `Authorization: Bearer` 送出。權杖快取在後端行程中，到 `expires_in` 前 30 秒為止（沒有 `expires_in` 時為 300 秒）；API 回傳 `401` 時捨棄快取、重新取得權杖並重試一次。權杖端點的請求同樣經 SSRF 驗證，只跟隨同一來源的轉址，逾時 15 秒、回應最多 256 KiB；取不到權杖時不呼叫 API，`status_code` 為 `502`，`error` 只附錯誤代碼。存取權杖與 `client_secret` 出現在結果中時換成 `[已遮蔽]`。
+
+**憑證的加密與遮蔽**：`headers` 與 `auth_config` 以 `TOOL_SECRETS_KEY`（Fernet）加密後才寫入資料庫，後端啟動時也會把舊版以明文存放的資料改為加密。管理 API 的回應以 `••••••••` 取代秘密值（空值不遮蔽），憑證寫入後無法再從 API 讀出。更新時送出的 `headers` 或 `auth_config` 整個取代原值，其中值仍為 `••••••••` 的鍵沿用已儲存的值；該鍵沒有已儲存的值（包括已儲存的憑證無法解密）時回傳 `400` `欄位 <名稱> 沒有已儲存的值，請輸入實際內容`。更換 `TOOL_SECRETS_KEY` 後，已儲存的憑證都無法解密（`credentials_unreadable` 為 `true`），重新輸入之前該工具無法執行：Agent 呼叫時回傳附錯誤代碼的錯誤，[測試端點](#post-apiapi-toolstool_idtest) 回傳 `400` `無法以目前的 TOOL_SECRETS_KEY 解密工具憑證，請重新輸入`；金鑰與加密範圍見 [設定參考：工具憑證加密](../configuration.md#工具憑證加密)。
+
+**參數組裝規則**：每個參數依 `param_styles`（沒有時依 `param_locations`）放到對應位置，並依 OpenAPI 的 `style`／`explode` 序列化：
+
+| 位置 | 預設 style | 支援的 style 與結果（以 `color` 為例） |
+|---|---|---|
+| `path` | `simple` | `simple`：`blue,black`、物件 `R,100,G,200`（`explode` 時 `R=100,G=200`）；`label`：`.blue`；`matrix`：`;color=blue`。每個值都百分比編碼（`/`、`?`、`#`、`%` 都會被編碼），`.` 或 `..` 一律拒絕 |
+| `query` | `form`，`explode: true` | `form`：陣列 `color=blue&color=black`（不展開時 `color=blue,black`）、物件 `R=100&G=200`；`spaceDelimited`（`%20`）、`pipeDelimited`（`%7C`）、`deepObject`（`color[R]=100`）；`allow_reserved` 時保留 `:/?@!$'()*,;[]` 不編碼；Swagger 2.0 的 `collectionFormat` 對應為 `csv`→`form` 不展開、`ssv`→`spaceDelimited`、`pipes`→`pipeDelimited`、`tsv`→以 tab 分隔、`multi`→`form` 展開 |
+| `querystring` | —（OpenAPI 3.2） | 參數值是整段查詢字串：`application/x-www-form-urlencoded` 時物件逐欄展開，其他媒體型別整段編碼；不能與工具網址中的固定查詢參數並用 |
+| `header` | `simple` | 陣列 `a,b`、物件 `k,v`（`explode` 時 `k=v`）；`Authorization`、`Content-Type`、`Accept`、`Cookie`、`Host`、`Content-Length` 與管理員設定的標頭不能由參數設定，否則回傳 `400` |
+| `cookie` | `form`，`explode: true` | 與管理員設定的 `Cookie` 標頭、`key_in: cookie` 的 API Key 合併成一個 `Cookie` 標頭（`name=value; …`）；3.2 的 `style: cookie` 不做百分比編碼 |
+| `body` | — | 依 `body_content_type` 編碼 |
+
+以 `content` 描述的參數（`content_type` 為 JSON 家族時）先轉成精簡 JSON 再編碼。布林值一律送 `true` / `false`，`null` 的查詢參數不送出。
+
+請求主體依 `body_content_type` 編碼：JSON 家族（`application/json`、`*/*+json` 等）送精簡 JSON 並保留宣告的媒體型別；`application/x-www-form-urlencoded` 依 OpenAPI Encoding 預設值（`form`、`explode: true`）展開陣列與物件，欄位的 `content_type` 為 JSON 時改送該欄位的 JSON 字串；`multipart/form-data` 的陣列送成同名的多個部分、物件送成 `application/json` 部分；`application/xml` 等 XML 媒體型別的物件轉成以 `xml_root` 為根的 XML，字串原樣送出；`text/*` 與其他媒體型別送出文字內容。`GET`、`HEAD`、`OPTIONS`、`TRACE` 不送主體，其他方法（含 `QUERY` 與自訂方法）有主體時才送出。未指定位置的參數，`POST`、`PUT`、`PATCH` 放進主體，其他方法放進查詢字串。`request_body` 標為 `whole`（或位置為 `body` 且沒有 `param_styles`）時，模型傳入的 `request_body` 不論是物件、陣列、字串或數字都整個取代主體。
+
+**只接受宣告的參數**：呼叫端（Agent 或 [`POST /api/api-tools/{tool_id}/test`](#post-apiapi-toolstool_idtest) 的測試）傳入的每個參數都必須列在 `parameters_schema.properties` 中，否則不送出請求，結果的 `status_code` 為 `400`（`工具參數無效：未宣告的參數 …`）；沒有宣告任何參數的工具不接受任何參數。`request_body` 同樣必須宣告；`request_body_schema` 有 `properties` 且 `additionalProperties` 不是 `true` 時，`request_body` 物件中的欄位也必須列在其中，未宣告的欄位以 `request_body.<欄位>` 列出。
+
+**固定的查詢參數**：工具網址中的查詢參數由管理員固定，呼叫端不可覆寫：要放進查詢字串的參數與固定查詢參數同名時不送出請求，`status_code` 為 `400`（`工具參數無效：不可覆寫工具網址中固定的查詢參數 …`）。這些值可能是寫在網址裡的金鑰，因此結果的 `url` 中，固定查詢參數與查詢字串型 API Key 的值一律換成 `[已遮蔽]`，部分失敗情況則只回傳不含查詢字串的網址。
+
+**路徑參數與主機**：代入路徑參數後的網址必須與工具設定的網址同一個 scheme、主機與埠號，否則不送出請求。
+
+## POST /api/api-tools/parse-spec
+
+解析 API 描述文件，可傳入 JSON / YAML 全文或文件網址。支援的格式：
+
+| 格式 | 版本 | 匯入結果 |
+|---|---|---|
+| Swagger / OpenAPI | 2.0 | 每個操作一個工具 |
+| OpenAPI | 3.0.0～3.0.4、3.1.0～3.1.2、3.2.0～3.2.1 | 每個操作一個工具（含 3.0 起的 `trace` 與 3.2 的 `query`、`additionalOperations`） |
+| Overlay | 1.0、1.1、1.2 | 匯入前先套用到規格（見下方 `overlays`） |
+| Arazzo | 1.0、1.1 | 每個工作流程一個工具，見 [Arazzo 工作流程工具](#arazzo-工作流程工具) |
+
+Swagger 1.x、未標示版本、OpenAPI 3.3 以上或 4.x 的文件回傳 `400` 並說明支援的版本。
+
+| 欄位 | 型態 | 必填 | 說明 |
+|---|---|---|---|
+| `spec_content_or_url` | string | 是 | 文件全文，或以 `http://`、`https://` 開頭的網址。內容是有 `extends` 的 Overlay 時，先取得 `extends` 指向的規格再套用 |
+| `default_base_url` | string | 否 | 取代規格頂層的伺服器位址；路徑與操作層級的 `servers` 仍優先 |
+| `overlays` | array | 否 | Overlay 文件全文或網址（最多 10 份），依序套用到規格後再解析；內容不是 Overlay 時回傳 `400` |
+
+**取得與參照**：文件網址與外部參照文件都先經 SSRF 驗證（每一跳都把連線固定在驗證過的 IP），每份下載上限 10 MB、合計 30 MB、逾時 15 秒、最多 5 次轉址。以網址匯入時，外部 `$ref`（例如 `schemas/pet.yaml#/Pet`、路徑項目的 `$ref`）依文件位置（3.2 為 `$self`）解析並下載，最多 20 份；貼上全文時無法解析相對參照，會列在 `warnings`。3.1 起的 JSON Schema `$id`、`$anchor` 與 `$defs` 內部參照都會解析。YAML 文件不可使用別名（`*alias`），否則回傳 `400`：別名會在後續處理時逐一展開，幾 KB 的規格就可能產生上百 MB 的資料。
+
+**伺服器位址**：依序取操作層級、路徑層級、頂層的 `servers` 第一個項目（以變數的 `default` 代入）；相對位址依文件網址補成完整網址。Swagger 2.0 沒有 `host` 時取文件網址的主機，沒有 `schemes` 時取文件網址的 scheme（有 `https` 時優先）。仍是相對位址時列在 `warnings`。
+
+**回應**：`200 OK`，只含解析出的端點，不含原始規格
+
+```json
+{
+  "status": "success",
+  "data": {
+    "kind": "openapi",
+    "version": "openapi_3.2",
+    "spec_version": "3.2.0",
+    "title": "Pet Store",
+    "description": "",
+    "base_url": "https://api.example.com",
+    "endpoints_count": 4,
+    "warnings": ["webhooks（1 個）是 API 主動呼叫外部的回呼，不會匯入成工具"],
+    "endpoints": [
+      {
+        "name": "get_pet_by_id",
+        "display_name": "查詢寵物",
+        "description": "查詢寵物",
+        "long_description": "",
+        "method": "GET",
+        "path": "/pets/{petId}",
+        "base_url": "https://api.example.com",
+        "full_url": "https://api.example.com/pets/{petId}",
+        "has_body": false,
+        "body_content_type": "application/json",
+        "auth_type": "api_key",
+        "auth_config": {"key_name": "X-API-Key", "key_in": "header", "key_value": ""},
+        "headers": {},
+        "param_locations": {"petId": "path"},
+        "param_styles": {"petId": {"name": "petId", "in": "path", "style": "simple", "explode": false, "allow_reserved": false}},
+        "parameters_schema": {"type": "object", "properties": {"petId": {"type": "integer"}}, "required": ["petId"]},
+        "function_definition": {"type": "function", "function": {"name": "get_pet_by_id", "...": "..."}},
+        "operation_id": "getPetById",
+        "tags": ["pets"],
+        "deprecated": false,
+        "spec_version": "openapi_3.2",
+        "warnings": []
+      }
+    ]
+  }
+}
+```
+
+工具名稱取自 `operationId`（轉為小寫並把非英數字元換成底線）；沒有 `operationId` 時由方法與路徑組成，例如 `get_pets_petid`；同一份規格中重複的名稱依序加上 `_2`、`_3`。
+
+**參數**：路徑層級與操作層級的參數以「名稱＋位置」合併，操作層級覆寫路徑層級（包括 `required`）。不同位置的同名參數各自保留，後出現的改名為 `<名稱>_<位置>`，`param_styles` 的 `name` 記錄實際送出的名稱。名為 `Accept`、`Content-Type`、`Authorization` 的標頭參數依規格忽略。以 `content` 描述的參數取第一個媒體型別的 schema，並記錄 `content_type`。已棄用的參數與端點在說明中標示「已棄用」。
+
+**請求主體**：依序挑選 JSON 家族（含 `*/*`、`application/*`）、`application/x-www-form-urlencoded`、`multipart/form-data`、`text/*`、XML、其他媒體型別，`body_content_type` 保留實際的媒體型別（例如 `application/merge-patch+json`）。主體是有 `properties` 的物件時，每個欄位成為位置為 `body` 的參數（與其他參數同名時改名為 `<欄位>_body`），Encoding Object 的 `contentType`、`style`、`explode` 記錄在 `param_styles`；其他型別成為一個 `request_body` 參數。3.2 的 `components.mediaTypes` 參照與串流媒體型別的 `itemSchema` 都會解析。Swagger 2.0 的 `in: body` 依 `consumes` 決定媒體型別，`in: formData` 有 `type: file` 時用 `multipart/form-data`，否則依 `consumes`。
+
+**Schema 正規化**：轉成各家模型都接受的參數 schema：`allOf` 合併欄位與必填；`oneOf`／`anyOf` 由物件組成時合併所有欄位，只保留每個選項都必填的欄位，說明中列出選項，有 `discriminator` 時該欄位改為列舉並設為必填；`type` 陣列取第一個非 `null` 型別；`const` 轉為單一值的 `enum`；`prefixItems` 依元素型別轉為 `items`；保留 `format`、數值與長度限制、`default`、`enum`、`additionalProperties`；請求中排除 `readOnly` 欄位；3.1 起的 `$ref` 可帶相鄰的關鍵字（一併合併），3.0 與 2.0 只沿用相鄰的 `description`。同一條參照路徑上的循環參照、超過 200 個參照（`MAX_OPENAPI_SCHEMA_REFS`）或超過 32 層的結構，改以只含說明的物件取代。
+
+**認證**：取自端點的 `security`（沒有時用頂層的 `security`）與 `securitySchemes`（2.0 為 `securityDefinitions`），只填入設定欄位，憑證留空。有多個可選的需求時，優先採用不需人工處理的方案；`{}`（可不驗證）在沒有其他可用方案時採用。
+
+| 規格中的認證 | `auth_type` | 說明 |
+|---|---|---|
+| `apiKey`（`in` 為 `header`、`query` 或 `cookie`） | `api_key` | `key_name`、`key_in` |
+| `http` 的 `basic`、2.0 的 `basic` | `basic` | — |
+| `http` 的 `bearer` | `bearer` | — |
+| `oauth2` 的 `clientCredentials` flow、2.0 的 `application` flow | `oauth2_client_credentials` | `token_url`、`scope`（需求列出的 scopes）、`client_auth` 為 `basic` |
+| `oauth2` 的 `authorizationCode`、`implicit`、`password`、`deviceAuthorization`（2.0 的 `accessCode`）、`openIdConnect` | `bearer` | 需要使用者授權，AskMiao 不代為執行；`warnings` 提醒自行取得存取權杖後填入 |
+| 同一需求同時要求多個方案 | 第一個方案 | 其他 API Key 標頭或 Cookie 放進 `headers`（值留空，匯入後填入）；其他類型無法同時套用，列在 `warnings` |
+| `mutualTLS`、其他 `http` scheme（例如 `digest`） | `none` | 不支援，列在 `warnings` |
+
+`warnings`（文件層級與每個端點）列出無法完整匯入的部分，例如無法解析的參照、相對的伺服器位址、只能以文字送出的二進位主體、`webhooks` 與上述認證。
+
+| 狀態碼 | 情況 |
+|---|---|
+| `400` | 文件格式不合法（含使用 YAML 別名）、不支援的版本、Overlay 動作無效或網址無法取得（訊息可直接顯示給使用者）；網址被 SSRF 防護拒絕時只說明遭拒並附錯誤代碼，完整原因只寫入伺服器日誌 |
+| `500` | 其他未預期例外，只回傳錯誤代碼 |
+
+**Overlay**：依序執行 `actions`，`target` 為 RFC 9535 JSONPath（含篩選式與 `length`、`count`、`match`、`search`、`value` 函式）。`update` 合併到物件（同名欄位遞迴合併、陣列串接、純量取代）、附加到陣列或取代純量；`remove: true` 刪除選到的節點且優先於 `update`；1.1 起的 `copy` 把唯一選到的來源節點合併到目標；`components.actions` 可以 `$ref` 重用。選不到節點時視為成功；型別不符、選到的節點型別不一致或移除整份文件時回傳 `400`。
+
+## POST /api/api-tools/import
+
+把解析後勾選的端點批次匯入。同名工具會更新網址、參數與主體設定，啟用狀態維持不變（停用的工具不會被重新啟用）。
+
+| 欄位 | 型態 | 必填 | 說明 |
+|---|---|---|---|
+| `tools` | array | 是 | 端點清單，欄位同解析結果：`name`、`display_name`、`description`、`method`、`path`、`full_url`（必填），以及選填的 `base_url`、`headers`、`auth_type`、`auth_config`、`body_content_type`、`parameters_schema`、`request_body_schema`、`param_locations`、`param_styles`、`workflow_definition`、`requires_approval`（只用於工作流程）、`spec_version` |
+| `global_base_url` | string | 否 | 端點沒有 `base_url` 時使用 |
+| `global_headers` | object | 否 | 共用標頭，端點的同名標頭優先 |
+| `global_auth_type` | string | 否 | 端點的 `auth_type` 為空或 `none` 時使用 |
+| `global_auth_config` | object | 否 | 端點的 `auth_type` 為空或 `none` 時整個使用；端點的 `auth_type` 與 `global_auth_type` 相同時，其中非空的值覆蓋端點的 `auth_config` |
+
+端點宣告的認證優先：前端匯入對話框的 Bearer Token 只會填進沒有宣告認證或宣告 Bearer 的端點，其他認證方式的憑證請在匯入後以 5.6 編輯工具填入。`auth_type` 或 `body_content_type` 不在允許的值中時回傳 `422`。
+
+新匯入的工具依方法決定 `requires_approval`（`GET`、`HEAD`、`OPTIONS` 以外為 `true`）；Arazzo 工作流程依解析結果的 `requires_approval`（任一步驟的方法不是 `GET`、`HEAD`、`OPTIONS` 時為 `true`）。覆寫既有工具時，原本需要核准的仍維持需要核准；`headers` 保留已儲存的標頭，只以這次匯入帶有值的標頭新增或覆寫（含 `global_headers`）；`auth_config` 在認證方式相同時只以這次帶有值的欄位覆寫，認證方式不同時，只有原本未設定認證或這次帶了金鑰等憑證才會改用新的設定，否則保留原本的認證。空白的金鑰不會蓋掉已儲存的憑證。匯入後可以 5.6 修改。
+
+```json
+{
+  "status": "success",
+  "message": "成功匯入 4 個新工具，更新 1 個既有工具。",
+  "imported": 4,
+  "updated": 1
+}
+```
+
+## GET /api/api-tools
+
+| 查詢參數 | 說明 |
+|---|---|
+| `category` | 依分類篩選 |
+| `is_enabled` | 依啟用狀態篩選 |
+| `search` | 模糊比對 `name`、`display_name`、`description` 與 `url` |
+
+**回應**：`{"status": "success", "total": 5, "tools": [工具物件, ...]}`，依 ID 由新到舊。
+
+## POST /api/api-tools
+
+手動建立工具。必填 `name`、`display_name`、`description`、`url`，其餘欄位同[工具物件](#工具物件)。`name` 會正規化為英數與底線組成的名稱。
+
+**回應**：`{"status": "success", "message": "自訂 API 工具建立成功", "tool": {...}}`；同名時回傳 `400` `已存在同名工具: <名稱>`。
+
+## GET /api/api-tools/{tool_id}
+
+**回應**：`{"status": "success", "tool": {...}}`；找不到時回傳 `404` `找不到該自訂 API 工具`。
+
+## PUT /api/api-tools/{tool_id}
+
+只需帶入要變更的欄位（`name` 無法修改）。把 `method` 改成 `GET`、`HEAD`、`OPTIONS` 以外的方法而未同時指定 `requires_approval` 時，`requires_approval` 自動改為 `true`。送出 `headers` 或 `auth_config` 時整個取代原值，值為 `••••••••` 的鍵沿用已儲存的值，沒有已儲存的值時回傳 `400`（見 [工具物件](#工具物件)）。**回應**：`{"status": "success", "message": "自訂 API 工具更新成功", "tool": {...}}`。
+
+## PATCH /api/api-tools/{tool_id}/toggle
+
+**回應**：`{"status": "success", "is_enabled": false, "message": "工具已停用"}`
+
+## DELETE /api/api-tools/{tool_id}
+
+**回應**：`{"status": "success", "message": "自訂 API 工具已成功刪除"}`
+
+## POST /api/api-tools/{tool_id}/test
+
+以指定參數實際送出一次請求。
+
+**請求主體**：`{"arguments": {"petId": 3}}`
+
+```json
+{
+  "status": "success",
+  "tool_name": "get_pet_by_id",
+  "result": {
+    "status_code": 200,
+    "is_success": true,
+    "duration_seconds": 0.42,
+    "url": "https://api.example.com/pets/3",
+    "data": {"id": 3, "name": "Miao"}
+  }
+}
+```
+
+- 回應為 JSON 時 `data` 是解析後的物件，否則是前 4000 字的文字。上游回應本文超過 1 MiB 時中止讀取，`status_code` 為 `502`。
+- 本次請求注入的憑證（標頭值、Bearer 權杖、API Key、Basic 認證）出現在 `data` 或 `url` 中時會換成 `[已遮蔽]`；`url` 中查詢字串型 API Key 與工具網址固定查詢參數的值同樣遮蔽。
+- 轉址由後端手動跟隨，最多 5 次，轉址回應的本文一律不讀取。`GET`、`HEAD`、`OPTIONS` 轉址到其他來源（scheme、主機或埠號不同）時，不轉送管理員設定的標頭與認證標頭；其他方法只跟隨同一來源的轉址，轉址到其他來源時中止，請求主體不會送往其他網域；這時與轉址超過上限一樣，回傳 `status_code: 400` 與說明原因的 `error`（「上游轉址未跟隨：…」）。
+- 整個呼叫（含轉址與逐段讀取回應）的總時限為工具的 `timeout` 秒，超過時中止，`status_code` 為 `504`（`上游在 <timeout> 秒內沒有完成回應`）。
+- 第一個請求與每次轉址都會重新經過 SSRF 驗證，並把連線固定在驗證過的 IP；被拒絕時 `status_code` 為 `403`、`is_success` 為 `false`，`error` 只說明遭 SSRF 防護拒絕並附錯誤代碼，另附 `error_id`，完整原因只寫入伺服器日誌。
+- 參數未宣告、路徑參數無效、代入後的主機不符，或覆寫工具網址中固定的查詢參數時不送出請求，`status_code` 為 `400`，`error` 說明原因（見 [工具物件](#工具物件)）。
+- 其他失敗時 `status_code` 為 `500`，只回傳 `error`（含錯誤代碼）與 `error_id`。
+- 自訂 API 工具、MCP HTTP 傳輸與 `web_fetch` 的直接抓取不使用 `HTTP_PROXY`、`HTTPS_PROXY` 環境變數，一律直接連線。
+- Agent 呼叫工具時套用相同的執行邏輯；`requires_approval` 為 `true` 時先經使用者核准，本端點（管理員測試）則不需要核准。
+- Arazzo 工作流程工具的 `result` 改為 `{"status_code": 200 或 502, "is_success", "duration_seconds", "workflow", "outputs", "steps": [{"workflow", "step", "status_code", "success", "url", "error"}], "error"}`，見 [Arazzo 工作流程工具](#arazzo-工作流程工具)；傳入未宣告的參數時不執行任何步驟，`result` 只有 `status_code`（`400`）、`is_success`、`duration_seconds` 與 `error`。
+
+## Arazzo 工作流程工具
+
+匯入 Arazzo 1.0／1.1 文件時，每個工作流程成為一個工具（名稱為 `workflow_<workflowId>`），參數是工作流程的 `inputs`（JSON Schema 2020-12）。`sourceDescriptions` 中 `type: openapi` 的來源會以 [`POST /api/api-tools/parse-spec`](#post-apiapi-toolsparse-spec) 的規則下載並解析（相對位址依 Arazzo 文件網址解析）；`asyncapi`、`arazzo` 類型的來源與 AsyncAPI 訊息步驟不支援，列在 `warnings`，引用它們的步驟執行時失敗。
+
+執行時依序呼叫步驟，每一步都經過與一般工具相同的 SSRF 驗證、轉址規則、回應上限與憑證遮蔽，並使用工具設定的 `headers`、`auth_type`、`auth_config`（取自第一個步驟的操作；步驟使用不同認證時列在 `warnings`）：
+
+- **步驟目標**：`operationId`（可加 `$sourceDescriptions.<來源>.` 前綴）、`operationPath`（`{$sourceDescriptions.<來源>.url}#/paths/~1…/<方法>`），或同一份文件中的 `workflowId`（子工作流程，最多 5 層）。
+- **參數與主體**：工作流程與步驟的 `parameters` 合併（步驟優先，`$components.parameters` 可重用並覆寫 `value`），依名稱與位置對應到操作的參數並套用該參數的 style；`requestBody.payload` 中的執行期運算式與 `{$…}` 嵌入會先代入，再套用 `replacements`（JSON Pointer 或 JSONPath），整份送出。
+- **執行期運算式**：`$url`、`$method`、`$statusCode`、`$self`、`$request.header|query|path|body`、`$response.header|body`（可加 `#/JSON Pointer`）、`$inputs`、`$outputs`、`$steps.<id>.outputs`、`$workflows.<id>.inputs|outputs`、`$sourceDescriptions.<來源>.url`、`$components.<類別>.<名稱>`；Selector Object 支援 `jsonpath` 與 `jsonpointer`。
+- **成功條件**：`successCriteria` 全部成立才算成功；沒有條件時以 2xx 判定。`simple` 條件支援 `== != < <= > >= ! && || ()` 與 `[n]`、`.欄位`，字串比較不分大小寫；`regex` 比對上下文的前 20,000 字；`jsonpath` 以 RFC 9535 查詢上下文，結果非空即成立；`xpath` 不支援，一律不成立。
+- **後續動作**：`onSuccess`／`onFailure`（找不到時用工作流程的 `successActions`／`failureActions`）依序取第一個條件成立的動作：`end` 結束、`goto` 跳到步驟或執行另一個工作流程、`retry` 等待 `retryAfter` 秒（回應有數字的 `Retry-After` 時優先，最多 30 秒）後重試，最多 `retryLimit` 次（預設 1），用完後改看下一個動作。失敗且沒有可用動作時工作流程失敗。
+- **上限**：一次執行最多 50 個步驟（含重試與 `goto`，避免迴圈）、總時長 300 秒；步驟的 `timeout`（毫秒）取代工具的逾時。
+- **輸出**：成功時回傳工作流程的 `outputs`；`steps` 依序列出每一次步驟呼叫的結果，`dependsOn` 的工作流程會先執行。
+
+核准卡片的目標會列出所有步驟的方法與主機，例如 `Arazzo 工作流程：GET api.example.com、POST api.example.com`。
