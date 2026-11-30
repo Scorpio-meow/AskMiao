@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [8.14.3](#8143---2026-11-30) | 2026-11-30 | No more occasional illegal-instruction crashes on CPUs that expose only AVX; OpenVINO reranking pads each batch to its longest pair, and OpenVINO usage reporting is turned off |
 | [8.14.2](#8142---2026-11-14) | 2026-11-14 | dnspython upgraded to 2.9.2, fixing malicious zone files that could use a lot of memory and CPU |
 | [8.14.1](#8141---2026-11-14) | 2026-11-14 | opentelemetry-api upgraded to 1.45.2, fixing `traceparent` header parsing that could be used for denial of service |
 | [8.14.0](#8140---2026-11-14) | 2026-11-14 | Frontend redesign: one design and motion system across every page, and the chat mode switch moves into the input box; an Enter that some Chinese input methods send right after choosing a character no longer sends the message |
@@ -55,6 +56,23 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [8.14.3] - 2026-11-30
+
+### Fixed
+
+- **Occasional illegal-instruction crashes on CPUs that expose only AVX**: the first time the oneMKL bundled with PyTorch computes tanh or a similar math function, it writes the raw CPU type into its dispatch cache and only then replaces it with the correct index. Another thread that reads the cache in between picks the AVX-512 kernel, which raises SIGILL (exit 132) on a CPU without AVX-512; the whole backend restarts and an upload in progress returns 502. PyTorch calls it from several threads at once when it computes in parallel, so the first embedding or rerank after a backend start could hit it.
+  - It happened twice on a VMware VM (Xeon E5-2660 v4) that exposes only AVX, both times in `mkl_vml_kernel_sTanh_Z0HAynn`.
+  - Forcing the cache to the raw value reproduces it every time; `MKL_ENABLE_INSTRUCTIONS=SSE4_2` does not prevent it.
+  - The backend now computes tanh of a single element on one thread before loading the embedding model, so the cache is settled before any other thread uses it. Embeddings and retrieval results do not change.
+
+### Changed
+
+- **OpenVINO reranking pads each batch to its longest pair**: every pair used to be padded to `RERANKER_OPENVINO_MAX_LENGTH`, which wasted work on padding. `RERANKER_OPENVINO_MAX_LENGTH` is now the maximum length, and longer pairs are truncated. The top 5 match PyTorch.
+  - Intel Core Ultra 7 155U, limit 256, four queries with 20, 13, and 7 candidates each, two rounds: CPU 53.9 → 42.1 s, integrated GPU 21.8 → 18.7 s. The integrated GPU spent no extra compile time on new lengths.
+  - Xeon E5-2660 v4 VM exposing only AVX, 20 pairs per batch: fixed length 256 took 5.59 s at best and 10.15 s median; padding to the longest pair took 4.67 s at best and 4.82 s median; PyTorch in the same round took 6.89 s at best and 8.83 s median.
+  - Converted models are reused as they are; the first start after upgrading compiles once more. Old compiled results are not deleted automatically: the `*.blob` files in `DATA_DIR/openvino_cache` (about 0.5 GB each) can be deleted and are recompiled at the next start. Keep the `*.xml` and `*.bin` files, which are the converted model.
+- **OpenVINO usage reporting is turned off**: without a consent file, openvino-telemetry sends anonymous usage statistics to Google Analytics by default (for example when converting a model), and no environment variable turns it off. When `RERANKER_OPENVINO_DEVICE` is set, the backend writes a declined consent file in the user's home directory (`~/intel/openvino_telemetry` on Linux) before converting and compiling the model. An existing decline is left as it is, and if the file cannot be written, a warning is logged and startup continues. The consent file is shared by the whole account, so it also turns off reporting for other OpenVINO tools under the same account.
 
 ## [8.14.2] - 2026-11-14
 

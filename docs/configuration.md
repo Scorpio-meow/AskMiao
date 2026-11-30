@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **8.14.2**（從 8.14.1 升級見 [升級指南](upgrading.md#從-8141-升級到-8142)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **8.14.3**（從 8.14.2 升級見 [升級指南](upgrading.md#從-8142-升級到-8143)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 - [讀取規則](#讀取規則)
 - [必填設定](#必填設定)
@@ -96,7 +96,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（8.14.2） |
+| 供應商 | 預先帶入的模型（8.14.3） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -203,8 +203,8 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 |---|---|---|---|
 | `FORCE_CPU` | `true` | `true` | 即使有 CUDA 也使用 CPU；CPU 模式的 PyTorch 執行緒數為 min(16, CPU 核心數) |
 | `USE_FP16_QUANTIZATION` | `false` | `false` | 只在 CUDA 上生效：嵌入與重排模型改用 FP16 |
-| `RERANKER_OPENVINO_DEVICE` | 空 | 註解範例 | 重排改用 OpenVINO 執行的裝置（`GPU`、`CPU`，Intel 內顯填 `GPU`）；留空使用 PyTorch。不支援 `NPU`（編譯失敗、無法啟動）。啟用後只載入重排模型的 tokenizer，不載入 PyTorch 模型。首次啟動會把模型轉成 OpenVINO IR，存在 `DATA_DIR/openvino_cache`，約需 10～30 秒，機器忙碌時可能要數分鐘。IR 檔名含模型檔案的指紋，模型更新後會自動重新轉換。每次依實際候選數送出 1～`RERANK_TOP_K` 組。GPU 以 FP16 推論，機率與 PyTorch 相差 0.01 以內、排名相同。Intel Core Ultra 7 155U 實測每 50 組：GPU 約 1.5～2.8 秒（視機器溫度與負載），CPU 約 7.6 秒，PyTorch CPU 約 13 秒。GPU 每遇到一種新的候選數，第一次要多花約 0.3 秒編譯；編譯結果會快取在同一個資料夾，重新啟動後會比較快 |
-| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度，不足補齊、超過截斷；不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗 |
+| `RERANKER_OPENVINO_DEVICE` | 空 | 註解範例 | 重排改用 OpenVINO 執行的裝置（`GPU`、`CPU`，Intel 內顯填 `GPU`）；留空使用 PyTorch。不支援 `NPU`（編譯失敗、無法啟動）。啟用後只載入重排模型的 tokenizer，不載入 PyTorch 模型。首次啟動會把模型轉成 OpenVINO IR，存在 `DATA_DIR/openvino_cache`，約需 10～30 秒，機器忙碌時可能要數分鐘。IR 檔名含模型檔案的指紋，模型更新後會自動重新轉換。每次依實際候選數送出 1～`RERANK_TOP_K` 組。GPU 以 FP16 推論，機率與 PyTorch 相差 0.01 以內、排名相同。Intel Core Ultra 7 155U 實測每 50 組：GPU 約 1.5～2.8 秒（視機器溫度與負載），CPU 約 7.6 秒，PyTorch CPU 約 13 秒；這些是每組都補到 256 時量的，改成每批補齊到最長的一組後，同一台的 CPU 約快兩成、GPU 約快一成五。GPU 每遇到一種新的候選數，第一次要多花約 0.3 秒編譯；編譯結果會快取在同一個資料夾，重新啟動後會比較快。轉換與編譯前會關閉 OpenVINO 的用量回報：在使用者家目錄寫入拒絕的同意檔（Linux 為 `~/intel/openvino_telemetry`），同一帳號下其他 OpenVINO 工具的回報也會一起關掉；寫不進去時記警告、照常啟動 |
+| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度上限。每批補齊到該批最長的一組，超過上限截斷；不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗 |
 | `GPU_BATCH_SIZE` | `128` | `128` | GPU 嵌入批次大小 |
 | `CPU_BATCH_SIZE` | `64` | `32` | CPU 嵌入批次大小 |
 | `USE_FAISS_GPU` | `false` | `false` | FAISS 使用 GPU（需安裝 `faiss-gpu`，初始化失敗時退回 CPU） |

@@ -4,6 +4,7 @@
 
 > How to upgrade an existing deployment to a new release, with rollback steps and troubleshooting. See the [CHANGELOG](../CHANGELOG_en.md) for the full list of changes in each version.
 
+- [Upgrading from 8.14.2 to 8.14.3](#upgrading-from-8142-to-8143)
 - [Upgrading from 8.14.1 to 8.14.2](#upgrading-from-8141-to-8142)
 - [Upgrading from 8.14.0 to 8.14.1](#upgrading-from-8140-to-8141)
 - [Upgrading from 8.13.0 to 8.14.0](#upgrading-from-8130-to-8140)
@@ -58,6 +59,18 @@
   - [Step 5: verify the upgrade](#step-5-verify-the-upgrade)
   - [Rolling back to 2.2.x](#rolling-back-to-22x)
   - [Troubleshooting](#troubleshooting)
+
+---
+
+## Upgrading from 8.14.2 to 8.14.3
+
+For upgrading from 8.14.2 to 8.14.3 (2026-11-30); see the [CHANGELOG](../CHANGELOG_en.md#8143---2026-11-30) for the full list of changes. No `.env` changes, and neither the database, the API, nor the dependencies change; with `deploy/`, rebuild the images as usual.
+
+- When `RERANKER_OPENVINO_DEVICE` is set:
+  - `RERANKER_OPENVINO_MAX_LENGTH` changes from "every pair is padded to this length" to a maximum length; the existing value needs no change.
+  - The first start after upgrading compiles once more. Old compiled results can be removed by deleting the `*.blob` files in `DATA_DIR/openvino_cache`; keep the `*.xml` and `*.bin` files, which are the converted model.
+  - Before converting and compiling, a consent file declining OpenVINO usage reporting is written in the home directory of the account running the backend (`~/intel/openvino_telemetry` on Linux).
+- To roll back to 8.14.2, switch back to the older code. The consent file stays; to turn usage reporting back on, delete it or change its content to `1`.
 
 ---
 

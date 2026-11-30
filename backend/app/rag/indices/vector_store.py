@@ -12,6 +12,9 @@ MAX_CPU_THREADS = 16
 MAX_INTEROP_THREADS = 4
 LARGE_BATCH_CHUNK_THRESHOLD = 500
 SentenceTransformer = None
+def prime_mkl_vml_dispatch() -> None:
+    import torch
+    torch.tanh(torch.zeros(1))
 class VectorStoreManager:
     def __init__(
         self,
@@ -37,6 +40,7 @@ class VectorStoreManager:
         self.chunks: Dict[int, Document] = {}
         self.lock = threading.RLock()
         import torch
+        prime_mkl_vml_dispatch()
         if force_cpu or not torch.cuda.is_available():
             self.device = "cpu"
             try:

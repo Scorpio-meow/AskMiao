@@ -85,6 +85,15 @@ def find_exact_matches(query: str, documents: Iterable[Document]) -> List[Tuple[
         elif target_user and target_user.lower() in c_lower:
             matches.append((doc, USER_MATCH_SCORE))
     return matches
+def disable_openvino_telemetry() -> None:
+    from openvino_telemetry.utils.opt_in_checker import ConsentCheckResult, OptInChecker
+    checker = OptInChecker()
+    if checker.check(enable_opt_in_dialog=False) == ConsentCheckResult.DECLINED:
+        return
+    if not checker.create_or_check_consent_dir() or not checker.update_result(ConsentCheckResult.DECLINED):
+        logger.warning("無法寫入 OpenVINO 用量回報的同意檔，OpenVINO 仍會送出用量回報")
+        return
+    logger.info(f"已關閉 OpenVINO 的用量回報（{checker.consent_file()}）")
 class HybridRetriever:
     def __init__(
         self,
@@ -128,7 +137,7 @@ class HybridRetriever:
             self.openvino_reranker = self._compile_openvino_reranker(reranker_model, openvino_device)
             logger.info(
                 f"Cross-Encoder 已以 OpenVINO 編譯至 {openvino_device}: 批次 1~{self.openvino_batch_size}、"
-                f"長度 {self.openvino_max_length}，耗時 {time.time() - started:.1f}s"
+                f"長度 1~{self.openvino_max_length}，耗時 {time.time() - started:.1f}s"
             )
         else:
             self._load_cross_encoder(reranker_model, use_fp16)
@@ -176,6 +185,7 @@ class HybridRetriever:
         )
         return hashlib.sha256(repr(files).encode()).hexdigest()[:16]
     def _compile_openvino_reranker(self, reranker_model: str, device: str):
+        disable_openvino_telemetry()
         import openvino as ov
         cache_dir = os.path.join(self.vector_store.data_dir, "openvino_cache")
         os.makedirs(cache_dir, exist_ok=True)
@@ -187,25 +197,25 @@ class HybridRetriever:
         core = ov.Core()
         core.set_property({"CACHE_DIR": cache_dir})
         model = core.read_model(model_path)
-        shape = ov.PartialShape([ov.Dimension(1, self.openvino_batch_size), self.openvino_max_length])
+        shape = ov.PartialShape([ov.Dimension(1, self.openvino_batch_size), ov.Dimension(1, self.openvino_max_length)])
         model.reshape({model_input.get_any_name(): shape for model_input in model.inputs})
         return core.compile_model(model, device)
     def _convert_openvino_reranker(self, reranker_model: str, model_path: str) -> None:
         import openvino as ov
         from transformers import AutoModelForSequenceClassification
         model = AutoModelForSequenceClassification.from_pretrained(reranker_model)
-        example = self._tokenize([("", "")] * 2, "pt")
+        example = self._tokenize([("", "")] * 2, "pt", "max_length")
         converted = ov.convert_model(model, example_input=dict(example))
         stem = os.path.splitext(model_path)[0]
         temp_stem = f"{stem}.{os.getpid()}.tmp"
         ov.save_model(converted, f"{temp_stem}.xml")
         os.replace(f"{temp_stem}.bin", f"{stem}.bin")
         os.replace(f"{temp_stem}.xml", model_path)
-    def _tokenize(self, pairs: Sequence[Tuple[str, str]], tensor_type: str):
+    def _tokenize(self, pairs: Sequence[Tuple[str, str]], tensor_type: str, padding: str):
         return self.reranker_tokenizer(
             [query for query, _ in pairs],
             [text for _, text in pairs],
-            padding="max_length",
+            padding=padding,
             truncation=True,
             max_length=self.openvino_max_length,
             return_tensors=tensor_type,
@@ -213,7 +223,7 @@ class HybridRetriever:
     def _openvino_logits(self, pairs: List[Tuple[str, str]]) -> List[float]:
         logits: List[float] = []
         for start in range(0, len(pairs), self.openvino_batch_size):
-            encoded = self._tokenize(pairs[start:start + self.openvino_batch_size], "np")
+            encoded = self._tokenize(pairs[start:start + self.openvino_batch_size], "np", "longest")
             output = self.openvino_reranker(dict(encoded))[0]
             logits.extend(np.asarray(output, dtype=float).reshape(-1).tolist())
         return logits

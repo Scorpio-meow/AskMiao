@@ -878,7 +878,8 @@
         if (box.left < frame.left || box.right > frame.right) viewport.scrollBy({ left: box.left - frame.left - frame.width / 2, behavior: motionAllowed() ? 'smooth' : 'instant' });
       });
     });
-    select((radios.find((radio) => radio.checked) ?? radios[radios.length - 1]).value);
+    const current = radios.find((radio) => radio.checked) ?? radios.at(-1);
+    if (current) select(current.value);
     viewport.scrollLeft = viewport.scrollWidth;
   }
 

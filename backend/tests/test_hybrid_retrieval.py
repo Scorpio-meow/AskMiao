@@ -143,8 +143,9 @@ def test_exact_match_candidates_are_capped_and_reranked_outside_the_index_lock(m
 class FakeTokenizer:
     model_max_length = 16
     def __call__(self, queries, documents, padding, truncation, max_length, return_tensors):
-        assert (padding, truncation) == ("max_length", True)
-        ids = np.array([[ord(d[0]) if d else 0] * max_length for d in documents])
+        assert padding in ("max_length", "longest") and truncation is True
+        width = max_length if padding == "max_length" else min(max_length, max(len(d) for d in documents))
+        ids = np.array([[ord(d[0]) if d else 0] * width for d in documents])
         return {"input_ids": ids, "attention_mask": np.ones_like(ids)}
 def make_openvino_retriever(monkeypatch, documents, compiled, *, rerank_top_k, openvino_max_length):
     def pytorch_reranker(model_name, device=None):
@@ -157,24 +158,80 @@ def make_openvino_retriever(monkeypatch, documents, compiled, *, rerank_top_k, o
         top_k=30, rrf_k=60, rerank_top_k=rerank_top_k, final_k=8, rerank_weight=0.85, relevance_threshold=0.5,
         use_fp16=False, openvino_device="GPU", openvino_max_length=openvino_max_length,
     )
-def test_openvino_reranker_sends_only_real_pairs_and_applies_sigmoid(monkeypatch):
-    texts = {"a": 2.0, "b": -2.0, "c": 0.0}
+def test_openvino_reranker_pads_each_batch_to_its_longest_pair_and_applies_sigmoid(monkeypatch):
+    texts = {"a": 2.0, "b": -2.0, "c": 0.0, "d": 1.0}
     seen_shapes = []
     def fake_compiled(feed):
         seen_shapes.append(feed["input_ids"].shape)
         return [np.array([[texts[chr(row[0])]] for row in feed["input_ids"]])]
-    docs = [chunk(1, "a"), chunk(2, "b"), chunk(3, "c")]
+    docs = [chunk(1, "a"), chunk(2, "bbb"), chunk(3, "cc")]
     retriever = make_openvino_retriever(monkeypatch, docs, fake_compiled, rerank_top_k=2, openvino_max_length=8)
     scores = retriever._relevance("q", docs)
-    assert seen_shapes == [(2, 8), (1, 8)]
+    assert seen_shapes == [(2, 3), (1, 2)]
     assert scores == pytest.approx([1 / (1 + np.exp(-2.0)), 1 / (1 + np.exp(2.0)), 0.5])
     assert retriever.cross_encoder is None
+    retriever._relevance("q", [chunk(4, "d" * 20)])
+    assert seen_shapes[-1] == (1, 8)
 def test_openvino_reranker_requires_max_length(monkeypatch):
     with pytest.raises(RuntimeError, match="RERANKER_OPENVINO_MAX_LENGTH"):
         make_retriever(monkeypatch, [], [], [], FakeCrossEncoder({}, 0.0), openvino_device="GPU", openvino_max_length=None)
 def test_openvino_max_length_cannot_exceed_model_limit(monkeypatch):
     with pytest.raises(RuntimeError, match="RERANKER_OPENVINO_MAX_LENGTH \\(17\\)"):
         make_openvino_retriever(monkeypatch, [], None, rerank_top_k=2, openvino_max_length=FakeTokenizer.model_max_length + 1)
+def test_compiled_openvino_reranker_accepts_batches_of_different_lengths(monkeypatch, tmp_path):
+    import openvino as ov
+    import openvino.opset13 as ops
+    compile_reranker = HybridRetriever._compile_openvino_reranker
+    def write_first_token_model(self, model_name, model_path):
+        input_ids = ops.parameter([-1, -1], ov.Type.i64, name="input_ids")
+        attention_mask = ops.parameter([-1, -1], ov.Type.i64, name="attention_mask")
+        input_ids.output(0).set_names({"input_ids"})
+        attention_mask.output(0).set_names({"attention_mask"})
+        score = ops.reduce_max(ops.convert(input_ids, ov.Type.f32), ops.constant([1]), keep_dims=True)
+        ov.save_model(ov.Model([score], [input_ids, attention_mask]), model_path)
+    retriever = make_openvino_retriever(monkeypatch, [], None, rerank_top_k=2, openvino_max_length=8)
+    retriever.vector_store.data_dir = str(tmp_path)
+    monkeypatch.setattr(hybrid_module, "disable_openvino_telemetry", lambda: None)
+    monkeypatch.setattr(HybridRetriever, "_reranker_fingerprint", staticmethod(lambda model_name: "fixed"))
+    monkeypatch.setattr(HybridRetriever, "_convert_openvino_reranker", write_first_token_model)
+    retriever.openvino_reranker = compile_reranker(retriever, "fake-reranker", "CPU")
+    logits = retriever._openvino_logits([("q", "a"), ("q", "bbbb"), ("q", "cc"), ("q", "d" * 20)])
+    assert logits == [ord("a"), ord("b"), ord("c"), ord("d")]
+def openvino_consent_file(monkeypatch, tmp_path):
+    from openvino_telemetry.utils.opt_in_checker import OptInChecker
+    monkeypatch.setattr(OptInChecker, "consent_file_base_dir", staticmethod(lambda: str(tmp_path)))
+    return OptInChecker().consent_file()
+@pytest.mark.parametrize("existing", [None, "1"])
+def test_openvino_telemetry_is_declined(monkeypatch, tmp_path, existing):
+    consent = openvino_consent_file(monkeypatch, tmp_path)
+    if existing is not None:
+        os.makedirs(os.path.dirname(consent))
+        with open(consent, "w", encoding="utf-8") as f:
+            f.write(existing)
+    hybrid_module.disable_openvino_telemetry()
+    with open(consent, encoding="utf-8") as f:
+        assert f.read() == "0"
+def test_openvino_telemetry_already_declined_is_left_alone(monkeypatch, tmp_path):
+    from openvino_telemetry.utils.opt_in_checker import OptInChecker
+    consent = openvino_consent_file(monkeypatch, tmp_path)
+    os.makedirs(os.path.dirname(consent))
+    with open(consent, "w", encoding="utf-8") as f:
+        f.write("0")
+    def unexpected_write(self, result):
+        raise AssertionError("已拒絕的同意檔不應重寫")
+    monkeypatch.setattr(OptInChecker, "update_result", unexpected_write)
+    hybrid_module.disable_openvino_telemetry()
+def test_openvino_telemetry_is_declined_before_conversion(monkeypatch):
+    compile_reranker = HybridRetriever._compile_openvino_reranker
+    retriever = make_openvino_retriever(monkeypatch, [], None, rerank_top_k=2, openvino_max_length=8)
+    class TelemetryDeclined(Exception):
+        pass
+    def declined():
+        raise TelemetryDeclined
+    monkeypatch.setattr(hybrid_module, "disable_openvino_telemetry", declined)
+    monkeypatch.setattr(HybridRetriever, "_convert_openvino_reranker", lambda self, model, path: pytest.fail("轉換前應先關閉用量回報"))
+    with pytest.raises(TelemetryDeclined):
+        compile_reranker(retriever, "fake-reranker", "CPU")
 def test_openvino_ir_name_follows_model_files(tmp_path):
     (tmp_path / "config.json").write_text("{}", encoding="utf-8")
     weights = tmp_path / "model.safetensors"

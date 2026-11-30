@@ -24,3 +24,5 @@ vllm/
 backend/tests_data/
 media/
 cmap-resources/
+claude-code/
+codex/

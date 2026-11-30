@@ -99,6 +99,20 @@ def make_rag(index_dir, session_factory):
 @pytest.fixture
 def rag(make_rag):
     return make_rag()
+def test_vector_store_primes_mkl_vml_dispatch_on_one_element_before_loading_model(index_dir, monkeypatch):
+    events = []
+    real_tanh = torch.tanh
+    def recording_tanh(tensor):
+        events.append(("tanh", tensor.numel()))
+        return real_tanh(tensor)
+    class RecordingEmbedder(FakeEmbedder):
+        def __init__(self, model_name, device=None):
+            events.append(("load", model_name))
+            super().__init__(model_name, device)
+    monkeypatch.setattr(torch, "tanh", recording_tanh)
+    monkeypatch.setattr(vector_store_module, "SentenceTransformer", RecordingEmbedder)
+    VectorStoreManager(embedding_model="fake-embedder", force_cpu=True, batch_size=4)
+    assert events == [("tanh", 1), ("load", "fake-embedder")]
 OVERTIME = "overtime requests need manager approval"
 LEAVE = "annual leave depends on seniority"
 def add_db_document(session_factory, document_id, filename, content):
