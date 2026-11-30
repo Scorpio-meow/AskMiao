@@ -179,6 +179,7 @@ export function DetailBlock({ title, aside, children }) {
     </div>
   );
 }
+const withInlineCode = (text) => text.split(/`([^`]+)`/).map((part, index) => (index % 2 ? <code key={index} className={styles.paramCode}>{part}</code> : part));
 export function ParamsTable({ parameters }) {
   return (
     <div className={styles.paramsTableWrap}>
@@ -198,7 +199,7 @@ export function ParamsTable({ parameters }) {
                 {param.required && <span className={styles.paramRequired} aria-label="必填">*</span>}
               </td>
               <td><span className={styles.paramType}>{param.type}</span></td>
-              <td>{param.desc || '無特定說明'}</td>
+              <td>{param.desc ? withInlineCode(param.desc) : '無特定說明'}</td>
             </tr>
           ))}
         </tbody>

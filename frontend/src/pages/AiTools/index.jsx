@@ -17,7 +17,7 @@ import {
   filterCatalog,
   normalizeQuery,
   sectionSummaries,
-  withBackendDescriptions,
+  withBackendDefinitions,
 } from './catalog';
 import { CatalogSection, RowList, RowSkeleton, SectionMessage } from './CatalogParts';
 import CustomToolRow from './CustomToolRow';
@@ -40,7 +40,7 @@ const ADD_ACTIONS = [
 export default function AiTools() {
   const navigate = useNavigate();
   const addMenuId = useId();
-  const [defaultTools, setDefaultTools] = useState(DEFAULT_TOOLS_METADATA);
+  const [defaultTools, setDefaultTools] = useState([]);
   const [customTools, setCustomTools] = useState([]);
   const [mcpServers, setMcpServers] = useState([]);
   const [skills, setSkills] = useState([]);
@@ -71,7 +71,7 @@ export default function AiTools() {
         skillService.getSkills()
       ]);
       if (resDefault.status === 'fulfilled' && resDefault.value?.tools) {
-        setDefaultTools(withBackendDescriptions(DEFAULT_TOOLS_METADATA, resDefault.value.tools));
+        setDefaultTools(withBackendDefinitions(DEFAULT_TOOLS_METADATA, resDefault.value.tools));
       }
       if (resCustom.status === 'fulfilled' && resCustom.value?.tools) {
         setCustomTools(resCustom.value.tools);
@@ -88,6 +88,7 @@ export default function AiTools() {
       setLoadState({
         loaded: true,
         failed: {
+          builtin: resDefault.status === 'rejected',
           custom: resCustom.status === 'rejected',
           mcp: resMcp.status === 'rejected',
           skills: resSkills.status === 'rejected',
@@ -250,7 +251,7 @@ export default function AiTools() {
       重試
     </Button>
   );
-  const renderSectionBody = ({ items, failed, failedText, staleText, emptyText, renderRow }) => {
+  const renderSectionBody = ({ items, failed, failedText, staleText, emptyText, grid, renderRow }) => {
     if (!loadState.loaded) return <RowSkeleton rows={2} />;
     return (
       <>
@@ -259,7 +260,7 @@ export default function AiTools() {
             {items.length > 0 ? staleText : failedText}
           </SectionMessage>
         )}
-        {items.length > 0 && <RowList>{items.map(renderRow)}</RowList>}
+        {items.length > 0 && <RowList grid={grid}>{items.map(renderRow)}</RowList>}
         {items.length === 0 && !failed && <SectionMessage>{emptyText}</SectionMessage>}
       </>
     );
@@ -476,24 +477,27 @@ export default function AiTools() {
         {catalog.visible.builtin && (
           <CatalogSection
             title="內建工具"
-            summary={summaries.builtin}
+            summary={summaryFor(summaries.builtin, loadState.failed.builtin, defaultTools)}
             description="知識庫混合檢索、結構化記錄統計、即時聯網搜尋與網頁全文閱讀，由系統提供。"
+            busy={!loadState.loaded}
           >
-            {catalog.builtin.length === 0 ? (
-              <SectionMessage>這個分類目前沒有工具</SectionMessage>
-            ) : (
-              <RowList grid>
-                {catalog.builtin.map((tool) => (
-                  <BuiltinToolRow
-                    key={tool.name}
-                    tool={tool}
-                    expanded={expanded.has(`builtin-${tool.name}`)}
-                    onToggleDetails={() => toggleDetails(`builtin-${tool.name}`)}
-                    onTryExample={handleTestExample}
-                  />
-                ))}
-              </RowList>
-            )}
+            {renderSectionBody({
+              items: catalog.builtin,
+              failed: loadState.failed.builtin,
+              failedText: '無法載入內建工具。',
+              staleText: '無法更新內建工具，下方是上次載入的資料。',
+              emptyText: '這個分類目前沒有工具',
+              grid: true,
+              renderRow: (tool) => (
+                <BuiltinToolRow
+                  key={tool.name}
+                  tool={tool}
+                  expanded={expanded.has(`builtin-${tool.name}`)}
+                  onToggleDetails={() => toggleDetails(`builtin-${tool.name}`)}
+                  onTryExample={handleTestExample}
+                />
+              ),
+            })}
           </CatalogSection>
         )}
       </div>

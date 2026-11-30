@@ -23,11 +23,11 @@ export const deleteDescription = (pending) => (pending?.type === 'skill'
 export const matchesQuery = (query, ...values) =>
   values.some((value) => typeof value === 'string' && value.toLowerCase().includes(query));
 export const normalizeQuery = (searchQuery) => searchQuery.trim().toLowerCase();
-export const withBackendDescriptions = (metadata, backendTools) => metadata.map((meta) => {
+export const withBackendDefinitions = (metadata, backendTools) => metadata.flatMap((meta) => {
   const matched = backendTools.find((t) => (t.function ? t.function.name : t.name) === meta.name);
-  if (!matched) return meta;
+  if (!matched) return [];
   const func = matched.function || matched;
-  return { ...meta, backendDescription: func.description };
+  return [{ ...meta, parameters_schema: func.parameters }];
 });
 export const describeBuiltinTool = (tool) => ({ ...tool, isCustom: false, isMcp: false, is_enabled: true });
 export const describeCustomTool = (tool) => ({
@@ -42,14 +42,12 @@ export const describeCustomTool = (tool) => ({
   summary: tool.description || '外部自訂 API 服務端點。',
   examples: [`請呼叫 ${tool.display_name} 查詢相關資料`, `查詢 ${tool.name} 的即時結果`],
 });
-export const toolParameters = (tool) => (tool.isCustom
-  ? Object.entries(tool.parameters_schema?.properties || {}).map(([name, schema]) => ({
-    name,
-    type: schema.type || 'string',
-    required: tool.parameters_schema?.required?.includes(name),
-    desc: schema.description || '',
-  }))
-  : tool.parameters || []);
+export const toolParameters = (tool) => Object.entries(tool.parameters_schema?.properties || {}).map(([name, schema]) => ({
+  name,
+  type: schema.type || 'string',
+  required: tool.parameters_schema?.required?.includes(name),
+  desc: schema.description || '',
+}));
 export const countMcpTools = (servers) => servers.reduce((acc, s) => acc + (s.discovered_tools?.length || 0), 0);
 export const mcpToolHints = (tool) => {
   const annotations = tool.annotations || {};

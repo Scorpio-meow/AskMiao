@@ -10,7 +10,7 @@ import {
   normalizeQuery,
   sectionSummaries,
   toolParameters,
-  withBackendDescriptions,
+  withBackendDefinitions,
 } from './catalog';
 const customTools = [
   {
@@ -144,22 +144,34 @@ describe('tool details', () => {
     });
     expect(describeCustomTool(customTools[1]).summary).toBe('外部自訂 API 服務端點。');
   });
-  it('lists custom parameters from the JSON schema and built-in ones as declared', () => {
+  it('lists parameters from the JSON schema the backend or the custom tool declares', () => {
     expect(toolParameters(describeCustomTool(customTools[0]))).toEqual([
       { name: 'from', type: 'string', required: true, desc: '來源貨幣' },
       { name: 'amount', type: 'string', required: false, desc: '金額' },
     ]);
     expect(toolParameters(describeCustomTool(customTools[1]))).toEqual([]);
-    expect(toolParameters(DEFAULT_TOOLS_METADATA[3])).toEqual(DEFAULT_TOOLS_METADATA[3].parameters);
+    expect(toolParameters(DEFAULT_TOOLS_METADATA[3])).toEqual([]);
   });
-  it('attaches the backend description to the matching built-in tool', () => {
-    const merged = withBackendDescriptions(DEFAULT_TOOLS_METADATA, [
-      { type: 'function', function: { name: 'web_search', description: '搜尋網路' } },
-      { name: 'web_fetch', description: '讀取網頁' },
+  it('keeps only the built-in tools the backend offers and takes their parameters from it', () => {
+    const merged = withBackendDefinitions(DEFAULT_TOOLS_METADATA, [
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description: '搜尋網路',
+          parameters: {
+            type: 'object',
+            properties: { query: { type: 'string', description: '關鍵字' }, max_results: { type: 'integer', description: '最多幾筆，上限 10 筆' } },
+            required: ['query'],
+          },
+        },
+      },
     ]);
-    expect(merged.find((t) => t.name === 'web_search').backendDescription).toBe('搜尋網路');
-    expect(merged.find((t) => t.name === 'web_fetch').backendDescription).toBe('讀取網頁');
-    expect(merged.find((t) => t.name === 'search_knowledge_base')).toBe(DEFAULT_TOOLS_METADATA[0]);
+    expect(toolParameters(merged.find((t) => t.name === 'web_search'))).toEqual([
+      { name: 'query', type: 'string', required: true, desc: '關鍵字' },
+      { name: 'max_results', type: 'integer', required: false, desc: '最多幾筆，上限 10 筆' },
+    ]);
+    expect(merged.map((t) => t.name)).toEqual(['web_search']);
   });
   it('explains what deleting removes', () => {
     expect(deleteDescription({ type: 'skill', item: skills[0] })).toBe('「release-notes」刪除後會一併移除技能檔案，AI 就無法再使用這個技能，此操作無法復原。');

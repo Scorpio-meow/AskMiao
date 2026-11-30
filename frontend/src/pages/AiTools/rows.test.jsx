@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describeCustomTool } from './catalog';
+import BuiltinToolRow from './BuiltinToolRow';
+import { DEFAULT_TOOLS_METADATA } from './builtinTools';
+import { describeCustomTool, withBackendDefinitions } from './catalog';
 import CustomToolRow from './CustomToolRow';
 import McpServerRow from './McpServerRow';
 import SkillRow from './SkillRow';
@@ -20,6 +22,24 @@ const buttonNamed = (html, text) => [...html.matchAll(/<button([^>]*)>(.*?)<\/bu
   .find((button) => button.text.startsWith(text));
 const attribute = (attrs, name) => attrs.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
 const switchInput = (html) => html.match(/<input[^>]*role="switch"[^>]*>/)[0];
+describe('built-in tool row', () => {
+  const [tool] = withBackendDefinitions(DEFAULT_TOOLS_METADATA, [{
+    type: 'function',
+    function: {
+      name: 'filter_and_count_records',
+      parameters: { type: 'object', properties: { date_range: { type: 'string', description: '例如 `2026-08` 或 `2026年8月`' } } },
+    },
+  }]);
+  const html = renderToStaticMarkup(
+    <ul>
+      <BuiltinToolRow tool={tool} expanded onToggleDetails={noop} onTryExample={noop} />
+    </ul>
+  );
+  it('shows backticked examples in parameter descriptions as code', () => {
+    expect(html).toMatch(/例如 <code[^>]*>2026-08<\/code> 或 <code[^>]*>2026年8月<\/code>/);
+    expect(textOf(html)).not.toContain('`');
+  });
+});
 describe('custom tool row', () => {
   const tool = describeCustomTool({
     id: 5,

@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [9.0.1](#901---2026-12-01) | 2026-12-01 | Built-in tool parameters on the AI Tools page now come from the backend and match the real limits; a failed tool list load shows an error with retry |
 | [9.0.0](#900---2026-11-30) | 2026-11-30 | Web search uses a self-hosted SearXNG, and search results come with relevant passages from the first pages; `web_fetch` can return only the relevant passages; CI and release workflows on GitHub Actions |
 | [8.14.3](#8143---2026-11-30) | 2026-11-30 | No more occasional illegal-instruction crashes on CPUs that expose only AVX; OpenVINO reranking pads each batch to its longest pair, and OpenVINO usage reporting is turned off |
 | [8.14.2](#8142---2026-11-14) | 2026-11-14 | dnspython upgraded to 2.9.2, fixing malicious zone files that could use a lot of memory and CPU |
@@ -58,6 +59,12 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [9.0.1] - 2026-12-01
+
+### Fixed
+
+- **Built-in tool parameters on the AI Tools page did not match the backend**: the parameter tables were hard-coded in the frontend. For example, `limit` of `filter_and_count_records` said "max 200" while the real cap is 50, and `top_k` of `search_knowledge_base` said "max 5" while it follows `FINAL_K`. The parameters now come from the tool definitions returned by `GET /api/chat/tools`, the same text the model sees, and built-in tools the server does not offer (such as the web tools with `ENABLE_WEB_SEARCH=false`) are no longer listed. While the tool list loads, the built-in section shows a skeleton like the other sections, and if loading fails it shows an error with 「重試」 (retry) instead of listing all four tools as online; backticked examples in the descriptions are shown as code.
 
 ## [9.0.0] - 2026-11-30
 

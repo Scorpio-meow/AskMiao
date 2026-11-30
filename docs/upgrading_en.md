@@ -4,6 +4,7 @@
 
 > How to upgrade an existing deployment to a new release, with rollback steps and troubleshooting. See the [CHANGELOG](../CHANGELOG_en.md) for the full list of changes in each version.
 
+- [Upgrading from 9.0.0 to 9.0.1](#upgrading-from-900-to-901)
 - [Upgrading from 8.14.3 to 9.0.0](#upgrading-from-8143-to-900)
   - [`.env` changes](#env-changes)
   - [With `deploy/`](#with-deploy)
@@ -64,6 +65,12 @@
   - [Step 5: verify the upgrade](#step-5-verify-the-upgrade)
   - [Rolling back to 2.2.x](#rolling-back-to-22x)
   - [Troubleshooting](#troubleshooting)
+
+---
+
+## Upgrading from 9.0.0 to 9.0.1
+
+For upgrading from 9.0.0 to 9.0.1 (2026-12-01); see the [CHANGELOG](../CHANGELOG_en.md#901---2026-12-01) for the full list of changes. This release only fixes the built-in tool information on the AI Tools page: no `.env` changes, and neither the database, the API, nor the backend logic change; with `deploy/`, rebuild the images as usual. To roll back to 9.0.0, switch back to the older code.
 
 ---
 
