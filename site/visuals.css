@@ -1236,20 +1236,20 @@
 
 @media (prefers-reduced-motion: no-preference) {
   @supports ((animation-timeline: view()) and (animation-range: entry)) {
-    .startrack__canvas {
+    .startrack__viewport {
       view-timeline: --track block;
     }
 
     .startrack__lines line {
       animation: seg-draw linear both;
       animation-timeline: --track;
-      animation-range: cover calc(10% + var(--i) * 1.1%) cover calc(12% + var(--i) * 1.1%);
+      animation-range: entry calc(var(--p) * 70%) entry calc(var(--p) * 70% + 20%);
     }
 
     .star {
       animation: star-wake linear both;
       animation-timeline: --track;
-      animation-range: cover calc(9% + var(--i) * 1.1%) cover calc(12% + var(--i) * 1.1%);
+      animation-range: entry calc(var(--p) * 70%) entry calc(var(--p) * 70% + 30%);
     }
   }
 }

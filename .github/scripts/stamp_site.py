@@ -124,7 +124,7 @@ def release_track(entries):
         is_major = version.endswith(".0.0")
         major_label = f'<span class="star__major" aria-hidden="true">{version.rsplit(".", 1)[0]}</span>' if is_major else ""
         stars.append(
-            f'<label class="star{" star--major" if is_major else ""}" style="--x: {x:.2f}%; --y: {y:.2f}%; --r: {r:.1f}px; --i: {index}">'
+            f'<label class="star{" star--major" if is_major else ""}" style="--x: {x:.2f}%; --y: {y:.2f}%; --r: {r:.1f}px; --i: {index}; --p: {index / last:.4f}">'
             f'<input type="radio" name="release" value="{rid}" aria-describedby="{rid}"{" checked" if latest else ""}>'
             f'<span class="star__dot" aria-hidden="true"></span><span class="sr-only">{version}</span>{major_label}</label>'
         )
@@ -135,7 +135,7 @@ def release_track(entries):
             f'<p class="relinfo__n">變更紀錄列了 {entry["items"]} 項</p></li>'
         )
     lines = [
-        f'<line x1="{x1 * 10:.1f}" y1="{y1 * 3:.1f}" x2="{x2 * 10:.1f}" y2="{y2 * 3:.1f}" style="--i: {index}; transform-origin: {x1 * 10:.1f}px {y1 * 3:.1f}px" />'
+        f'<line x1="{x1 * 10:.1f}" y1="{y1 * 3:.1f}" x2="{x2 * 10:.1f}" y2="{y2 * 3:.1f}" style="--p: {index / last:.4f}; transform-origin: {x1 * 10:.1f}px {y1 * 3:.1f}px" />'
         for index, ((x1, y1), (x2, y2)) in enumerate(zip(points, points[1:]))
     ]
     return "".join(lines), "".join(stars), "".join(reversed(infos))
