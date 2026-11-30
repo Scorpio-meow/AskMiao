@@ -6,6 +6,7 @@
 
 | 版本 | 發行日期 | 重點 |
 |---|---|---|
+| [9.0.0](#900---2026-11-30) | 2026-11-30 | 聯網搜尋改用自架的 SearXNG，搜尋結果附上前幾筆網頁的相關段落；`web_fetch` 可以只回傳相關段落；GitHub Actions 的 CI 與發行流程 |
 | [8.14.3](#8143---2026-11-30) | 2026-11-30 | 只露出 AVX 的 CPU 上，後端不再偶發非法指令當機；OpenVINO 重排每批補齊到該批最長的一組，並關閉 OpenVINO 的用量回報 |
 | [8.14.2](#8142---2026-11-14) | 2026-11-14 | dnspython 升到 2.9.2，修正惡意區域檔可能耗用大量記憶體與 CPU 的問題 |
 | [8.14.1](#8141---2026-11-14) | 2026-11-14 | opentelemetry-api 升到 1.45.2，修正 `traceparent` 標頭解析可能被用來阻斷服務的問題 |
@@ -47,6 +48,7 @@
 > [!TIP]
 > 跨主版本升級時，請依序完成 [升級指南](docs/upgrading.md) 中每一版的步驟。各版需要手動處理的重點：
 >
+> - [8.14.3 → 9.0.0](docs/upgrading.md#從-8143-升級到-900)：`ENABLE_WEB_SEARCH=true` 時 `.env` 必須設定 `WEB_SEARCH_ENDPOINT`；以 `deploy/` 部署時 `deploy/.env` 另需 `SEARXNG_SECRET`；`OLLAMA_API_KEY` 等聯網設定移除。
 > - [7.0.0 → 8.0.0](docs/upgrading.md#從-700-升級到-800)：`.env` 新增必填的 `LOG_DIR`；`.env` 的模型商設定移除，文件摘要與掃描 PDF 的 OCR 改用「管理後台 → 系統模型」指定的共用連線（升級後兩者都是「未指定」）；`GET /api/tags` 改用 `GET /api/chat/models`。
 > - [6.0.0 → 7.0.0](docs/upgrading.md#從-600-升級到-700)：聊天改用各帳號的 API 連線，每個帳號（含管理員）都要有個人連線或管理員開放的共用連線；`POST /api/chat/send` 必須帶 `connection_id` 與 `model_name`；`PUT /api/auth/me` 不再變更密碼。
 > - [5.0.0 → 6.0.0](docs/upgrading.md#從-500-升級到-600)：`.env` 新增必填的 `SKILLS_DIR`，領域設定檔新增兩個必填欄位，Azure OpenAI 設定改名為 Microsoft Foundry。
@@ -57,12 +59,65 @@
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-11-30
+
+> [!IMPORTANT]
+> 聯網搜尋改用自架的 SearXNG，`.env` 必須調整，否則後端無法啟動。請依 [升級指南](docs/upgrading.md#從-8143-升級到-900) 處理：
+>
+> 1. `ENABLE_WEB_SEARCH=true` 時加上 `WEB_SEARCH_ENDPOINT`（以 `deploy/` 部署時是 `http://searxng:8080/search`），不需要上網就改設 `ENABLE_WEB_SEARCH=false`。
+> 2. 以 `deploy/` 部署時，`deploy/.env` 另加 `SEARXNG_SECRET`（`openssl rand -hex 32`），compose 會多啟動一個 `searxng` 容器。
+> 3. 從 `.env` 刪除 `OLLAMA_API_KEY`、`OLLAMA_SEARCH_ENDPOINT`、`OLLAMA_FETCH_ENDPOINT`、`DUCKDUCKGO_SEARCH_ENDPOINT`（留著也只會被忽略）。
+> 4. `scripts/evaluate_answers.py` 新增必填的 `--allow-web` 與 `--block-web-after-kb`，自動化腳本要補上這兩個參數。
+
 ### Added
 
+- **搜尋結果附上相關段落**：`web_search` 同時讀取前 3 筆在 `WEB_FETCH_ALLOWED_DOMAINS` 白名單內的結果網頁，切成約 500 字元的段落，以 jieba 斷詞與漢字雙字做 BM25 挑出與搜尋字串最相關的段落，放在該筆結果的 `passages`（每頁合計不超過 1,000 字元）。
+  - 讀取網頁與 `web_fetch` 一樣經過 SSRF 與白名單檢查，只讀 `text/html`、`application/xhtml+xml`、`text/plain`；5 秒內沒讀完的頁面略過，照常回傳結果（實測有政府網站 12 秒都沒回應）。
+  - 不用重排模型：它在只有 CPU 的主機上每 20 組要 5 到 13 秒。不比對漢字單字，避免只有零散用字相同的段落也被挑中。
+  - 段落中出現的網址會加入 `web_fetch` 可讀取的來源，引用預覽卡的摘要改用第一段段落。
+  - 以 vLLM 上的 Gemma-4-26B 問 6 個需要上網的問題，每次搜尋多花約 1 到 3 秒，遇到沒回應的網站最多多等 5 秒；附不附段落都沒有出現重複搜尋（每題最多搜尋 1 次），這組問題還看不出段落能減少多少輪。
+- **知識庫支援圖片**：可以上傳 PNG、JPEG、WebP，交給「管理後台 → 系統模型」的「掃描 PDF 與圖片辨識（OCR）」模型辨識成文字後入庫，預覽以單頁顯示。
+  - 手機照片先依 EXIF 轉正，超過 25 MP 先等比縮小再送 OCR；沒有指定 OCR 模型、圖片損毀或 OCR 沒有回傳文字時拒絕上傳。
+  - 以 vLLM 上的 Gemma-4-26B 辨識一張 1280×926 的假別表格約 21 秒，表格結構完整，但小字有辨識錯誤；同樣的內容已有文字版的文件時，以文字版為準。
+- **`web_fetch` 可以只回傳相關段落**：新增選填的 `query`，有值時回傳頁面中最相關的段落（合計不超過 3,500 字元，依原文順序）；沒有值或沒有段落符合時，照舊回傳前 3,500 字元。
+- **查證模式的網路搜尋與總輪數上限**：查證模式原本只限制知識庫查詢（6 次），網路搜尋、被拒絕的呼叫、自訂 API 與 MCP 都不計次，也不清除舊的工具結果。小模型卡住時一題曾搜尋 17 次、花 141 秒，結果累積下去還可能超過模型的上下文長度，最後只剩錯誤代碼。
+  - `web_search` 每次提問最多 4 次（`MAX_RESEARCH_WEB_SEARCHES`），呼叫模型最多 12 輪（`MAX_RESEARCH_TURNS`）；用完就請模型以已取得的資料作答。代理模式維持 30 輪。
+  - 每一輪工具結果後面附上剩餘額度（還能呼叫幾輪工具，查證模式另列知識庫與網路搜尋的剩餘次數），讓模型知道何時該收尾。
+- **重複的網路搜尋直接回傳先前的結果**：同一次提問中，正規化後（全半形、空白、大小寫）相同的 `web_search` 查詢不再連網，回傳先前的結果並提醒模型換方向或回答；仍計入搜尋次數。代理模式與子代理共用這份快取。
+- **最終答案邊生成邊送出**：模型這一輪的文字超過 300 字（比工具呼叫前的進度說明長）就開始以 `token` 事件送出，不用等整段答案生成完。這一輪最後仍要呼叫工具，或模型呼叫失敗時，新增的 SSE 事件 `answer_reset` 請前端清掉已顯示的文字；較短的答案照舊在該輪結束時一次送出。
+- **核對回答中的數字是否出現在引用的原文**：答案完成後逐句檢查，帶 [n] 的句子中的數字要出現在它引用的原文（來源名稱、知識庫片段連同前後相鄰原文、網頁的標題、摘要與段落）或使用者的問題裡，原文的中文數字（例如法條的「一千五百元」）也算。找不到的寫入日誌，並列在研究迴圈 `done` 的 `unsupported_numbers`，只用來評估與排查，不改動回答。
+- **答案評估可以走網路**：`scripts/evaluate_answers.py` 新增必填的 `--allow-web` 與 `--block-web-after-kb`（不沿用 `.env`），`true` 時使用 `.env` 或環境變數的 `WEB_SEARCH_ENDPOINT`。新增網路題組 `backend/eval/answer_web_golden.jsonl`（11 題穩定的公開事實、2 題不可能有答案的未來事件），題組的 `needs_web` 題要求搜尋網路並引用網頁。報表另列耗時與輪數的最大值、第一個字出現的時間、網路搜尋與重複搜尋次數、知識庫題也上網的比例，以及回答有數字不在引用原文的比例。
 - **GitHub Actions 的 CI 與發行流程**：
   - 推到 `New` 或對 `New` 開 Pull Request 時，[CI](.github/workflows/ci.yml) 會跑後端測試（用暫存的 SQLite）、前端的 lint、單元測試、型別檢查與建置，並建置兩個 Docker 映像。
   - 推送 `vX.Y.Z` 標籤時，[發行流程](.github/workflows/release.yml)會先跑同一套 CI，確認標籤與 `backend/app/__init__.py` 的版本一致，再以兩份 CHANGELOG 該版的內容建立 GitHub Release。
   - README 加上 CI 狀態徽章。
+
+### Changed
+
+- **聯網搜尋改用自架的 SearXNG**：`web_search` 以 `format=json` 查詢 `WEB_SEARCH_ENDPOINT`。原本的 Ollama Web Search 已改成預付點數制，沒有點數時一律回 `402`，實際上只剩 DuckDuckGo 在用；而 DuckDuckGo 直連常被擋，從部署主機的對外 IP 測 20 個繁中問題全部回 `202`。同一個 IP 經 SearXNG 查詢，20 個問題都有結果。
+  - [`deploy/searxng/settings.yml`](deploy/searxng/settings.yml) 只開 google cse、yahoo、bing、duckduckgo 四個引擎，一個被擋時其他引擎照常回傳；被擋的引擎與原因寫入日誌，還有其他引擎回傳結果時記為 INFO，完全沒有結果時才記為 WARNING。
+  - 只提供 JSON、預設語言 `zh-TW`，關閉流量限制與圖片代理；金鑰由 `SEARXNG_SECRET` 提供，不寫在檔案裡。
+  - `deploy/docker-compose.yml` 新增 `searxng` 容器（`searxng/searxng:2026.11.30-ac80ddb03`），只接在內部網路；`deploy/gen-env.sh` 產生 `SEARXNG_SECRET` 並設定 `WEB_SEARCH_ENDPOINT`。
+  - `max_results` 上限 10 筆。
+- **`web_fetch` 不再讀二進位內容**：PDF 等不是文字的內容回傳錯誤，不再把二進位內容當文字交給模型；網頁、其他 `text/*`、JSON、XML 與沒有標示類型的回應照常讀取。
+- **`BLOCK_WEB_TOOLS_AFTER_KB` 也涵蓋附件與對話檔案**：原本只有知識庫回傳過內容才停用聯網工具，附件或對話檔案中的內部資料仍可能被拼進送往外部搜尋引擎的查詢。現在這次提問帶有抽得出文字的附件或附上圖片，或 `read_conversation_file` 讀到文字，也算讀過內部資料；前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。查證模式因這個設定被擋下時，直接請模型作答，不再讓它一再重試。
+- **自動讀頁時三頁來自不同網站**：`web_search` 讀取前 3 個主機名稱彼此不同的結果，同一個網站只讀一頁。
+- **`web_search` 的查詢寫成關鍵字**：工具說明要求寫成 2 到 6 個以空格分開的關鍵字，不要寫成整句。
+- **代理模式更新計畫不再單獨花一輪**：系統提示詞要求更新計畫時，和下一步要用的工具放在同一則回應一起呼叫。
+- **工具結果包裝前刪掉偽造的標記**：內容中的 `<untrusted_tool_result>` 開始與結束標記先刪掉，網頁無法插入偽造的結束標記，把後面的文字變成標記外的指示。
+- **上傳文件改在頁面內展開，不再用彈出視窗**：知識庫頁按「上傳文件」後，上傳區直接出現在文件清單上方，不再蓋住整個畫面；上傳時仍可捲動與預覽文件，選檔時的錯誤也看得到。全部成功後自動收起，有檔案失敗時保留，原因列在各檔案下方。上傳進行中要切到別頁時會先詢問，確定離開才取消還沒送出的檔案（已經送出、正在處理的仍會完成入庫），以免沒看到哪些檔案失敗。
+
+### Fixed
+
+- **代理模式清除舊工具結果時，連技能指示、使用者的回答與子代理摘要一起清掉**：清除不分工具種類，`activate_skill` 的技能全文被清掉後，技能不能在同一次提問重新載入，指示就此遺失；較長的使用者回答被清掉後要再問一次；子代理摘要被清掉後要整批重跑。現在這三種結果不清除，其他工具照舊。
+- **平行的子代理會因為另一個子代理先讀了知識庫而不能上網**：`BLOCK_WEB_TOOLS_AFTER_KB` 開啟時，「是否讀過知識庫」是整題共用的，查網路的子代理會不會被擋，要看查知識庫的那個是否先跑完。現在每個子代理各自記錄，開始時沿用主代理當下的值，摘要交回時再併回主代理。
+- **`filter_and_count_records` 的日期區間只算頭尾兩天**：`2026-08-01 到 2026-08-15` 只比對 8/1 與 8/15，`2026年8月1日至8月15日` 只比對 8/1，結果卻寫著「精確統計」。現在兩個日期之間以「到」「至」「~」或連字號相連時逐日展開（最多 31 天，`MAX_FILTER_RANGE_DAYS`），兩個月份之間逐月展開；只寫月日或日的日期沿用前一個日期的年月；超過 31 天、倒序或日期無效時回錯誤，請模型改用月份。
+- **模型呼叫偶爾失敗，錯誤是「Server disconnected without sending a response」**：LLM 連線池的閒置連線保留 5 秒，vLLM（uvicorn）也在閒置 5 秒時關掉連線，兩邊剛好同時到期時，請求會送到一條正被關掉的連線上。以 Gemma-4-26B 跑 136 題答案評估時發生 12 次，研究迴圈只能改請模型用已取得的資料作答；以 4.7 到 5.2 秒的間隔呼叫 30 次可以重現 2 次。現在閒置連線只保留 2 秒（`LLM_KEEPALIVE_EXPIRY_SECONDS`），伺服器沒有回應就關掉連線時另外重送一次；同樣的 30 次呼叫不再失敗。
+- **知識庫頁寫死單檔上限 50MB**：提示文字與選檔時的檢查都寫死 50MB，伺服器實際依 `MAX_FILE_SIZE_MB`（範本為 10）拒收，介面卻說可以傳。新增 `GET /api/documents/upload-limits`，頁面改用伺服器回傳的上限；讀不到時不顯示數字，也不在前端擋，由伺服器檢查。
+
+### Removed
+
+- `OLLAMA_API_KEY`、`OLLAMA_SEARCH_ENDPOINT`、`OLLAMA_FETCH_ENDPOINT`、`DUCKDUCKGO_SEARCH_ENDPOINT` 設定，以及 Ollama Web Search／Web Fetch 與 DuckDuckGo 結果頁的程式。搜尋失敗時不再自動改用其他服務。
 
 ## [8.14.3] - 2026-11-30
 

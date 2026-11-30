@@ -1,5 +1,6 @@
+import asyncio
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from app import prompts
 from app.core.limits import (
     MAX_PLAN_STEP_CHARS,
@@ -153,13 +154,31 @@ def parse_plan(arguments: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, str]]
             return None, prompts.PLAN_INVALID.format(reason="狀態不是 pending、in_progress 或 completed", max_steps=MAX_PLAN_STEPS, max_chars=MAX_PLAN_STEP_CHARS)
         plan.append({"step": step.strip(), "status": status})
     return plan, None
+KEPT_TOOL_RESULTS = ("activate_skill", ASK_USER_TOOL_NAME, DELEGATE_TOOL_NAME)
 def clear_old_tool_results(messages: List[Dict[str, Any]], budget: int) -> None:
     results = [m for m in messages if m.get("role") == "tool"]
     total = sum(len(m.get("content") or "") for m in results)
     for message in results[:-1]:
         if total <= budget:
             return
+        if message.get("name") in KEPT_TOOL_RESULTS:
+            continue
         size = len(message.get("content") or "")
         if size > len(prompts.TOOL_RESULT_CLEARED):
             total -= size - len(prompts.TOOL_RESULT_CLEARED)
             message["content"] = prompts.TOOL_RESULT_CLEARED
+async def relay(task: "asyncio.Future[Any]", queue: "asyncio.Queue[Any]") -> AsyncGenerator[Any, None]:
+    try:
+        while True:
+            getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                yield getter.result()
+                continue
+            getter.cancel()
+            while not queue.empty():
+                yield queue.get_nowait()
+            return
+    finally:
+        if not task.done():
+            task.cancel()

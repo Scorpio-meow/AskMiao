@@ -1,0 +1,19 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - google cse
+      - yahoo
+      - bing
+      - duckduckgo
+server:
+  limiter: false
+  image_proxy: false
+search:
+  formats:
+    - json
+  default_lang: "zh-TW"
+engines:
+  - name: yahoo
+    disabled: false
+  - name: bing
+    disabled: false

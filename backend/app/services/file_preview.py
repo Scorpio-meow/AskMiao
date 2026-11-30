@@ -24,6 +24,7 @@ from app.core.limits import (
 )
 from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.file_builders import decode_text, with_checked_file
+from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
 HTML_EXTENSIONS = (".html", ".htm")
 MARKDOWN_EXTENSIONS = (".md", ".markdown")
 UNSUPPORTED = "這種檔案無法預覽，請下載後開啟"
@@ -67,6 +68,13 @@ def _open_pdf(data: bytes) -> pymupdf.Document:
         raise ConversationFileError("PDF 有密碼保護，無法預覽")
     return document
 def render_pdf_page(data: bytes, page_number: int) -> bytes:
+    if is_image(data):
+        if page_number != 1:
+            raise ConversationFileError("頁碼超出範圍")
+        try:
+            return png_bytes(data, within_side(FILE_PREVIEW_PAGE_MAX_PIXELS))
+        except ImageFileError as e:
+            raise ConversationFileError(str(e)) from e
     with _open_pdf(data) as document:
         if not 1 <= page_number <= document.page_count:
             raise ConversationFileError("頁碼超出範圍")
@@ -193,6 +201,8 @@ def _preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: b
     if extension == ".pdf":
         with _open_pdf(data) as document:
             return {"type": "pages", "page_count": document.page_count}
+    if extension in IMAGE_CONTENT_TYPES:
+        return {"type": "pages", "page_count": 1}
     if extension == ".docx":
         return with_checked_file(data, extension, limits, _docx_document)
     if extension == ".xlsx":

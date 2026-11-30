@@ -15,6 +15,7 @@ pg_password="$(secret)"
 app_user="askmiao_app"
 app_password="$(secret)"
 fernet_key="$(openssl rand 32 | base64 | tr '+/' '-_' | tr -d '\n')"
+searxng_secret="$(openssl rand -hex 32)"
 cookie_secure=false
 case "$PUBLIC_ORIGIN" in
   https://*) cookie_secure=true ;;
@@ -32,6 +33,8 @@ POSTGRES_PASSWORD=$pg_password
 POSTGRES_APP_USER=$app_user
 POSTGRES_APP_PASSWORD=$app_password
 DATABASE_URL=postgresql+psycopg2://$app_user:$app_password@postgres:5432/chatbot
+WEB_SEARCH_ENDPOINT=http://searxng:8080/search
+SEARXNG_SECRET=$searxng_secret
 ALLOWED_ORIGINS=$PUBLIC_ORIGIN
 FORWARDED_ALLOW_IPS=$WEB_CONTAINER_IP
 WEB_PORT=$WEB_PORT

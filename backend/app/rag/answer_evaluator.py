@@ -5,10 +5,11 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app import prompts
-from .research_session import strip_citations
+from .research_session import strip_citations, web_search_key
 from .tools import KNOWLEDGE_TOOL_NAMES
 from .types import Document
 JUDGE_VERDICTS = ("correct", "partial", "wrong", "refused")
+WEB_SEARCH_TOOL = "web_search"
 JSON_OBJECT_PATTERN = re.compile(r"\{.*\}", re.S)
 DIGIT_GROUP_PATTERN = re.compile(r"(?<=\d)[,，](?=\d{3})")
 WHITESPACE_PATTERN = re.compile(r"\s+")
@@ -21,9 +22,10 @@ class AnswerCase:
     facts: List[List[str]]
     kind: str
     note: str
+    needs_web: bool
     @property
     def negative(self) -> bool:
-        return not self.relevant_sources
+        return not self.relevant_sources and not self.needs_web
 def _string_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
 def load_answer_cases(path: str) -> List[AnswerCase]:
@@ -40,6 +42,7 @@ def load_answer_cases(path: str) -> List[AnswerCase]:
             facts = record.get("facts", [])
             kind = record.get("kind")
             note = record.get("note", "")
+            needs_web = record.get("needs_web", False)
             if not isinstance(query, str) or not query.strip():
                 raise ValueError(f"{where}缺少 query")
             if not isinstance(sources, list) or not all(isinstance(s, str) and s for s in sources):
@@ -52,11 +55,15 @@ def load_answer_cases(path: str) -> List[AnswerCase]:
                 raise ValueError(f"{where}缺少 kind")
             if not isinstance(note, str):
                 raise ValueError(f"{where}的 note 必須是字串")
+            if not isinstance(needs_web, bool):
+                raise ValueError(f"{where}的 needs_web 必須是 true 或 false")
+            if needs_web and (sources or passages or not facts):
+                raise ValueError(f"{where}是網路題，relevant_sources 與 relevant_passages 必須是空的，且要列出 facts")
             if sources and not facts:
                 raise ValueError(f"{where}是正例，必須列出 facts")
-            if not sources and (facts or passages):
+            if not sources and not needs_web and (facts or passages):
                 raise ValueError(f"{where}是反例，不能有 facts 或 relevant_passages")
-            cases.append(AnswerCase(query.strip(), sources, passages, facts, kind.strip(), note))
+            cases.append(AnswerCase(query.strip(), sources, passages, facts, kind.strip(), note, needs_web))
     if not cases:
         raise ValueError(f"{path} 沒有任何評估案例")
     return cases
@@ -100,6 +107,8 @@ def cited_texts(details: Sequence[Dict[str, Any]], lookup: ChunkLookup, exclude:
         else:
             snippet = detail.get("snippet") or ""
             contents = [c for (s, _), group in lookup.items() if s == source for c in group if snippet and c.startswith(snippet)]
+            if not contents and detail.get("url") and snippet:
+                contents = [snippet]
         for content in contents:
             if content not in texts and content not in exclude:
                 texts.append(content)
@@ -108,6 +117,8 @@ def judge_messages(case: AnswerCase, answer: str, details: Sequence[Dict[str, An
     references = reference_texts(case, lookup)
     if case.negative:
         reference = prompts.ANSWER_JUDGE_NEGATIVE
+    elif case.needs_web:
+        reference = prompts.ANSWER_JUDGE_WEB.format(facts="\n".join(f"- {' / '.join(group)}" for group in case.facts))
     else:
         facts = "\n".join(f"- {' / '.join(group)}" for group in case.facts)
         reference = prompts.ANSWER_JUDGE_POSITIVE.format(facts=facts, passages="\n\n".join(references) or "（未標註）")
@@ -138,8 +149,17 @@ def grade(
     answer = run.get("answer") or ""
     details = run.get("sources_detail") or []
     cited_sources = sorted({d.get("source") for d in details if d.get("source")})
-    searched = any(step["tool"] in KNOWLEDGE_TOOL_NAMES for step in run.get("steps") or [])
-    result: Dict[str, Any] = {"searched": searched, "cited_sources": cited_sources, "judge": judgement}
+    steps = run.get("steps") or []
+    searched = any(step["tool"] in KNOWLEDGE_TOOL_NAMES for step in steps)
+    web_queries = [web_search_key((step.get("arguments") or {}).get("query", "")) for step in steps if step["tool"] == WEB_SEARCH_TOOL]
+    result: Dict[str, Any] = {
+        "searched": searched,
+        "cited_sources": cited_sources,
+        "judge": judgement,
+        "web_searches": len(web_queries),
+        "repeated_web_searches": len(web_queries) - len(set(web_queries)),
+        "unsupported_numbers": len(run.get("unsupported_numbers") or []),
+    }
     if run.get("error"):
         result.update({"passed": False, "failure": "error"})
         return result
@@ -148,13 +168,27 @@ def grade(
         result.update({"refused": refused, "passed": refused, "failure": None if refused else "not_refused"})
         return result
     missing = missing_facts(answer, case.facts)
+    judged_correct = judgement is None or judgement["verdict"] == "correct"
+    if case.needs_web:
+        cite_web = any(d.get("url") and d.get("chunk") is None for d in details)
+        if not web_queries:
+            failure = "no_web_search"
+        elif missing:
+            failure = "missing_facts"
+        elif not cite_web:
+            failure = "no_web_citation"
+        elif not judged_correct:
+            failure = f"judge_{judgement['verdict']}"
+        else:
+            failure = None
+        result.update({"missing_facts": missing, "facts_ok": not missing, "cite_web": cite_web, "passed": failure is None, "failure": failure})
+        return result
     relevant = set(case.relevant_sources)
     cite_source = bool(relevant & set(cited_sources))
     cite_passage = any(
         any(p in content for content in lookup.get((d.get("source"), d.get("chunk")), []) for p in case.relevant_passages)
         for d in details
     ) if case.relevant_passages else None
-    judged_correct = judgement is None or judgement["verdict"] == "correct"
     if not searched:
         failure = "no_search"
     elif missing:
@@ -178,9 +212,10 @@ def _rate(values: List[bool]) -> Optional[float]:
     return sum(values) / len(values) if values else None
 def summarize(cases: Sequence[AnswerCase], results: Sequence[List[Dict[str, Any]]]) -> Dict[str, Any]:
     flat = [(case, r) for case, runs in zip(cases, results) for r in runs]
-    positives = [r for case, r in flat if not case.negative]
+    positives = [r for case, r in flat if case.relevant_sources]
+    answerable = [r for case, r in flat if not case.negative]
     negatives = [r for case, r in flat if case.negative]
-    judged = [r for r in positives if r["grade"]["judge"] is not None]
+    judged = [r for r in answerable if r["grade"]["judge"] is not None]
     by_kind: Dict[str, Dict[str, Any]] = {}
     for case, r in flat:
         bucket = by_kind.setdefault(case.kind, {"runs": 0, "passed": 0})
@@ -194,14 +229,17 @@ def summarize(cases: Sequence[AnswerCase], results: Sequence[List[Dict[str, Any]
     runs_per_case = max((len(runs) for runs in results), default=0)
     times = [r["total_time"] for _, r in flat if r.get("total_time") is not None]
     turns = [r["turns_used"] for _, r in flat if r.get("turns_used") is not None]
+    first_tokens = [r["first_token_time"] for _, r in flat if r.get("first_token_time") is not None]
+    web_searches = [r["grade"]["web_searches"] for _, r in flat]
+    answered = [r for _, r in flat if not r.get("error")]
     return {
         "num_cases": len(cases),
         "num_positive": sum(not c.negative for c in cases),
         "num_negative": sum(c.negative for c in cases),
         "runs_per_case": runs_per_case,
         "pass_rate": _rate([r["grade"]["passed"] for _, r in flat]),
-        "positive_pass_rate": _rate([r["grade"]["passed"] for r in positives]),
-        "facts_rate": _rate([bool(r["grade"].get("facts_ok")) for r in positives]),
+        "positive_pass_rate": _rate([r["grade"]["passed"] for r in answerable]),
+        "facts_rate": _rate([bool(r["grade"].get("facts_ok")) for r in answerable]),
         "cite_source_rate": _rate([bool(r["grade"].get("cite_source")) for r in positives]),
         "cite_passage_rate": _rate([bool(r["grade"]["cite_passage"]) for r in positives if r["grade"].get("cite_passage") is not None]),
         "search_rate": _rate([r["grade"]["searched"] for _, r in flat]),
@@ -214,5 +252,13 @@ def summarize(cases: Sequence[AnswerCase], results: Sequence[List[Dict[str, Any]
         "flaky": sum(1 for s in stability if 0 < s < runs_per_case),
         "always_fail": sum(1 for s in stability if s == 0),
         "median_seconds": statistics.median(times) if times else None,
+        "max_seconds": max(times) if times else None,
         "median_turns": statistics.median(turns) if turns else None,
+        "max_turns": max(turns) if turns else None,
+        "median_first_token_seconds": statistics.median(first_tokens) if first_tokens else None,
+        "median_web_searches": statistics.median(web_searches) if web_searches else None,
+        "max_web_searches": max(web_searches) if web_searches else None,
+        "repeated_web_searches": sum(r["grade"]["repeated_web_searches"] for _, r in flat),
+        "web_on_kb_rate": _rate([r["grade"]["web_searches"] > 0 for r in positives]),
+        "unsupported_numbers_rate": _rate([r["grade"]["unsupported_numbers"] > 0 for r in answered]),
     }

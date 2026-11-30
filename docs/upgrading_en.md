@@ -4,6 +4,11 @@
 
 > How to upgrade an existing deployment to a new release, with rollback steps and troubleshooting. See the [CHANGELOG](../CHANGELOG_en.md) for the full list of changes in each version.
 
+- [Upgrading from 8.14.3 to 9.0.0](#upgrading-from-8143-to-900)
+  - [`.env` changes](#env-changes)
+  - [With `deploy/`](#with-deploy)
+  - [Rolling back to 8.14.3](#rolling-back-to-8143)
+  - [Troubleshooting after upgrading to 9.0.0](#troubleshooting-after-upgrading-to-900)
 - [Upgrading from 8.14.2 to 8.14.3](#upgrading-from-8142-to-8143)
 - [Upgrading from 8.14.1 to 8.14.2](#upgrading-from-8141-to-8142)
 - [Upgrading from 8.14.0 to 8.14.1](#upgrading-from-8140-to-8141)
@@ -59,6 +64,70 @@
   - [Step 5: verify the upgrade](#step-5-verify-the-upgrade)
   - [Rolling back to 2.2.x](#rolling-back-to-22x)
   - [Troubleshooting](#troubleshooting)
+
+---
+
+## Upgrading from 8.14.3 to 9.0.0
+
+For upgrading from 8.14.3 to 9.0.0 (2026-11-30); see the [CHANGELOG](../CHANGELOG_en.md#900---2026-11-30) for the full list of changes. Web search now uses a self-hosted SearXNG, so `.env` needs changes; the database does not change, and the API only gains the SSE event `answer_reset`.
+
+### `.env` changes
+
+| Setting | 8.14.3 | 9.0.0 | Action needed |
+|---|---|---|---|
+| `WEB_SEARCH_ENDPOINT` | none | The SearXNG `/search` URL, required when `ENABLE_WEB_SEARCH=true` | Add it, or the backend does not start; if you do not need web access, set `ENABLE_WEB_SEARCH=false` instead |
+| `OLLAMA_API_KEY`, `OLLAMA_SEARCH_ENDPOINT`, `OLLAMA_FETCH_ENDPOINT`, `DUCKDUCKGO_SEARCH_ENDPOINT` | optional | removed | Delete them from `.env` (if left, they are ignored). `OLLAMA_API_KEY` was only used by the web tools; model calls are not affected |
+
+### With `deploy/`
+
+1. Add two lines to `deploy/.env` (`gen-env.sh` does not overwrite an existing file):
+
+   ```bash
+   printf '\nWEB_SEARCH_ENDPOINT=http://searxng:8080/search\nSEARXNG_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+   ```
+
+2. After updating the code, run `docker compose up -d --build` as usual. Compose now has a `searxng` container whose image is downloaded the first time; its settings file is `deploy/searxng/settings.yml`, and no port is published to the host. Without `SEARXNG_SECRET`, `docker compose` refuses to start.
+3. Check that search works: `docker compose exec backend curl -s "http://searxng:8080/search?q=test&format=json" | head -c 200` should print JSON.
+
+### Without Docker
+
+Start SearXNG locally as described in [configuration reference: SearXNG](configuration_en.md#searxng), and point `WEB_SEARCH_ENDPOINT` in `.env` at it (the template uses `http://127.0.0.1:18888/search`).
+
+### Behavior changes
+
+- `web_search` reads the pages of the first 3 results inside the `WEB_FETCH_ALLOWED_DOMAINS` allowlist at the same time and attaches relevant passages, which adds about 1 to 3 seconds per search (5 seconds at most).
+- `web_fetch` returns an error for PDFs and other non-text content, instead of returning binary content as text.
+- Research mode searches the web at most 4 times and calls the model at most 12 times per question, then answers from what it has; a repeated search returns the earlier results but still counts.
+- With `BLOCK_WEB_TOOLS_AFTER_KB=true`, an attachment with extractable text or an image on the question, or a conversation file that has been read, also disables the web tools; when a question with attachments needs the web, set it to `false` or ask in a separate question without the attachment.
+- The research loop's SSE gains an `answer_reset` event: a longer answer is streamed as `token` events while it is generated, and `answer_reset` withdraws it when the turn ends with a tool call instead. Clients that call `POST /api/chat/send` directly must clear the text received so far for this assistant message when they get it, and treat `answer` in `done` as final.
+- `scripts/evaluate_answers.py` gains the required `--allow-web` and `--block-web-after-kb`; existing commands need `--allow-web false --block-web-after-kb true` added to run as before.
+
+### Rolling back to 8.14.3
+
+Switch back to the older code. The two extra lines in `deploy/.env` are ignored, and the `searxng` container can be stopped with `docker compose stop searxng`. Search in 8.14.3 depends on Ollama Web Search (which needs paid usage credits) or DuckDuckGo (which is often blocked).
+
+### Troubleshooting after upgrading to 9.0.0
+
+<details>
+<summary><b>The backend does not start and the log says "ENABLE_WEB_SEARCH=true 時必須設定 WEB_SEARCH_ENDPOINT"</b></summary>
+
+`.env` is missing `WEB_SEARCH_ENDPOINT`. Add it as described above, or set `ENABLE_WEB_SEARCH=false`.
+
+</details>
+
+<details>
+<summary><b><code>web_search</code> reports 「搜尋服務暫時無法使用」 (search service unavailable)</b></summary>
+
+The backend cannot reach SearXNG. Check with `docker compose ps` that `searxng` is running and look at `docker compose logs searxng`; without Docker, check the URL and port in `WEB_SEARCH_ENDPOINT`.
+
+</details>
+
+<details>
+<summary><b><code>web_search</code> often reports 「搜尋引擎沒有回傳結果」 (no results) and the log has 「SearXNG 有搜尋引擎沒有回應」 at WARNING level</b></summary>
+
+The search engines are blocking the host's public IP (the log names each engine and the reason, such as `CAPTCHA` or `access denied`). Results are empty only when all four engines are blocked at once. Try other keywords first; if it keeps happening, adjust the `keep_only` engine list in `deploy/searxng/settings.yml` or update the SearXNG image version.
+
+</details>
 
 ---
 

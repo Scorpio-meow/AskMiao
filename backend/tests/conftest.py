@@ -1,5 +1,23 @@
 from datetime import datetime
+import inspect
+import ipaddress
+from unittest.mock import AsyncMock, patch
+import httpx
 import pytest
+@pytest.fixture
+def public_dns():
+    with patch("app.core.ssrf_protection.resolve_hostname", new_callable=AsyncMock) as mock_dns:
+        mock_dns.return_value = [ipaddress.ip_address("93.184.216.34")]
+        yield mock_dns
+@pytest.fixture
+def upstream(monkeypatch):
+    state = {"sent": [], "handler": None}
+    async def fake_send(self, request):
+        state["sent"].append(request)
+        response = state["handler"](request)
+        return await response if inspect.isawaitable(response) else response
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fake_send)
+    return state
 @pytest.fixture(scope="session", autouse=True)
 def isolated_log_dir(tmp_path_factory):
     from app.core.config import settings

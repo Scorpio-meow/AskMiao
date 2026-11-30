@@ -1,20 +1,62 @@
+import copy
 import json
 import re
 import secrets
+import unicodedata
 from typing import Any, Dict, Iterable, List, Optional, Set
 import httpx
 from app import prompts
 from app.core.config import settings
 from app.core.limits import MAX_TOOL_RESULT_CHARS
-from app.rag.file_tools import DELETE_FILE_TOOL_NAME
+from app.rag.file_tools import DELETE_FILE_TOOL_NAME, READ_FILE_TOOL_NAME
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, MCP_CATALOG_TOOL_NAMES, SKILL_SCRIPT_TOOL_NAME, SKILL_TOOL_NAMES, WEB_TOOL_NAMES
 CITATION_NUMBERS = r"\d+(?:\s*[,，、]\s*\d+)*"
 CITATION_PATTERN = re.compile(rf"\[({CITATION_NUMBERS})\]")
 CITATION_SEPARATOR = re.compile(r"\s*[,，、]\s*")
 CODE_SPAN = r"(?P<code>```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]+`)"
+CODE_SPAN_PATTERN = re.compile(CODE_SPAN)
 CODE_OR_CITATION_PATTERN = re.compile(CODE_SPAN + "|" + CITATION_PATTERN.pattern)
 CODE_OR_SPACED_CITATION_PATTERN = re.compile(CODE_SPAN + rf"|(?P<space>[ \t]*)\[(?P<numbers>{CITATION_NUMBERS})\]")
+SPACED_CITATION_PATTERN = re.compile(rf"[ \t]*\[{CITATION_NUMBERS}\]")
+ANSWER_SEGMENT_PATTERN = re.compile(rf"[^。！？；\n]+[。！？；]*(?:[ \t]*\[{CITATION_NUMBERS}\])*")
+LIST_MARKER_PATTERN = re.compile(r"^\s*(?:[-*+]|\d+[.、)])\s+")
+NUMBER_PATTERN = re.compile(r"\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+WHITESPACE_PATTERN = re.compile(r"\s+")
 SNIPPET_LENGTH = 200
+WEB_SEARCH_TOOL_NAME = "web_search"
+CHINESE_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+CHINESE_SMALL_UNITS = {"十": 10, "百": 100, "千": 1000}
+CHINESE_LARGE_UNITS = {"萬": 10_000, "億": 100_000_000}
+CHINESE_NUMBER_PATTERN = re.compile("[" + "".join([*CHINESE_DIGITS, *CHINESE_SMALL_UNITS, *CHINESE_LARGE_UNITS]) + "]+")
+def chinese_number(run: str) -> int:
+    if not any(ch in CHINESE_SMALL_UNITS or ch in CHINESE_LARGE_UNITS for ch in run):
+        return int("".join(str(CHINESE_DIGITS[ch]) for ch in run))
+    total = section = digit = 0
+    for ch in run:
+        if ch in CHINESE_DIGITS:
+            digit = CHINESE_DIGITS[ch]
+        elif ch in CHINESE_SMALL_UNITS:
+            section += (digit or 1) * CHINESE_SMALL_UNITS[ch]
+            digit = 0
+        elif ch == "萬":
+            total += (section + digit) * CHINESE_LARGE_UNITS[ch]
+            section = digit = 0
+        else:
+            total = (total + section + digit) * CHINESE_LARGE_UNITS[ch]
+            section = digit = 0
+    return total + section + digit
+def number_tokens(text: str, chinese_numerals: bool) -> Set[str]:
+    tokens: Set[str] = set()
+    for match in NUMBER_PATTERN.finditer(unicodedata.normalize("NFKC", text)):
+        whole, _, fraction = match.group(0).replace(",", "").replace("，", "").partition(".")
+        whole = whole.lstrip("0") or "0"
+        fraction = fraction.rstrip("0")
+        tokens.add(f"{whole}.{fraction}" if fraction else whole)
+    if chinese_numerals:
+        tokens.update(str(chinese_number(match.group(0))) for match in CHINESE_NUMBER_PATTERN.finditer(text))
+    return tokens
+def web_search_key(query: Any) -> str:
+    return WHITESPACE_PATTERN.sub(" ", unicodedata.normalize("NFKC", str(query))).strip().casefold()
 URL_TOKEN_PATTERN = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 URL_TRAILING_PUNCTUATION = ".,;:!?)]}'\"，。、；：！？）」』]"
 def canonical_url(url: str) -> Optional[str]:
@@ -86,21 +128,34 @@ def approval_key(name: str, arguments: Dict[str, Any]) -> str:
 class ResearchSession:
     def __init__(self, user_texts: Iterable[str]):
         self.boundary_id = secrets.token_hex(4)
-        self.kb_content_returned = False
+        self.internal_data_read = False
         self.web_blocked = False
         self.knowledge_search_limit: Optional[int] = None
         self.knowledge_searches = 0
-        self.knowledge_searches_exhausted = False
+        self.web_search_limit: Optional[int] = None
+        self.web_searches = 0
+        self.answer_when_web_blocked = False
+        self.must_answer = False
         self._knowledge_calls: Set[str] = set()
+        self._web_search_results: Dict[str, Dict[str, Any]] = {}
         self._url_sources: Set[str] = set()
+        self._user_numbers: Set[str] = set()
         for text in user_texts:
             if text:
                 self._url_sources |= extract_url_tokens(text)
+                self._user_numbers |= number_tokens(text, True)
         self._citation_numbers: Dict[str, int] = {}
         self._citation_details: Dict[int, Dict[str, Any]] = {}
+        self._citation_texts: Dict[int, List[str]] = {}
         self.activated_skills: Set[str] = set()
         self.preapproved_tools: Set[str] = set()
         self.preapproved_script_skills: Set[str] = set()
+    def branch(self) -> "ResearchSession":
+        return copy.copy(self)
+    def merge_branch(self, branch: "ResearchSession") -> None:
+        self.internal_data_read = self.internal_data_read or branch.internal_data_read
+    def mark_internal_data(self) -> None:
+        self.internal_data_read = True
     def preapprove(self, name: str, arguments: Dict[str, Any]) -> None:
         if name == SKILL_SCRIPT_TOOL_NAME:
             self.preapproved_script_skills.add(str(arguments.get("skill", "")))
@@ -112,8 +167,17 @@ class ResearchSession:
         return name in self.preapproved_tools or approval_key(name, arguments) in self.preapproved_tools
     def block_web(self) -> None:
         self.web_blocked = True
-    def limit_knowledge_searches(self, limit: int) -> None:
-        self.knowledge_search_limit = limit
+    def limit_searches(self, knowledge: int, web: int) -> None:
+        self.knowledge_search_limit = knowledge
+        self.web_search_limit = web
+        self.answer_when_web_blocked = True
+    def remaining_searches(self) -> Dict[str, int]:
+        remaining: Dict[str, int] = {}
+        if self.knowledge_search_limit is not None:
+            remaining["knowledge"] = max(0, self.knowledge_search_limit - self.knowledge_searches)
+        if self.web_search_limit is not None and not self.web_blocked:
+            remaining["web"] = max(0, self.web_search_limit - self.web_searches)
+        return remaining
     @staticmethod
     def _knowledge_key(name: str, arguments: Dict[str, Any]) -> str:
         return json.dumps([name, {k: v.strip() if isinstance(v, str) else v for k, v in arguments.items()}], ensure_ascii=False, sort_keys=True)
@@ -121,7 +185,7 @@ class ResearchSession:
         if self.knowledge_search_limit is None:
             return None
         if self.knowledge_searches >= self.knowledge_search_limit:
-            self.knowledge_searches_exhausted = True
+            self.must_answer = True
             return {"error": prompts.KNOWLEDGE_SEARCH_LIMIT.format(limit=self.knowledge_search_limit)}
         self.knowledge_searches += 1
         key = self._knowledge_key(name, arguments)
@@ -129,15 +193,34 @@ class ResearchSession:
             return {"error": prompts.KNOWLEDGE_SEARCH_REPEATED}
         self._knowledge_calls.add(key)
         return None
+    def _refuse_web_search(self) -> Optional[Dict[str, Any]]:
+        if self.web_search_limit is None:
+            return None
+        if self.web_searches >= self.web_search_limit:
+            self.must_answer = True
+            return {"error": prompts.WEB_SEARCH_LIMIT.format(limit=self.web_search_limit)}
+        self.web_searches += 1
+        return None
     def forget_knowledge_call(self, name: str, arguments: Dict[str, Any]) -> None:
         self._knowledge_calls.discard(self._knowledge_key(name, arguments))
+    def cached_web_search(self, name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if name != WEB_SEARCH_TOOL_NAME:
+            return None
+        cached = self._web_search_results.get(web_search_key(arguments.get("query", "")))
+        return None if cached is None else {**cached, "message": prompts.WEB_SEARCH_REPEATED}
     def refuse_tool_call(self, name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if name in KNOWLEDGE_TOOL_NAMES:
             return self._refuse_knowledge_call(name, arguments)
         if name in WEB_TOOL_NAMES and self.web_blocked:
             return {"error": prompts.WEB_TURNED_OFF_TOOL}
-        if name in WEB_TOOL_NAMES and settings.BLOCK_WEB_TOOLS_AFTER_KB and self.kb_content_returned:
-            return {"error": "本次提問已讀取知識庫內容，依系統設定（BLOCK_WEB_TOOLS_AFTER_KB）不再使用聯網工具，請以已取得的資料回答"}
+        if name in WEB_TOOL_NAMES and settings.BLOCK_WEB_TOOLS_AFTER_KB and self.internal_data_read:
+            if self.answer_when_web_blocked:
+                self.must_answer = True
+            return {"error": prompts.WEB_BLOCKED_AFTER_INTERNAL_DATA}
+        if name == WEB_SEARCH_TOOL_NAME:
+            refused = self._refuse_web_search()
+            if refused is not None:
+                return refused
         if name == "activate_skill" and arguments.get("name") in self.activated_skills:
             return {"skill": arguments.get("name"), "message": "此技能已在本次提問載入，請直接沿用先前的技能指示"}
         if name == "web_fetch":
@@ -160,7 +243,7 @@ class ResearchSession:
             self._add_url_source(output.get("content"))
         elif name == "search_knowledge_base":
             for doc in output.get("documents") or []:
-                self.kb_content_returned = True
+                self.internal_data_read = True
                 content = doc.get("content") or ""
                 doc["citation"] = self._cite(f"chunk:{doc['chunk_id']}", {
                     "source": doc.get("source"),
@@ -168,29 +251,34 @@ class ResearchSession:
                     "score": doc.get("score"),
                     "snippet": content[:SNIPPET_LENGTH],
                     **_record_link(doc),
-                })
+                }, doc.get("context_before"), content, doc.get("context_after"))
                 self._add_url_source(content, *(doc.get("links") or []))
         elif name == "filter_and_count_records":
             for record in output.get("records") or []:
-                self.kb_content_returned = True
+                self.internal_data_read = True
                 content = record.get("content") or ""
                 record["citation"] = self._cite(f"chunk:{record['chunk_id']}", {
                     "source": record.get("source"),
                     "snippet": content[:SNIPPET_LENGTH],
                     **_record_link(record),
-                })
+                }, content)
                 self._add_url_source(content, *(record.get("links") or []))
-        elif name == "web_search":
+        elif name == READ_FILE_TOOL_NAME:
+            if output.get("content"):
+                self.internal_data_read = True
+        elif name == WEB_SEARCH_TOOL_NAME:
             for result in output.get("results") or []:
                 url = result.get("url")
-                text = result.get("content") or result.get("snippet") or ""
+                passages = result.get("passages") or []
+                snippet = result.get("snippet") or ""
                 if url:
                     result["citation"] = self._cite(f"url:{url}", {
                         "source": result.get("title") or url,
                         "url": url,
-                        "snippet": text[:SNIPPET_LENGTH],
-                    })
-                self._add_url_source(url, text)
+                        "snippet": (passages[0] if passages else snippet)[:SNIPPET_LENGTH],
+                    }, result.get("title"), snippet, *passages)
+                self._add_url_source(url, snippet, *passages)
+            self._web_search_results[web_search_key(output.get("query", ""))] = output
         elif name == "web_fetch":
             url = output.get("url")
             content = output.get("content") or ""
@@ -199,27 +287,48 @@ class ResearchSession:
                     "source": output.get("title") or url,
                     "url": url,
                     "snippet": content[:SNIPPET_LENGTH],
-                })
+                }, output.get("title"), content)
             self._add_url_source(content)
     def add_user_text(self, text: str) -> None:
         self._add_url_source(text)
+        self._user_numbers |= number_tokens(text, True)
     def _add_url_source(self, *texts: Optional[str]) -> None:
         for text in texts:
             if text:
                 self._url_sources |= extract_url_tokens(text)
-    def _cite(self, key: str, detail: Dict[str, Any]) -> int:
+    def _cite(self, key: str, detail: Dict[str, Any], *texts: Optional[str]) -> int:
         number = self._citation_numbers.get(key)
         if number is None:
             number = len(self._citation_numbers) + 1
             self._citation_numbers[key] = number
             self._citation_details[number] = {"citation": number, **detail}
+        known = self._citation_texts.setdefault(number, [])
+        known.extend(text for text in (detail.get("source"), *texts) if text and text not in known)
         return number
+    def unsupported_numbers(self, answer: str) -> List[Dict[str, Any]]:
+        findings: List[Dict[str, Any]] = []
+        for match in ANSWER_SEGMENT_PATTERN.finditer(CODE_SPAN_PATTERN.sub(" ", answer)):
+            segment = match.group(0)
+            cited = [
+                number
+                for citation in CITATION_PATTERN.finditer(segment)
+                for number in map(int, CITATION_SEPARATOR.split(citation.group(1)))
+                if number in self._citation_texts
+            ]
+            if not cited:
+                continue
+            claimed = number_tokens(LIST_MARKER_PATTERN.sub("", CITATION_PATTERN.sub(" ", segment)), False)
+            available = number_tokens("\n".join(text for number in cited for text in self._citation_texts[number]), True)
+            missing = sorted(claimed - available - self._user_numbers)
+            if missing:
+                findings.append({"sentence": SPACED_CITATION_PATTERN.sub("", segment).strip(), "numbers": missing, "citations": sorted(set(cited))})
+        return findings
     def tool_message_content(self, name: str, output: Any) -> str:
         if name in SKILL_TOOL_NAMES and isinstance(output, dict) and "error" not in output and isinstance(output.get("content"), str):
             return output["content"]
         return self.wrap_tool_output(output)
     def wrap_tool_output(self, output: Any) -> str:
-        serialized = json.dumps(output, ensure_ascii=False)
+        serialized = TOOL_RESULT_TAG_PATTERN.sub("", json.dumps(output, ensure_ascii=False))
         if len(serialized) > MAX_TOOL_RESULT_CHARS:
             serialized = serialized[:MAX_TOOL_RESULT_CHARS] + prompts.TOOL_RESULT_TRUNCATED
         return (

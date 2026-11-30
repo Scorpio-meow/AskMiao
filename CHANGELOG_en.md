@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [9.0.0](#900---2026-11-30) | 2026-11-30 | Web search uses a self-hosted SearXNG, and search results come with relevant passages from the first pages; `web_fetch` can return only the relevant passages; CI and release workflows on GitHub Actions |
 | [8.14.3](#8143---2026-11-30) | 2026-11-30 | No more occasional illegal-instruction crashes on CPUs that expose only AVX; OpenVINO reranking pads each batch to its longest pair, and OpenVINO usage reporting is turned off |
 | [8.14.2](#8142---2026-11-14) | 2026-11-14 | dnspython upgraded to 2.9.2, fixing malicious zone files that could use a lot of memory and CPU |
 | [8.14.1](#8141---2026-11-14) | 2026-11-14 | opentelemetry-api upgraded to 1.45.2, fixing `traceparent` header parsing that could be used for denial of service |
@@ -47,6 +48,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 > [!TIP]
 > When upgrading across major versions, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. What needs manual work in each:
 >
+> - [8.14.3 → 9.0.0](docs/upgrading_en.md#upgrading-from-8143-to-900): with `ENABLE_WEB_SEARCH=true`, `.env` must set `WEB_SEARCH_ENDPOINT`; with `deploy/`, `deploy/.env` also needs `SEARXNG_SECRET`; `OLLAMA_API_KEY` and the other web settings are removed.
 > - [7.0.0 → 8.0.0](docs/upgrading_en.md#upgrading-from-700-to-800): `.env` gains the required `LOG_DIR`; the provider settings are removed from `.env`, and document summaries and OCR of scanned PDFs use the shared connections chosen under "Admin → System models" (both are "not set" after upgrading); `GET /api/tags` is replaced by `GET /api/chat/models`.
 > - [6.0.0 → 7.0.0](docs/upgrading_en.md#upgrading-from-600-to-700): chat uses each account's API connections, so every account (admins included) needs a personal connection or a shared connection opened to it; `POST /api/chat/send` must include `connection_id` and `model_name`; `PUT /api/auth/me` no longer changes passwords.
 > - [5.0.0 → 6.0.0](docs/upgrading_en.md#upgrading-from-500-to-600): `.env` gains the required `SKILLS_DIR`, the domain profile gains two required fields, and the Azure OpenAI settings are renamed to Microsoft Foundry.
@@ -57,12 +59,65 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-11-30
+
+> [!IMPORTANT]
+> Web search now uses a self-hosted SearXNG, and `.env` must change or the backend does not start. Follow the [upgrade guide](docs/upgrading_en.md#upgrading-from-8143-to-900):
+>
+> 1. With `ENABLE_WEB_SEARCH=true`, add `WEB_SEARCH_ENDPOINT` (`http://searxng:8080/search` with `deploy/`); if you do not need web access, set `ENABLE_WEB_SEARCH=false` instead.
+> 2. With `deploy/`, also add `SEARXNG_SECRET` (`openssl rand -hex 32`) to `deploy/.env`; compose starts an extra `searxng` container.
+> 3. Delete `OLLAMA_API_KEY`, `OLLAMA_SEARCH_ENDPOINT`, `OLLAMA_FETCH_ENDPOINT`, and `DUCKDUCKGO_SEARCH_ENDPOINT` from `.env` (if left, they are ignored).
+> 4. `scripts/evaluate_answers.py` gains the required `--allow-web` and `--block-web-after-kb`; add both arguments to automation scripts.
+
 ### Added
 
+- **Search results come with relevant passages**: `web_search` reads the pages of the first 3 results inside the `WEB_FETCH_ALLOWED_DOMAINS` allowlist at the same time, cuts them into passages of about 500 characters, and uses BM25 over jieba words and Han bigrams to pick the passages most relevant to the query. They go into that result's `passages`, 1,000 characters per page at most.
+  - Reading the pages passes the same SSRF and allowlist checks as `web_fetch`, and only `text/html`, `application/xhtml+xml`, and `text/plain` are read; pages not read within 5 seconds are skipped and the results come back anyway (one government site in testing did not answer within 12 seconds).
+  - The reranker is not used: on a CPU-only host it takes 5 to 13 seconds per 20 pairs. Single Han characters are not compared, so passages that only share scattered characters are not picked.
+  - URLs in the passages become sources `web_fetch` may read, and the citation preview card shows the first passage as its snippet.
+  - With Gemma-4-26B on vLLM and 6 questions that need the web, each search took about 1 to 3 seconds longer, and up to 5 seconds longer when a site does not answer. With or without passages the model never searched twice for one question, so this set does not yet show how many rounds the passages save.
+- **Images in the knowledge base**: PNG, JPEG, and WebP can be uploaded; the OCR model set under "Admin → System models" (scanned PDF and image recognition) turns them into text before they are stored, and the preview shows them as a single page.
+  - Phone photos are turned upright from their EXIF orientation, and images over 25 MP are shrunk proportionally before OCR. The upload is rejected when no OCR model is set, the image is broken, or OCR returns no text.
+  - With Gemma-4-26B on vLLM, a 1280×926 leave-type table took about 21 seconds; the table structure came through intact, but some small text was misread. When the same content exists as a text document, prefer the text version.
+- **`web_fetch` can return only the relevant passages**: the new optional `query`, when given, returns the most relevant passages of the page (3,500 characters at most, in page order); without it, or when no passage matches, the first 3,500 characters come back as before.
+- **Web search and turn limits in research mode**: research mode used to limit only knowledge-base searches (6); web searches, refused calls, custom API tools, and MCP were not counted, and old tool results were never cleared. When a small model got stuck, one question searched the web 17 times and took 141 seconds, and the piling-up results could also exceed the model's context length, leaving only an error code.
+  - `web_search` may run at most 4 times per question (`MAX_RESEARCH_WEB_SEARCHES`), and the model may be called at most 12 times (`MAX_RESEARCH_TURNS`); once either is used up, the model is asked to answer from what it has. Agent mode keeps its 30 turns.
+  - Each round of tool results ends with the remaining budget (how many more rounds of tool calls are left, plus the knowledge-base and web searches left in research mode), so the model knows when to wrap up.
+- **Repeated web searches return the earlier results**: within one question, a `web_search` query that is the same after normalization (full-width and half-width forms, whitespace, case) no longer goes to the web; it returns the earlier results and reminds the model to try another direction or answer. It still counts as a search. Agent mode and subagents share this cache.
+- **The final answer streams as it is generated**: once the model's text in a round passes 300 characters (longer than the progress note written before a tool call), it is sent as `token` events without waiting for the whole answer. If the round still ends with a tool call, or the model call fails, the new SSE event `answer_reset` tells the frontend to clear the text already shown; shorter answers are still sent in one piece when the round ends.
+- **Numbers in the answer are checked against the cited text**: once the answer is complete, it is checked sentence by sentence: numbers in a sentence with [n] must appear in the text it cites (the source name, knowledge-base chunks with the neighbouring text before and after them, and the title, snippet, and passages of web pages) or in the user's question; Chinese numerals in the source (such as 一千五百元 in statutes) count too. Numbers not found are logged and listed in `unsupported_numbers` of the research loop's `done`; they are only for evaluation and troubleshooting and do not change the answer.
+- **Answer evaluation can use the web**: `scripts/evaluate_answers.py` gains the required `--allow-web` and `--block-web-after-kb` (not taken from `.env`); with `true`, it uses `WEB_SEARCH_ENDPOINT` from `.env` or the environment. A new web question set, `backend/eval/answer_web_golden.jsonl`, has 11 questions on stable public facts and 2 on future events that cannot have an answer; its `needs_web` questions must search the web and cite a web page. The report also lists the maximum time and rounds, the time to the first character, web searches and repeated searches, the share of knowledge-base questions that also went to the web, and the share of answers with numbers not in the cited text.
 - **CI and release workflows on GitHub Actions**:
   - Pushes to `New` and pull requests against `New` run the [CI](.github/workflows/ci.yml): backend tests (on a throwaway SQLite database), frontend lint, unit tests, type check, and build, plus builds of both Docker images.
   - Pushing a `vX.Y.Z` tag runs the [release workflow](.github/workflows/release.yml), which runs the same CI, checks that the tag matches the version in `backend/app/__init__.py`, and creates a GitHub Release from that version's entries in both changelogs.
   - The README shows a CI status badge.
+
+### Changed
+
+- **Web search uses a self-hosted SearXNG**: `web_search` queries `WEB_SEARCH_ENDPOINT` with `format=json`. Ollama Web Search moved to prepaid usage credits and returns `402` without them, so in practice only DuckDuckGo was left, and direct DuckDuckGo requests are often blocked: from the deployment host's public IP, all 20 Traditional Chinese test questions got `202`. Through SearXNG on the same IP, all 20 returned results.
+  - [`deploy/searxng/settings.yml`](deploy/searxng/settings.yml) turns on only four engines (google cse, yahoo, bing, and duckduckgo), so the others still answer when one is blocked; blocked engines and the reasons are logged at INFO while other engines still return results, and at WARNING only when there are no results.
+  - It serves JSON only with `zh-TW` as the default language, and the rate limiter and image proxy are off; the secret key comes from `SEARXNG_SECRET` and is not in the file.
+  - `deploy/docker-compose.yml` adds a `searxng` container (`searxng/searxng:2026.11.30-ac80ddb03`) on the internal network only; `deploy/gen-env.sh` generates `SEARXNG_SECRET` and sets `WEB_SEARCH_ENDPOINT`.
+  - `max_results` is capped at 10.
+- **`web_fetch` no longer reads binary content**: PDFs and other non-text content return an error instead of reaching the model as text; web pages, other `text/*`, JSON, XML, and responses without a content type are read as before.
+- **`BLOCK_WEB_TOOLS_AFTER_KB` also covers attachments and conversation files**: web tools used to be disabled only after the knowledge base returned content, so internal data in attachments or conversation files could still be spliced into queries sent to an outside search engine. Now an attachment with extractable text or an image on this question, or text read by `read_conversation_file`, also counts as having read internal data. Attachments and answers from earlier questions in the history do not count, so a follow-up question can still go online with them in context; this is a known limit. When this setting blocks a call in research mode, the model is asked to answer right away instead of retrying again and again.
+- **Pages read automatically come from three different sites**: `web_search` reads the first 3 results whose host names all differ, one page per site.
+- **`web_search` queries are written as keywords**: the tool description asks for 2 to 6 keywords separated by spaces, not a whole sentence.
+- **Plan updates in agent mode no longer take a turn of their own**: the system prompt asks the model to update the plan in the same response as the tool call for its next step.
+- **Forged markers are removed before tool results are wrapped**: `<untrusted_tool_result>` start and end tags in the content are deleted first, so a web page cannot insert a forged end tag that turns the text after it into instructions outside the wrapper.
+- **Uploading documents opens inside the page instead of a dialog**: on the knowledge-base page, 「上傳文件」 now opens the upload area above the document list instead of covering the screen, so you can keep scrolling and previewing documents while files upload, and errors from picking files stay visible. It closes by itself when every file succeeds and stays open with the reasons when any file fails. Leaving the page while files are uploading asks first and cancels the files not yet sent only if you confirm (a file already sent and being processed still finishes), so failed files are not missed.
+
+### Fixed
+
+- **Agent mode cleared skill instructions, user answers, and subagent summaries along with old tool results**: clearing did not look at the tool. Once the full skill text from `activate_skill` was cleared, the skill could not be loaded again in the same question, so its instructions were lost; a long user answer that was cleared had to be asked for again; a cleared subagent summary meant rerunning the whole batch. These three results are no longer cleared; other tools are cleared as before.
+- **Parallel subagents could lose the web because another subagent read the knowledge base first**: with `BLOCK_WEB_TOOLS_AFTER_KB` on, "has read the knowledge base" was shared across the whole question, so whether a web subagent was blocked depended on whether the knowledge-base subagent finished first. Each subagent now keeps its own record, starting from the main agent's value at that moment and merging back into the main agent when its summary returns.
+- **`filter_and_count_records` date ranges only matched the first and last day**: `2026-08-01 到 2026-08-15` only matched 8/1 and 8/15, and `2026年8月1日至8月15日` only matched 8/1, yet the result said 「精確統計」 ("exact count"). Now two dates joined by 「到」, 「至」, 「~」, or a hyphen are expanded day by day (at most 31 days, `MAX_FILTER_RANGE_DAYS`), and two months joined that way are expanded month by month; a date written with only the month and day, or only the day, takes the year and month of the date before it; a range over 31 days, in reverse order, or with an invalid date returns an error asking the model to use months instead.
+- **Model calls sometimes failed with "Server disconnected without sending a response"**: the LLM connection pool kept idle connections for 5 seconds, and vLLM (uvicorn) also closes connections after 5 idle seconds, so when both expired at the same moment a request went out on a connection that was being closed. It happened 12 times in a 136-question answer evaluation on Gemma-4-26B, where the research loop could only ask the model to answer with what it already had; 30 calls spaced 4.7 to 5.2 seconds apart reproduced it twice. Idle connections are now kept for 2 seconds (`LLM_KEEPALIVE_EXPIRY_SECONDS`), and a request is sent once more when the server closes the connection without responding; the same 30 calls no longer fail.
+- **The knowledge-base page hard-coded a 50 MB file limit**: the hint and the check when picking files both said 50 MB, while the server rejects files by `MAX_FILE_SIZE_MB` (10 in the template). The new `GET /api/documents/upload-limits` returns the server's limit and the page uses it; if it cannot be read, the page shows no number, skips its own check, and leaves it to the server.
+
+### Removed
+
+- The `OLLAMA_API_KEY`, `OLLAMA_SEARCH_ENDPOINT`, `OLLAMA_FETCH_ENDPOINT`, and `DUCKDUCKGO_SEARCH_ENDPOINT` settings, along with the Ollama Web Search / Web Fetch and DuckDuckGo results-page code. A failed search no longer falls back to another service.
 
 ## [8.14.3] - 2026-11-30
 

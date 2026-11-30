@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-8.14.3-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-9.0.0-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -77,8 +77,8 @@
   |---|---|
   | `search_knowledge_base` | 檢索知識庫片段，可用 `target_document` 限定文件 |
   | `filter_and_count_records` | 依日期、作者、關鍵字精確統計結構化記錄（例如某月的貼文總數） |
-  | `web_search` | 聯網搜尋，設定 `OLLAMA_API_KEY` 時優先使用 Ollama Web Search，否則使用 DuckDuckGo；使用者可以用輸入框旁的「上網」開關關掉聯網工具 |
-  | `web_fetch` | 深入閱讀網頁全文，只能讀取使用者訊息或本次工具結果中原樣出現過的網址 |
+  | `web_search` | 以自架的 SearXNG 聯網搜尋，並自動讀取前幾筆結果的網頁，附上與搜尋字串最相關的段落；使用者可以用輸入框旁的「上網」開關關掉聯網工具 |
+  | `web_fetch` | 閱讀網頁，給了想找的內容時只回傳最相關的段落；只能讀取使用者訊息或本次工具結果中原樣出現過的網址 |
 
 - **研究歷程**：每一步的工具、參數、結果摘要與耗時以 SSE 即時推送，前端以可摺疊的時間軸呈現。
 - **多模態提問**：對話可附圖片與檔案（每則最多 5 個、單檔 15 MiB、合計 20 MiB），圖片以 `image_url` 交給視覺模型，文字類附件抽取內容併入提問。
@@ -123,7 +123,8 @@ flowchart LR
 
 ### 知識庫與文件處理
 
-- 支援 28 種副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`。
+- 支援 32 種副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`、`.png`、`.jpg`、`.jpeg`、`.webp`。
+- **圖片**：PNG、JPEG、WebP 交給管理員指定的 OCR 系統模型辨識成文字後入庫，手機照片先依 EXIF 轉正，超過 25 MP 先縮小；未指定 OCR 模型時圖片無法上傳。
 - **PDF 強化擷取**：PyMuPDF 擷取文字，擷取前先替內嵌 TrueType 字型中 ToUnicode 沒有對應（或對到 U+FFFD）的替代字形補上對應：依字型 GSUB 的單一替換反查原本的字元，例如 Illustrator 輸出的 Noto Sans TC 數字，否則會被擷取成「俸」這類字；空白或亂碼頁交給管理員指定的 OCR 系統模型辨識（未指定時不做 OCR），最後以 pypdf 備援。
 - **智慧切塊**：JSON、JSONL、YAML、CSV、XLSX 解析成結構化記錄逐筆成為片段（保留巢狀欄位，過長的記錄分段並重複標頭），以「Q：」開頭的 Q&A 文件一問一答成一個片段（超過切塊長度的再切開），其餘依中文標點遞迴切塊。
 - **AI 大綱與摘要**：上傳時以管理員指定的摘要系統模型生成文件摘要，可重新生成或手動修訂；未指定系統模型或呼叫失敗時改用規則摘要。摘要也會組成知識庫目錄，幫助 Agent 判斷該查哪份文件。
@@ -397,6 +398,7 @@ cp .env.example .env
 
    JWT 一律以 `backend/keys/` 的 RSA 金鑰簽署，不需要另設簽署金鑰。
 3. **模型**：`.env` 不需要設定模型商。模型的位址與金鑰在後端啟動後到介面上設定成 API 連線，見步驟 5。
+4. **聯網**：`web_search` 查詢自架的 SearXNG，範本的 `WEB_SEARCH_ENDPOINT` 指向本機的 `http://127.0.0.1:18888/search`，啟動方式見 [設定參考：SearXNG](docs/configuration.md#searxng)。不需要上網時改設 `ENABLE_WEB_SEARCH=false`。
 
 其餘必填設定範本都已提供，在本機開發時可保持範本值：`HOST=127.0.0.1` 只接受本機連線、`RELOAD=false`、`COOKIE_SECURE=false`（以 HTTPS 提供服務時必須改為 `true`）、`ENABLE_API_DOCS=false`、`ALLOW_REGISTRATION=false`（第一位管理員見步驟 4），以及登入失敗節流的四個門檻，各項說明見 [設定](#設定)。接著啟動後端：
 
@@ -479,11 +481,11 @@ docker compose up -d
 
 ### 以 Docker Compose 部署
 
-要部署到一台主機（例如 VM）給團隊使用時，`deploy/` 提供 PostgreSQL、後端與 nginx 三個容器的 Docker Compose 設定，步驟見 **[部署指南](docs/deployment.md)**。
+要部署到一台主機（例如 VM）給團隊使用時，`deploy/` 提供 PostgreSQL、後端、nginx 與 SearXNG 四個容器的 Docker Compose 設定，步驟見 **[部署指南](docs/deployment.md)**。
 
 ## 設定
 
-後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值（`TOOL_SECRETS_KEY` 須自行產生）。下列 20 項沒有預設值，缺少任一項後端就無法啟動，各項的範本值與作用見 [設定參考：必填設定](docs/configuration.md#必填設定)：
+後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值（`TOOL_SECRETS_KEY` 須自行產生）。下列 20 項沒有預設值，缺少任一項後端就無法啟動（`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`），各項的範本值與作用見 [設定參考：必填設定](docs/configuration.md#必填設定)：
 
 - **資料庫與路徑**：`DATABASE_URL`、`LOG_DIR`、`SKILLS_DIR`、`DOMAIN_PROFILE_PATH`
 - **帳號與安全**：`TOOL_SECRETS_KEY`、`ALLOW_REGISTRATION`、`LOGIN_MAX_FAILURES_PER_ACCOUNT`、`LOGIN_MAX_FAILURES_PER_ADDRESS`、`LOGIN_FAILURE_WINDOW_SECONDS`、`LOGIN_LOCKOUT_SECONDS`、`COOKIE_SECURE`、`ENABLE_API_DOCS`
@@ -560,7 +562,7 @@ AskMiao/
 │   ├── package.json                  # 前端版本號與指令
 │   ├── bun.lock                      # 鎖定的前端相依套件（bun install 不會改寫）
 │   └── .env.example
-├── deploy/                           # Docker Compose 部署：PostgreSQL、後端、nginx 前端與 gen-env.sh
+├── deploy/                           # Docker Compose 部署：PostgreSQL、後端、nginx 前端、SearXNG（searxng/settings.yml）與 gen-env.sh
 ├── site/                             # GitHub Pages 介紹頁（純靜態）
 ├── docs/
 │   ├── api.md                        # API 參考
@@ -640,7 +642,7 @@ bun run build        # 產出 build/
 | [設定參考](docs/configuration.md) | 每個環境變數的預設值與作用、供應商路由、門檻校準、前端設定 |
 | [部署指南](docs/deployment.md) | 以 Docker Compose 部署到主機、HTTPS、備份與更新 |
 | [疑難排解](docs/troubleshooting.md) | 啟動、登入、前端與工具的常見錯誤與處理方式 |
-| [升級指南](docs/upgrading.md) | 從 2.x 升級到 3.0.0，以及之後各版（到 8.14.2 升級到 8.14.3）的步驟、回退方式與常見問題 |
+| [升級指南](docs/upgrading.md) | 從 2.x 升級到 3.0.0，以及之後各版（到 8.14.3 升級到 9.0.0）的步驟、回退方式與常見問題 |
 | [架構決策紀錄（ADR）](docs/adr/README.md) | 重大設計的背景、取捨與後續修訂 |
 | [llms.txt](llms.txt) | 給 AI Agent 讀的檔案地圖、系統約束與驗證方式 |
 | [版本變更紀錄](CHANGELOG.md) | 每個版本的新增、變更、移除與修正 |
@@ -648,7 +650,7 @@ bun run build        # 產出 build/
 
 ## 版本資訊
 
-- **目前版本**：8.14.3（2026-11-30），變更內容見 [CHANGELOG](CHANGELOG.md)。
+- **目前版本**：9.0.0（2026-11-30），變更內容見 [CHANGELOG](CHANGELOG.md)。
 - **版本規則**：遵循 [語意化版本](https://semver.org/lang/zh-TW/)。不相容的變更（例如新增必填設定、改變 API 權限或索引格式）升主版號。
 - **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__`（OpenAPI 文件與 MCP 交握都引用它）、前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 

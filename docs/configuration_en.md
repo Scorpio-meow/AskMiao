@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **8.14.3** (to upgrade from 8.14.2, see the [upgrade guide](upgrading_en.md#upgrading-from-8142-to-8143)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.0.0** (to upgrade from 8.14.3, see the [upgrade guide](upgrading_en.md#upgrading-from-8143-to-900)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 - [How settings are read](#how-settings-are-read)
 - [Required settings](#required-settings)
@@ -36,7 +36,7 @@
 
 ## Required settings
 
-These 20 settings have no default; the backend does not start if any is missing.
+These 20 settings have no default; the backend does not start if any is missing. `ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`.
 
 | Variable | Template | Description |
 |---|---|---|
@@ -53,8 +53,9 @@ These 20 settings have no default; the backend does not start if any is missing.
 | `ENABLE_API_DOCS` | `false` | Serve the interactive documentation at `/docs`, `/redoc`, and `/openapi.json` |
 | `LOG_DIR` | `logs` | Directory of `app.log` and `security.log`; see [Server and runtime](#server-and-runtime) |
 | `ENABLE_WEB_SEARCH` | `true` | Offer the web tools |
+| `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG search URL, required when `ENABLE_WEB_SEARCH=true` |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | Prior messages loaded as context |
-| `WEB_FETCH_ALLOWED_DOMAINS` | `*` | `web_fetch` domain allowlist |
+| `WEB_FETCH_ALLOWED_DOMAINS` | `*` | Domain allowlist for reading pages |
 | `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | Disable web tools after knowledge-base content was read |
 | `RRF_K` | `60` | RRF fusion constant |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | Reranker probability threshold |
@@ -96,7 +97,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (8.14.3) |
+| Provider | Prefilled models (9.0.0) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -113,7 +114,7 @@ Under "Admin → System models", an admin picks one shared connection, one of it
 | Purpose | When it is called | When nothing is chosen |
 |---|---|---|
 | Document summary | On upload, on "regenerate summary", and when rebuilding the index for documents that have no summary yet | A rule-based summary is used and no model is called |
-| Scanned PDF recognition (OCR) | PDF pages with no text layer, or whose text is judged garbled, in knowledge-base uploads, index rebuilds, and chat attachments; the model must accept image input | Scanned pages are marked as having no extractable text; a PDF with no text at all is rejected |
+| Scanned PDF and image recognition (OCR) | Images (PNG, JPEG, WebP) in knowledge-base uploads and index rebuilds, plus PDF pages with no text layer, or whose text is judged garbled, in knowledge-base uploads, index rebuilds, and chat attachments; the model must accept image input | Scanned pages are marked as having no extractable text; a PDF with no text at all is rejected; images are rejected |
 
 - Only shared connections can be chosen, and the cost goes to that connection. Chat attachments use the same OCR model, with at most `MAX_PDF_OCR_PAGES` pages per attachment (see [resource limits](#resource-limits)).
 - The reasoning effort is required and has the same choices as chat (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); it is mapped per provider before it is sent, and the UI disables levels the model does not support. Higher levels are slower: thinking models on Ollama (such as qwen3.5 or gemma4) can exceed `LLM_TIMEOUT` on a single summary when thinking stays on, so `none` is recommended for small local models (Ollama then gets `think: false`). Choices made before this column existed become `none` on upgrade.
@@ -159,20 +160,34 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 | Variable | Code default | Template | Description |
 |---|---|---|---|
 | `ENABLE_WEB_SEARCH` | — (required) | `true` | Controls both `web_search` and `web_fetch`; with `false` both are left out of the tool list, calls to them are refused, and the chat page hides the 「上網」 switch. With `true` users decide per question with the 「上網」 switch beside the input box |
+| `WEB_SEARCH_ENDPOINT` | none | `http://127.0.0.1:18888/search` | The `/search` URL of a self-hosted [SearXNG](https://docs.searxng.org/); `web_search` queries it with `format=json`. Required when `ENABLE_WEB_SEARCH=true`, and it must be a full `http` or `https` URL, otherwise the backend does not start. With the `deploy/` setup it is `http://searxng:8080/search`; see [SearXNG](#searxng) below |
 | `CONVERSATION_HISTORY_MESSAGES` | — (required, ≥ 0) | `6` | Prior messages loaded from the database as context (user and assistant messages combined; history always starts with a user message); `0` disables history |
-| `WEB_FETCH_ALLOWED_DOMAINS` | — (required) | `*` | Domains `web_fetch` may read, including subdomains, comma-separated; only an explicit `*` means unrestricted |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `true` | Within one question, refuse `web_search` and `web_fetch` once a knowledge-base tool has returned content |
-| `OLLAMA_API_KEY` | empty | commented example | Key for the Ollama Web Search / Web Fetch APIs. When set, `web_search` tries the Ollama API first and falls back to DuckDuckGo; `web_fetch` tries the Ollama API first (falling back to a direct fetch) only when `WEB_FETCH_ALLOWED_DOMAINS` is `*`, and always fetches directly when an allowlist is set. It is not used for model calls, so put an Ollama Cloud key on the API connection |
-| `OLLAMA_SEARCH_ENDPOINT` | `https://ollama.com/api/web_search` | — | Ollama Web Search endpoint |
-| `OLLAMA_FETCH_ENDPOINT` | `https://ollama.com/api/web_fetch` | — | Ollama Web Fetch endpoint |
-| `DUCKDUCKGO_SEARCH_ENDPOINT` | `https://html.duckduckgo.com/html/` | — | Fallback search endpoint for `web_search` |
+| `WEB_FETCH_ALLOWED_DOMAINS` | — (required) | `*` | Pages read by `web_fetch` and by `web_search` are limited to these domains, including subdomains, comma-separated; only an explicit `*` means unrestricted. Search results outside the allowlist still come back with their title, URL, and snippet; their pages are just not read |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `true` | Within one question, refuse `web_search` and `web_fetch` once internal data has been read: a knowledge-base tool has returned content, `read_conversation_file` has read text, or the question carries an attachment with extractable text or an image (attachments and answers from earlier questions in the history do not count). When it blocks a call in research mode, the model is asked to answer right away; subagents in agent mode keep their own record, starting from the main agent's value at that moment |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | Placeholder title of a new conversation; replaced by the first 50 characters of the first user message, followed by `...` when the message is longer |
 
 Format rules for `WEB_FETCH_ALLOWED_DOMAINS`:
 
 - It cannot be empty; write `*` explicitly for no restriction, and `*` cannot be combined with other domains.
 - List bare domains only (lowercase letters, digits, hyphens, and dots) without `https://` or paths, for example `gov.tw,example.com`.
-- Whatever the allowlist says, `web_fetch` only reads URLs that appeared as a whole URL in the user's message or in this question's tool results (both sides normalized to httpx's form and compared exactly), and every fetch passes SSRF validation.
+- Whatever the allowlist says, `web_fetch` only reads URLs that appeared as a whole URL in the user's message or in this question's tool results (both sides normalized to httpx's form and compared exactly), and every fetch passes SSRF validation. Pages that `web_search` reads on its own pass the same allowlist and SSRF validation.
+
+### SearXNG
+
+`web_search` queries a self-hosted SearXNG and no longer calls Ollama Web Search or DuckDuckGo. The settings file is [`deploy/searxng/settings.yml`](../deploy/searxng/settings.yml):
+
+- Only four engines are on: google cse, yahoo, bing, and duckduckgo, with their results merged and ranked. When one of them is blocked, the others still return results, and the blocked engines and reasons are logged (`SearXNG 有搜尋引擎沒有回應`): at INFO while other engines still return results, at WARNING when there are no results.
+- Only the JSON format is served, and the web interface returns `403`. The default language is `zh-TW`; English questions still find English results.
+- It is only called by the backend and never exposed, so SearXNG's own rate limiter (`limiter`) and image proxy are off.
+- The `secret_key` is not in the file; it comes from the `SEARXNG_SECRET` environment variable.
+
+With the `deploy/` setup, compose starts a `searxng` container on the internal network only; `deploy/gen-env.sh` generates `SEARXNG_SECRET` and sets `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`. For development without Docker, start SearXNG locally with the same settings file (the image version matches `deploy/docker-compose.yml`):
+
+```powershell
+docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<a value from openssl rand -hex 32> searxng/searxng:2026.11.30-ac80ddb03
+```
+
+If you do not need web access, set `ENABLE_WEB_SEARCH=false` and SearXNG is not needed.
 
 ## Retrieval, reranking, and chunking
 
@@ -389,6 +404,7 @@ With `deploy/docker-compose.yml`, both the compose variables and the backend con
 | `WEB_PORT` | Host port mapped to port 80 of the `web` (nginx) container |
 | `WEB_CONTAINER_IP` | Fixed IP of the `web` container on the compose network |
 | `NETWORK_SUBNET` | Subnet of the compose network `askmiao-net`; pick a range that does not overlap the company network, a VPN, or other Docker networks on the host |
+| `SEARXNG_SECRET` | Secret key of the `searxng` container; see [SearXNG](#searxng) |
 
 `deploy/gen-env.sh` generates the file: `PUBLIC_ORIGIN`, `WEB_PORT`, `NETWORK_SUBNET`, and `WEB_CONTAINER_IP` must be given as environment variables, and the script refuses to overwrite an existing `deploy/.env`. It copies `backend/.env.example` and appends these values at the end:
 
@@ -400,6 +416,8 @@ With `deploy/docker-compose.yml`, both the compose variables and the backend con
 | `TOOL_SECRETS_KEY` | A randomly generated Fernet key |
 | `POSTGRES_PASSWORD`, `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD` | Two randomly generated passwords; the account is `askmiao_app` |
 | `DATABASE_URL` | That account on the `chatbot` database at `postgres:5432` |
+| `WEB_SEARCH_ENDPOINT` | `http://searxng:8080/search` |
+| `SEARXNG_SECRET` | 64 randomly generated hexadecimal characters |
 | `ALLOWED_ORIGINS` | `PUBLIC_ORIGIN` |
 | `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`; the nginx in the container overwrites the header with `X-Forwarded-For: $remote_addr`, so rate limiting and login throttling count real client IPs |
 | `WEB_PORT`, `WEB_CONTAINER_IP`, `NETWORK_SUBNET` | The values given |
@@ -456,6 +474,7 @@ The limits below protect a single backend process and the operator's paid usage.
 |---|---|---|
 | `MAX_TOOL_RESULT_CHARS` | 20,000 characters | Each tool call's result is truncated to this length before it enters the model context |
 | `MAX_AGENT_TURNS` | 30 | Model calls allowed in agent mode before the model is asked to report its progress |
+| `MAX_RESEARCH_KNOWLEDGE_SEARCHES`, `MAX_RESEARCH_WEB_SEARCHES`, `MAX_RESEARCH_TURNS` | 6 searches, 4 searches, 12 calls | Knowledge-base searches, web searches, and model calls allowed per question in research mode; once any of them is used up, the model is asked to answer from what it has. A repeated web search returns the earlier results but still counts |
 | `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 characters | Combined tool results allowed in agent mode; above it the oldest are replaced with a one-line note |
 | `MAX_PLAN_STEPS` | 12 | Steps allowed in an agent mode plan |
 | `MAX_PLAN_STEP_CHARS` | 120 characters | Length of each plan step |
@@ -484,10 +503,12 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_REGEX_CONTEXT_CHARS` (`services/arazzo.py`) | 20,000 characters | Arazzo `successCriteria` regex conditions match only this many leading characters of the content |
 | `MAX_KB_CATALOG_CHARS` | 4,000 characters | Length of the document catalog (file names and summaries) in the `search_knowledge_base` tool description; it is sent on every model call, so past this length only the first documents are listed and the rest are counted |
 | `MAX_MCP_CATALOG_CHARS` | 8,000 characters | Length of the MCP resource or prompt list in the `read_mcp_resource` and `get_mcp_prompt` tool descriptions (each tool separately); servers that do not fit are left out with a warning in the log |
-| `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 characters | HTML is truncated to this length before `web_fetch` extracts text and before `web_search` parses a DuckDuckGo result page |
-| Web tool timeouts (`rag/tools.py`) | 15 seconds, 12 seconds | Timeout for calls to the Ollama Web Search / Web Fetch APIs, and for `web_search` when it falls back to DuckDuckGo |
-| `web_fetch` direct fetch (`rag/tools.py`) | 12 seconds, 5, 5 MiB, 3,500 characters | Timeout, redirect count (every hop passes SSRF validation again and is checked against `WEB_FETCH_ALLOWED_DOMAINS`), and response size of a direct page fetch; the returned text, including text from Ollama Web Fetch, is truncated to 3,500 characters |
-| `MAX_DATE_RANGE_CHARS`, `MAX_TARGET_DATES`, `MAX_FILTER_RECORDS` (`rag/tools.py`) | 200 characters, 93 days, 50 records | Length of `filter_and_count_records`' `date_range`, the number of dates it may expand to, and the records returned (a larger `limit` is clamped to 50) |
+| `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 characters | HTML is truncated to this length before text is extracted from a page |
+| `WEB_SEARCH_TIMEOUT_SECONDS`, `MAX_WEB_SEARCH_RESULTS` | 15 seconds, 10 results | Timeout for calls to SearXNG; a larger `max_results` on `web_search` is clamped to 10 |
+| `WEB_SEARCH_READ_PAGES`, `WEB_SEARCH_READ_DEADLINE_SECONDS`, `WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 pages, 5 seconds, 1,000 characters | `web_search` reads the pages of the first 3 results inside the allowlist at the same time; pages not read within 5 seconds are skipped and the results come back anyway; the relevant passages attached to each page total at most 1,000 characters |
+| `WEB_PASSAGE_CHARS`, `MAX_WEB_PAGE_PASSAGE_CHARS` | 500 characters, 30,000 characters | Length of the passages a page's text is cut into (short neighboring blocks are joined, long blocks are split), and how much of the start of each page's text is used to pick passages; tokenizing and ranking are not covered by `WEB_SEARCH_READ_DEADLINE_SECONDS`, and take about 0.3 seconds for 30,000 characters and 1.1 seconds for 100,000 |
+| `WEB_FETCH_TIMEOUT_SECONDS`, `WEB_FETCH_MAX_REDIRECTS`, `WEB_FETCH_MAX_BYTES`, `WEB_FETCH_MAX_CHARS` | 12 seconds, 5, 5 MiB, 3,500 characters | Timeout, redirect count (every hop passes SSRF validation again and is checked against `WEB_FETCH_ALLOWED_DOMAINS`), and response size for reading a page; pages that `web_search` reads on its own must be `text/html`, `application/xhtml+xml`, or `text/plain`, while `web_fetch` also accepts other `text/*`, JSON, XML, and responses without a content type; PDFs and other binary content return an error. `web_fetch` returns at most 3,500 characters of text |
+| `MAX_DATE_RANGE_CHARS`, `MAX_TARGET_DATES`, `MAX_FILTER_RANGE_DAYS`, `MAX_FILTER_RECORDS` (`rag/tools.py`) | 200 characters, 93 spellings, 31 days, 50 records | Length of `filter_and_count_records`' `date_range`, the number of date spellings it may expand to, the most days a date range is expanded to one by one (use months for longer ranges), and the records returned (a larger `limit` is clamped to 50) |
 | `MAX_API_TOOL_RESPONSE_BYTES` (`api/api_tools.py`) | 1 MiB | Response body limit of custom API tools; reading stops and the call returns `502` |
 | `MAX_API_TOOL_TEXT_CHARS` (`api/api_tools.py`) | 4,000 characters | Text returned to the model when a custom API tool's response is not JSON (its `Content-Type` lacks `application/json`, or the content does not parse) |
 | `MAX_API_TOOL_REDIRECTS` (`api/api_tools.py`), `MAX_MCP_HTTP_REDIRECTS` (`services/mcp_service.py`) | 5, 5 | Redirects that custom API tools and HTTP MCP follow, manually: redirect response bodies are never read, and every hop passes SSRF validation again; HTTP MCP, and custom API tools with methods other than `GET`, `HEAD`, and `OPTIONS`, follow only same-origin redirects, while custom API tools with `GET`, `HEAD`, or `OPTIONS` drop credential headers on cross-origin redirects. The whole call, redirects included, is also bounded by the tool's or server's `timeout` setting; a custom API tool that runs out of time returns `504` |
@@ -506,6 +527,7 @@ The limits below protect a single backend process and the operator's paid usage.
 | `APPROVAL_TIMEOUT_SECONDS` (`rag/tool_approval.py`) | 300 seconds | How long a tool call waits for the user's approval; a timeout counts as a denial |
 | `DNS_RESOLVE_TIMEOUT_SECONDS`, `DNS_RESOLVER_MAX_WORKERS` (`core/ssrf_protection.py`) | 5 seconds; 8 and 4 threads | SSRF validation resolves DNS in two dedicated thread pools: 8 threads for user-supplied URLs from `web_fetch` (`DnsPool.USER_URL`) and 4 for custom API tools, HTTP MCP, and OpenAPI spec URLs (`DnsPool.CONFIGURED_ENDPOINT`), so slow domains that fill the first pool do not affect the second; a timeout counts as unresolvable |
 | `LLM_POOL_ACQUIRE_TIMEOUT_SECONDS` (`core/llm_client.py`) | 15 seconds | Limit for waiting on an LLM connection pool slot, separate from `LLM_TIMEOUT`, so a saturated pool fails fast |
+| `LLM_KEEPALIVE_EXPIRY_SECONDS` (`core/llm_client.py`) | 2 seconds | How long idle LLM connections stay in the pool; it must be shorter than the model server's keep-alive (5 seconds by default on uvicorn servers such as vLLM), or a request may go out on a connection the server is closing |
 | `MAX_DISCOVERED_MODELS` | 500 | Models returned by "Fetch models from API": the first 500 after sorting by name |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | Seconds a vLLM model's context length is cached before `/models` is read again |
 
@@ -644,16 +666,19 @@ Other options: `--min-mrr 0.6` or `--min-passage-ndcg 0.8` exits with code 1 whe
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5
 ```
 
-**Evaluating the final answers**: `scripts/evaluate_answers.py` also builds a temporary knowledge base from `--corpus`, then runs the full research loop (without the web) with the model you name, and grades each answer on its facts, citations, whether it searched the knowledge base, and a judge model; see [Architecture: answer evaluation](architecture_en.md#6-hybrid-retrieval-and-reranking) for how. The model connection comes from the arguments, not from the API connections in the database; when a key is needed, put it in an environment variable and pass the variable's name with `--api-key-env`. The number of runs per question, the number of questions asked at once, and the judge model must all be given explicitly:
+**Evaluating the final answers**: `scripts/evaluate_answers.py` also builds a temporary knowledge base from `--corpus`, then runs the full research loop with the model you name, and grades each answer on its facts, citations, whether it searched the knowledge base, and a judge model; see [Architecture: answer evaluation](architecture_en.md#6-hybrid-retrieval-and-reranking) for how. The model connection comes from the arguments, not from the API connections in the database; when a key is needed, put it in an environment variable and pass the variable's name with `--api-key-env`. The number of runs per question, the number of questions asked at once, the judge model, whether the web may be used (`--allow-web`), and whether web tools are disabled after internal data is read (`--block-web-after-kb`) must all be given explicitly; none of them is taken from `.env`:
 
 ```bash
 python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl \
   --provider vllm --api-base http://<vLLM host>:8000/v1 --model <model name> \
   --mode research --reasoning-effort medium --runs 3 --concurrency 6 \
+  --allow-web false --block-web-after-kb true \
   --judge-model <model name> --judge-reasoning-effort low --output answers.json
 ```
 
-`--only` runs just the questions containing the given text, which is handy for checking a few questions after a change; `--min-pass-rate 0.95` exits with code 1 when the overall pass rate falls short. "Sometimes passes" in the report means the same question gave different results across runs; for hard facts such as numbers and deadlines, run 10 times or more before drawing conclusions.
+To evaluate web behavior, `.env` or the environment must have `WEB_SEARCH_ENDPOINT` (the SearXNG `/search` URL); use the web question set `eval/answer_web_golden.jsonl`, and pass `--allow-web true`; to have the model search the knowledge base first and go to the web only when nothing is found, set `--block-web-after-kb` to `false`. Web question results shift as the search engines change, so compare before and after a change within the same run.
+
+`--only` runs just the questions containing the given text, which is handy for checking a few questions after a change; `--min-pass-rate 0.95` exits with code 1 when the overall pass rate falls short. The report also lists the maximum time and rounds, the time to the first character, web searches and repeated searches, the share of knowledge-base questions that also went to the web, and the share of answers with numbers not found in the cited text; for the last it also lists the sentences, including sentences that use a calculation, so check them by hand. "Sometimes passes" in the report means the same question gave different results across runs; for hard facts such as numbers and deadlines, run 10 times or more before drawing conclusions.
 
 ## Frontend environment variables
 

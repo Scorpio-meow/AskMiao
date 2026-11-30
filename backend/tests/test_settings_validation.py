@@ -29,3 +29,12 @@ def test_web_fetch_allowed_domains_are_normalized():
 def test_web_fetch_allowed_domains_rejects_ambiguous_values(value):
     with pytest.raises(ValidationError, match="WEB_FETCH_ALLOWED_DOMAINS"):
         Settings(WEB_FETCH_ALLOWED_DOMAINS=value)
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_web_search_endpoint_is_required_only_when_web_search_is_enabled(value):
+    with pytest.raises(ValidationError, match="WEB_SEARCH_ENDPOINT"):
+        Settings(ENABLE_WEB_SEARCH=True, WEB_SEARCH_ENDPOINT=value)
+    assert Settings(ENABLE_WEB_SEARCH=False, WEB_SEARCH_ENDPOINT=value).WEB_SEARCH_ENDPOINT is None
+@pytest.mark.parametrize("value", ["searxng:8080/search", "ftp://searxng/search", "http:///search"])
+def test_web_search_endpoint_must_be_an_http_url(value):
+    with pytest.raises(ValidationError, match="WEB_SEARCH_ENDPOINT"):
+        Settings(ENABLE_WEB_SEARCH=True, WEB_SEARCH_ENDPOINT=value)

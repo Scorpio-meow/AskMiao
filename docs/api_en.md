@@ -2,7 +2,7 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> REST and SSE streaming endpoints of the AskMiao **8.14.3** backend, written against the actual routers in `backend/app/api/`. With `ENABLE_API_DOCS=true` the backend also serves interactive docs at `http://localhost:8001/docs` (Swagger UI) and `http://localhost:8001/redoc`, and the OpenAPI document at `/openapi.json`. These three paths need no sign-in and list every endpoint and parameter, so keep `ENABLE_API_DOCS=false` (the template value) for public deployments; all three then return `404`.
+> REST and SSE streaming endpoints of the AskMiao **9.0.0** backend, written against the actual routers in `backend/app/api/`. With `ENABLE_API_DOCS=true` the backend also serves interactive docs at `http://localhost:8001/docs` (Swagger UI) and `http://localhost:8001/redoc`, and the OpenAPI document at `/openapi.json`. These three paths need no sign-in and list every endpoint and parameter, so keep `ENABLE_API_DOCS=false` (the template value) for public deployments; all three then return `404`.
 
 ## Contents
 
@@ -372,6 +372,7 @@ Each event is formatted as `event: <name>\ndata: <JSON>\n\n`, in this order:
 | `step_end` | A tool call ends | `step`, `tool`, `arguments`, `output_preview` (first 300 characters of the result JSON), `duration_seconds`, `status` (`success` / `error`), and the `note` from `step_start` |
 | `file` | A conversation file tool succeeded, right after that call's `step_end` | `action` (`created`, `updated`, `deleted`), `file` (the file object; see [2.10](#210-get-apichatconversationsconversation_idfiles)) |
 | `token` | Answer text | `content` |
+| `answer_reset` | Text already sent as `token` events was a draft and must be cleared: the model still called tools at the end of that turn, or the model call failed | None (an empty object) |
 | `sources` | After the answer | `sources` (deduplicated source names), `sources_detail` (see below) |
 | `done` | The assistant message has been saved; it is not saved when the conversation was deleted during the stream | `message_id` (`null` when not saved), `conversation_id`, `answer`, `sources`, `sources_detail`, `research_trace` (every `step_end` payload), `plan` (the last plan, `null` when there is none), `files` (every `file` event payload) |
 | `error` | An unexpected exception in the API layer; or no stream slot is free when the stream starts (this user already has 2 answers streaming), in which case it is sent before `start` and the stream ends | `detail` (a message with an error code), `error_id`, `request_id`; only `detail` when no stream slot is free |
@@ -418,7 +419,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 
 **Behavior details**
 
-- When the model stops calling tools, its answer arrives in **one** `token` event; only when the model returns empty content is the answer streamed over several `token` events.
+- On each model call, once the text passes 300 characters (`MAX_STEP_NOTE_CHARS`, longer than the one-sentence progress note before a tool call), it is streamed over several `token` events as it is generated; when that turn still ends with a tool call or the model call fails, `answer_reset` is sent and the client must clear the text received so far for this assistant message. A shorter answer arrives in **one** `token` event when the turn ends; when the model returns empty content and is asked to answer again, the answer is likewise streamed over several `token` events. `answer` in `done` is the final answer with unknown citation numbers removed, and clients should replace the streamed text with it.
 - A failed model call or an interrupted stream is reported inside a `token` event with an error code (for example 在執行自主研究時遇到連線異常（錯誤代碼：…）, "a connection error occurred during research"), not as an `error` event; the code maps to the full exception in the server log. When the research trace already has steps, the model is asked to answer from what it has gathered and the answer ends with [模型呼叫失敗，回答可能不完整（錯誤代碼：…）] ("the model call failed, the answer may be incomplete"); when the model produces no text at all, the answer is [模型沒有產生回答內容，請重新提問或改用其他模型] ("the model produced no answer; ask again or switch models").
 - The assistant message is saved only after the stream completes. If the client disconnects mid-stream (for example by pressing stop), that answer is not saved, while the user message already is.
 - A new conversation takes the first 50 characters of its first message as its title, followed by `...` when the message is longer.
@@ -701,12 +702,12 @@ Upload documents to the knowledge base. Each file goes through: name and extensi
 
 **Request**: `multipart/form-data` with the field name `file`, repeatable, up to 10 files per request.
 
-- Supported extensions: `.txt`, `.md`, `.markdown`, `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.xml`, `.html`, `.htm`, `.log`, `.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.java`, `.cpp`, `.c`, `.sql`, `.sh`, `.ini`, `.env`.
+- Supported extensions: `.txt`, `.md`, `.markdown`, `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.xml`, `.html`, `.htm`, `.log`, `.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.java`, `.cpp`, `.c`, `.sql`, `.sh`, `.ini`, `.env`, `.png`, `.jpg`, `.jpeg`, `.webp`. Images are turned into text by the OCR system model.
 - Per-file limit: `MAX_FILE_SIZE_MB` (10 MB in the template). The whole request body may be 10 × `MAX_FILE_SIZE_MB` MiB + 1 MiB, but only with a valid access token whose `is_admin` claim is `true` (1 MiB otherwise); larger bodies get `413`. The limit is chosen from the token's claims before the request is parsed; admin status itself still comes from the database, so an account that has lost admin rights gets `403`.
 - A `.docx`, `.pptx`, or `.xlsx` whose total uncompressed size exceeds 200 MiB, that contains more than 10,000 files, or that compresses more than 100:1 (checked for each member and for the whole file once they exceed 10 MiB uncompressed) is rejected before parsing; scanned PDF pages are rasterized at no more than 25 MP each.
 - Spaces in file names become underscores; a name already used by a file in the upload directory or by an existing document (including one whose original file is missing) gets a `_1`, `_2`, … suffix; names containing `/`, `\`, `..`, `<`, `>`, `:`, `"`, `|`, `?`, or `*`, or longer than 255 bytes in UTF-8, are rejected.
 - A file whose extracted text (with surrounding whitespace removed) is identical to an existing document's is a duplicate and is not stored again.
-- A file that cannot be stored gets `400` with the reason in `detail` (in Chinese), such as exceeding an extraction limit, an invalid Office file, no extractable text (including a PDF whose every page is an image while OCR is not configured or fails), or a password-protected PDF; a file whose header does not match its declared type only gets `安全驗證失敗: 上傳的檔案未通過安全檢查` (security check failed).
+- A file that cannot be stored gets `400` with the reason in `detail` (in Chinese), such as exceeding an extraction limit, an invalid Office file, no extractable text (including a PDF whose every page is an image while OCR is not configured or fails), an image uploaded while no OCR system model is set, or a broken image or failed OCR, or a password-protected PDF; a file whose header does not match its declared type only gets `安全驗證失敗: 上傳的檔案未通過安全檢查` (security check failed).
 - A file hit by an unexpected error gets `http_status: 500` with `detail` `檔案處理錯誤: 內部錯誤，請聯絡系統管理員` (during text extraction) or `內部錯誤，處理失敗。請聯絡系統管理員。` (in any other step), both meaning "internal error, contact the administrator", and no error code.
 - Chunking: JSON, JSONL, YAML, CSV, XLSX, and JS declarations are parsed into structured records that become one chunk each, with long records split into parts; Q&A in other formats becomes one chunk per pair; everything else is split recursively by `CHUNK_SIZE` / `CHUNK_OVERLAP`. The record format is described in [Architecture](architecture_en.md#structured-data).
 
@@ -812,6 +813,10 @@ Requires admin access. Preview a knowledge-base document's original file in the 
 ### 4.8 GET /api/documents/{document_id}/pages/{page}
 
 Requires admin access. Render page `page` of a PDF document as a PNG, following the same rules as [2.14](#214-get-apichatfilesfile_idpagespage); returns `404` `伺服器上找不到原始檔` (original file not found on the server) when the original file is missing.
+
+### 4.9 GET /api/documents/upload-limits
+
+Requires admin access. Returns the per-file upload limit as `{"max_file_size_mb": 25}`, taken from `MAX_FILE_SIZE_MB`. The frontend shows it and rejects files that are too large when they are picked; the server still checks in [4.1](#41-post-apidocumentsupload).
 
 ---
 

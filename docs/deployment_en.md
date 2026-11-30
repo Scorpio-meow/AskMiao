@@ -2,7 +2,7 @@
 
 [繁體中文](deployment.md) | [English](deployment_en.md)
 
-> Run AskMiao on one host (for example a VM) with the Docker Compose setup in `deploy/`: three containers for PostgreSQL, the backend, and nginx serving the frontend. To develop or try it on your own computer, see [README: Quick Start](../README_en.md#quick-start); every setting is described in the [configuration reference](configuration_en.md).
+> Run AskMiao on one host (for example a VM) with the Docker Compose setup in `deploy/`: four containers for PostgreSQL, the backend, nginx serving the frontend, and SearXNG for web search. To develop or try it on your own computer, see [README: Quick Start](../README_en.md#quick-start); every setting is described in the [configuration reference](configuration_en.md).
 
 ## Contents
 
@@ -20,11 +20,12 @@
 |---|---|---|
 | `postgres` | `postgres:17.9` | The `chatbot` database. When the volume is first initialized it runs `backend/init.sql` (creates the tables) and then `backend/init-app-role.sh` (creates the non-superuser `POSTGRES_APP_USER` the backend connects as). No port is published to the host |
 | `backend` | `deploy/Dockerfile.backend` (`python:3.12-slim` with the CPU build of PyTorch and `tzdata`) | The FastAPI backend, running as the `askmiao` account (uid 1000) in the `Asia/Taipei` time zone, which the research assistant uses to tell the current date and time. It starts after the `postgres` health check passes; the first start downloads the embedding and reranker models, so its health check (`GET /health`) allows 180 seconds before failures count |
+| `searxng` | `searxng/searxng:2026.11.30-ac80ddb03` | The SearXNG behind the backend's `web_search`. Its settings file `deploy/searxng/settings.yml` is mounted read-only, its secret comes from `SEARXNG_SECRET`, and it serves JSON only. No port is published to the host; searches reach the search engines from the host's public IP |
 | `web` | `deploy/Dockerfile.frontend` (built with `oven/bun:1`, served by `nginx:1.27-alpine`) | Serves the frontend build and reverse-proxies `/api/` to `backend:8001`. The only service published to the host, on `WEB_PORT` |
 
 The time zone of `postgres` and `backend` comes from `TZ` in `deploy/docker-compose.yml`; if your users are in another time zone, change both to the local IANA time zone name.
 
-The three containers share the compose network `askmiao-net` (subnet `NETWORK_SUBNET`), and `web` always uses `WEB_CONTAINER_IP`. nginx accepts request bodies up to 120 MiB, does not buffer SSE streams, and uses 900-second read and send timeouts (`deploy/nginx.conf`). nginx adds `X-Frame-Options: DENY` to the frontend pages; for `/api/` the anti-framing headers come from the backend, because the isolated preview of web page files (`/api/chat/files/{file_id}/view`) must be embeddable in an iframe by AskMiao itself.
+The four containers share the compose network `askmiao-net` (subnet `NETWORK_SUBNET`), and `web` always uses `WEB_CONTAINER_IP`. nginx accepts request bodies up to 120 MiB, does not buffer SSE streams, and uses 900-second read and send timeouts (`deploy/nginx.conf`). nginx adds `X-Frame-Options: DENY` to the frontend pages; for `/api/` the anti-framing headers come from the backend, because the isolated preview of web page files (`/api/chat/files/{file_id}/view`) must be embeddable in an iframe by AskMiao itself.
 
 ## Requirements
 
@@ -121,7 +122,7 @@ Back up together:
    docker compose up -d --build
    ```
 
-3. Add any required settings introduced by the new release to `deploy/.env` by hand (`gen-env.sh` does not overwrite an existing file), for example `LOG_DIR` from 8.0.0. Without them the backend does not start, and `docker compose logs backend` names the missing fields.
+3. Add any required settings introduced by the new release to `deploy/.env` by hand (`gen-env.sh` does not overwrite an existing file), for example `LOG_DIR` from 8.0.0, or `WEB_SEARCH_ENDPOINT` and `SEARXNG_SECRET` from 9.0.0. Without them the backend does not start, and `docker compose logs backend` names the missing fields.
 
 New table columns are added automatically when the backend starts; no separate migration step is needed.
 
@@ -131,7 +132,7 @@ Run from `deploy/`:
 
 | Command | Purpose |
 |---|---|
-| `docker compose ps` | Status and health check results of the three services |
+| `docker compose ps` | Status and health check results of the four services |
 | `docker compose logs -f backend` | Follow the backend log |
 | `docker compose up -d` | Apply changes to `deploy/.env` by recreating the containers whose configuration changed (`restart` does not reread `deploy/.env`) |
 | `docker compose exec backend python scripts/<script>` | Run a maintenance script; see [README: Maintenance scripts](../README_en.md#maintenance-scripts) |

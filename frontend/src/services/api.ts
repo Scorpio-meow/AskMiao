@@ -251,7 +251,7 @@ api.interceptors.response.use(
   }
 );
 export interface StreamEvent {
-  event: 'start' | 'step_start' | 'step_end' | 'approval_required' | 'approval_resolved' | 'question' | 'question_resolved' | 'plan' | 'file' | 'token' | 'think' | 'sources' | 'done' | 'error';
+  event: 'start' | 'step_start' | 'step_end' | 'approval_required' | 'approval_resolved' | 'question' | 'question_resolved' | 'plan' | 'file' | 'token' | 'answer_reset' | 'think' | 'sources' | 'done' | 'error';
   data: any;
 }
 export interface ChatConnectionOption {

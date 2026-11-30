@@ -622,8 +622,28 @@
   color: var(--color-warning-text);
 }
 
+.uploadPanel {
+  margin-bottom: var(--space-4);
+  transition: opacity var(--dur-3) var(--ease-out), translate var(--dur-3) var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+}
+
+.uploadBody {
+  padding: var(--space-5);
+}
+
 .uploadActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .uploadActionsRight {
@@ -690,5 +710,13 @@
 
   .dropZone {
     padding: var(--space-6) var(--space-4);
+  }
+
+  .uploadBody {
+    padding: var(--space-4);
+  }
+
+  .uploadActions {
+    padding: var(--space-3) var(--space-4);
   }
 }

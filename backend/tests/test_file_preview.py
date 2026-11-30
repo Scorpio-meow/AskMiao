@@ -156,6 +156,16 @@ def test_knowledge_base_preview_is_admin_only_and_falls_back_to_stored_text(sess
     assert http.get("/api/documents/2/pages/1").status_code == 404
     user["is_admin"] = False
     assert http.get("/api/documents/1/preview").status_code == 403
+def test_upload_limit_comes_from_settings_and_is_admin_only(monkeypatch):
+    monkeypatch.setattr(documents_api, "MAX_FILE_SIZE_MB", 25)
+    app = FastAPI()
+    app.include_router(documents_api.router, prefix="/api/documents")
+    user = {"user_id": 1, "username": "admin", "is_admin": True}
+    app.dependency_overrides[get_current_user_from_token] = lambda: user
+    http = TestClient(app)
+    assert http.get("/api/documents/upload-limits").json() == {"max_file_size_mb": 25}
+    user["is_admin"] = False
+    assert http.get("/api/documents/upload-limits").status_code == 403
 def test_assistant_can_create_web_pages():
     assert ".html" in file_builders.CREATABLE_EXTENSIONS
     assert file_builders.build_file(".html", {"content": "<p>hi</p>"}) == b"<p>hi</p>"

@@ -12,8 +12,8 @@ const PURPOSES = [
   },
   {
     key: 'pdf_ocr',
-    label: '掃描 PDF 辨識（OCR）',
-    hint: '知識庫上傳與聊天附件中沒有文字層的 PDF 頁面會送給這個模型辨識，模型須支援圖片輸入；未指定時掃描頁不做 OCR。',
+    label: '掃描 PDF 與圖片辨識（OCR）',
+    hint: '知識庫上傳的圖片，以及知識庫上傳與聊天附件中沒有文字層的 PDF 頁面，會送給這個模型辨識，模型須支援圖片輸入；未指定時掃描頁不做 OCR，圖片也無法上傳到知識庫。',
   },
 ];
 const choiceOf = (assignment) => (assignment ? JSON.stringify([assignment.connection_id, assignment.model_name]) : '');
@@ -80,7 +80,7 @@ export default function SystemModelsCard({ refreshKey }) {
         </Button>
       </div>
       <p className={styles.cardHint}>
-        文件摘要與掃描 PDF 辨識由系統代為呼叫模型，費用算在所選的共用 API 連線上。思考程度越高越慢，小型本機模型建議選「無」，以免逾時。
+        文件摘要與掃描 PDF、圖片辨識由系統代為呼叫模型，費用算在所選的共用 API 連線上。思考程度越高越慢，小型本機模型建議選「無」，以免逾時。
       </p>
       {notice && <Alert severity="success" onClose={() => setNotice('')} className={styles.pageAlert}>{notice}</Alert>}
       {error && <Alert severity="error" onClose={() => setError('')} className={styles.pageAlert}>{error}</Alert>}

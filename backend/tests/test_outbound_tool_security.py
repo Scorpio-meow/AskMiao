@@ -15,19 +15,6 @@ from app.services import mcp_service
 from app.services.mcp_service import McpHttpClient, McpManager
 PUBLIC_IP = ipaddress.ip_address("93.184.216.34")
 OTHER_PUBLIC_IP = ipaddress.ip_address("93.184.216.35")
-@pytest.fixture
-def public_dns():
-    with patch("app.core.ssrf_protection.resolve_hostname", new_callable=AsyncMock) as mock_dns:
-        mock_dns.return_value = [PUBLIC_IP]
-        yield mock_dns
-@pytest.fixture
-def upstream(monkeypatch):
-    state = {"sent": [], "handler": None}
-    async def fake_send(self, request):
-        state["sent"].append(request)
-        return state["handler"](request)
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fake_send)
-    return state
 @pytest.mark.anyio
 async def test_connection_is_pinned_to_validated_ip(upstream):
     answers = [[PUBLIC_IP], [ipaddress.ip_address("10.0.0.5")]]
@@ -221,8 +208,7 @@ async def test_mcp_http_response_size_is_bounded(public_dns, upstream, monkeypat
     with pytest.raises(RuntimeError, match="上限"):
         await McpHttpClient(url="https://mcp.example.com/rpc").list_tools()
 @pytest.mark.anyio
-async def test_web_fetch_rejection_hides_resolved_address(monkeypatch):
-    monkeypatch.setattr(settings, "OLLAMA_API_KEY", None)
+async def test_web_fetch_rejection_hides_resolved_address():
     with patch("app.core.ssrf_protection.resolve_hostname", new_callable=AsyncMock) as mock_dns:
         mock_dns.return_value = [ipaddress.ip_address("10.20.30.40")]
         result = await ResearchToolRegistry().web_fetch("https://internal-alias.example.com/")
@@ -230,7 +216,6 @@ async def test_web_fetch_rejection_hides_resolved_address(monkeypatch):
     assert "10.20.30.40" not in str(result)
 @pytest.mark.anyio
 async def test_web_fetch_redirect_must_stay_in_allowed_domains(monkeypatch, public_dns, upstream):
-    monkeypatch.setattr(settings, "OLLAMA_API_KEY", "ollama-key")
     monkeypatch.setattr(settings, "WEB_FETCH_ALLOWED_DOMAINS", "example.com")
     def handler(request):
         if request.headers["host"] == "news.example.com":
@@ -343,7 +328,6 @@ async def test_stdio_slot_wait_is_bounded(monkeypatch):
 async def test_user_urls_and_configured_endpoints_use_separate_dns_pools(monkeypatch, upstream):
     executors = ssrf_protection._dns_executors
     assert executors[ssrf_protection.DnsPool.USER_URL] is not executors[ssrf_protection.DnsPool.CONFIGURED_ENDPOINT]
-    monkeypatch.setattr(settings, "OLLAMA_API_KEY", None)
     upstream["handler"] = lambda request: httpx.Response(200, text="<p>ok</p>", request=request)
     with patch("app.core.ssrf_protection.resolve_hostname", new_callable=AsyncMock) as mock_dns:
         mock_dns.return_value = [PUBLIC_IP]

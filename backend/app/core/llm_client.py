@@ -3,10 +3,11 @@ import time
 import uuid
 import logging
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import httpx
 from urllib.parse import urlparse
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple, Union
 from app.core.config import settings
 from app.core.limits import MAX_DISCOVERED_MODELS, VLLM_MODEL_LENGTH_CACHE_SECONDS
 from app.core.security_logging import log_fields
@@ -34,6 +35,7 @@ OLLAMA_HEADERS = {
     "ngrok-skip-browser-warning": "true"
 }
 LLM_POOL_ACQUIRE_TIMEOUT_SECONDS = 15.0
+LLM_KEEPALIVE_EXPIRY_SECONDS = 2.0
 OLLAMA_CLOUD_HOST = "ollama.com"
 OLLAMA_THINKING_KEY = "_ollama_thinking"
 OLLAMA_THINK_BY_REASONING = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
@@ -45,9 +47,21 @@ RESPONSES_FINAL_EVENTS = ("response.completed", "response.failed", "response.inc
 def _new_llm_http_client(transport: Optional[httpx.AsyncBaseTransport]) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=httpx.Timeout(settings.LLM_TIMEOUT, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS),
-        limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        limits=httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=LLM_KEEPALIVE_EXPIRY_SECONDS),
         transport=transport
     )
+@asynccontextmanager
+async def _post_stream(client: httpx.AsyncClient, url: str, **request: Any) -> AsyncIterator[httpx.Response]:
+    built = client.build_request("POST", url, **request)
+    try:
+        response = await client.send(built, stream=True)
+    except httpx.RemoteProtocolError as exc:
+        logger.warning("LLM 伺服器沒有回應就關閉連線，重送一次 %s", log_fields(host=urlparse(url).hostname, detail=str(exc) or None))
+        response = await client.send(built, stream=True)
+    try:
+        yield response
+    finally:
+        await response.aclose()
 async def get_llm_http_client(public_only: bool) -> httpx.AsyncClient:
     global _http_client, _public_http_client
     async with _client_lock:
@@ -306,7 +320,7 @@ async def _openai_events(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout
     client = await get_llm_http_client(endpoint.public_only)
     request_timeout = httpx.Timeout(timeout, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS)
     while True:
-        async with client.stream("POST", url, json=payload, headers=headers, timeout=request_timeout) as response:
+        async with _post_stream(client, url, json=payload, headers=headers, timeout=request_timeout) as response:
             if response.status_code != 200:
                 body = await response.aread()
                 if _drop_rejected_limit(payload, response.status_code):
@@ -355,7 +369,8 @@ async def _openai_chat(
     model: str,
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
-    timeout: float
+    timeout: float,
+    on_text: Optional[Callable[[str], None]]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     provider = endpoint.provider
     max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
@@ -370,7 +385,10 @@ async def _openai_chat(
         if choice is None:
             continue
         answered = True
-        _merge_delta(message, choice.get("delta") or {})
+        delta = choice.get("delta") or {}
+        if on_text is not None and isinstance(delta.get("content"), str) and delta["content"]:
+            on_text(delta["content"])
+        _merge_delta(message, delta)
         if choice.get("finish_reason"):
             stats["stop_reason"] = choice["finish_reason"]
     if not answered:
@@ -504,7 +522,7 @@ async def _responses_events(endpoint: LlmEndpoint, payload: Dict[str, Any], time
     url, headers = _responses_endpoint(endpoint)
     client = await get_llm_http_client(endpoint.public_only)
     request_timeout = httpx.Timeout(timeout, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS)
-    async with client.stream("POST", url, json=payload, headers=headers, timeout=request_timeout) as response:
+    async with _post_stream(client, url, json=payload, headers=headers, timeout=request_timeout) as response:
         if response.status_code != 200:
             body = await response.aread()
             raise RuntimeError(f"{provider} Responses API 錯誤 ({response.status_code}): {body.decode('utf-8', 'replace')[:500]}")
@@ -525,13 +543,17 @@ async def _responses_chat(
     model: str,
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
-    timeout: float
+    timeout: float,
+    on_text: Optional[Callable[[str], None]]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     payload = _responses_payload(messages, model, tools, reasoning_effort, allow_tool_calls=True)
     final: Optional[Dict[str, Any]] = None
     async for event in _responses_events(endpoint, payload, timeout):
         kind = event.get("type")
-        if kind in RESPONSES_FINAL_EVENTS:
+        if kind == "response.output_text.delta":
+            if on_text is not None and event.get("delta"):
+                on_text(event["delta"])
+        elif kind in RESPONSES_FINAL_EVENTS:
             final = event.get("response") or {}
         elif kind == "error":
             raise _responses_interrupted(event)
@@ -633,8 +655,8 @@ def _normalize_ollama_message(message: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 async def _ollama_chunks(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout: float) -> AsyncIterator[Dict[str, Any]]:
     client = await get_llm_http_client(endpoint.public_only)
-    async with client.stream(
-        "POST",
+    async with _post_stream(
+        client,
         f"{endpoint.api_base.rstrip('/')}/api/chat",
         json=payload,
         headers=_ollama_request_headers(endpoint),
@@ -661,7 +683,8 @@ async def _ollama_chat(
     model: str,
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
-    timeout: float
+    timeout: float,
+    on_text: Optional[Callable[[str], None]]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     content: List[str] = []
     thinking: List[str] = []
@@ -669,6 +692,8 @@ async def _ollama_chat(
     stats: Dict[str, Any] = {}
     async for chunk in _ollama_chunks(endpoint, _ollama_payload(messages, model, tools, reasoning_effort), timeout):
         message = chunk.get("message") or {}
+        if on_text is not None and message.get("content"):
+            on_text(message["content"])
         content.append(message.get("content") or "")
         thinking.append(message.get("thinking") or "")
         tool_calls.extend(message.get("tool_calls") or [])
@@ -858,7 +883,8 @@ async def _anthropic_chat(
     model: str,
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
-    timeout: float
+    timeout: float,
+    on_text: Optional[Callable[[str], None]]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     client = _anthropic_client(endpoint).with_options(timeout=timeout)
     async with client.messages.stream(
@@ -867,6 +893,9 @@ async def _anthropic_chat(
         **_anthropic_request(messages, tools),
         **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
     ) as stream:
+        if on_text is not None:
+            async for text in stream.text_stream:
+                on_text(text)
         response = await stream.get_final_message()
     return _anthropic_message(response), _anthropic_stats(response, model)
 async def _anthropic_stream(
@@ -897,20 +926,21 @@ async def chat_completion(
     model_name: str,
     tools: Optional[List[Dict[str, Any]]] = None,
     reasoning_effort: Optional[str] = None,
-    timeout: Optional[float] = None
+    timeout: Optional[float] = None,
+    on_text: Optional[Callable[[str], None]] = None
 ) -> Dict[str, Any]:
     provider = endpoint.provider
     request_timeout = timeout if timeout is not None else settings.LLM_TIMEOUT
     call_log = _LlmCallLog("chat", endpoint, model_name, messages, tools, reasoning_effort, request_timeout)
     try:
         if _uses_anthropic_api(endpoint, model_name):
-            message, stats = await _anthropic_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout)
+            message, stats = await _anthropic_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
         elif uses_responses_api(provider, model_name):
-            message, stats = await _responses_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout)
+            message, stats = await _responses_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
         elif provider == "ollama":
-            message, stats = await _ollama_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout)
+            message, stats = await _ollama_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
         else:
-            message, stats = await _openai_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout)
+            message, stats = await _openai_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
     except asyncio.CancelledError:
         call_log.cancelled()
         raise

@@ -2,7 +2,7 @@
 
 [繁體中文](deployment.md) | [English](deployment_en.md)
 
-> 以 `deploy/` 的 Docker Compose 在一台主機（例如 VM）上執行 AskMiao：PostgreSQL、後端與提供前端的 nginx 三個容器。在自己電腦上開發與試用請見 [README：快速開始](../README.md#快速開始)；每個設定的作用見 [設定參考](configuration.md)。
+> 以 `deploy/` 的 Docker Compose 在一台主機（例如 VM）上執行 AskMiao：PostgreSQL、後端、提供前端的 nginx 與聯網搜尋用的 SearXNG 四個容器。在自己電腦上開發與試用請見 [README：快速開始](../README.md#快速開始)；每個設定的作用見 [設定參考](configuration.md)。
 
 ## 目錄
 
@@ -20,11 +20,12 @@
 |---|---|---|
 | `postgres` | `postgres:17.9` | 資料庫 `chatbot`。資料庫的 volume 第一次初始化時依序執行 `backend/init.sql`（建立資料表）與 `backend/init-app-role.sh`（建立非超級使用者 `POSTGRES_APP_USER`，後端以這個帳號連線）。不對主機開放連接埠 |
 | `backend` | `deploy/Dockerfile.backend`（`python:3.12-slim`，安裝 CPU 版 PyTorch 與 `tzdata`） | FastAPI 後端，以 uid 1000 的 `askmiao` 帳號執行，時區為 `Asia/Taipei`（研究助理以此判斷現在的日期與時間）。等 `postgres` 健康檢查通過才啟動；第一次啟動要下載嵌入與重排模型，健康檢查（`GET /health`）最多等待 180 秒再開始計算失敗 |
+| `searxng` | `searxng/searxng:2026.11.30-ac80ddb03` | 後端 `web_search` 使用的 SearXNG。設定檔 `deploy/searxng/settings.yml` 以唯讀方式掛載，金鑰來自 `SEARXNG_SECRET`，只提供 JSON。不對主機開放連接埠，對外搜尋時從主機的對外 IP 連到各搜尋引擎 |
 | `web` | `deploy/Dockerfile.frontend`（以 `oven/bun:1` 建置，`nginx:1.27-alpine` 提供） | 提供前端建置產物，並把 `/api/` 反向代理到 `backend:8001`。唯一對主機開放的服務，連接埠為 `WEB_PORT` |
 
 `postgres` 與 `backend` 的時區由 `deploy/docker-compose.yml` 的 `TZ` 決定，使用者在其他時區時兩處一起改成當地的 IANA 時區名稱。
 
-三個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 允許的請求本文最多 120 MiB，SSE 串流不經緩衝，讀寫逾時 900 秒（`deploy/nginx.conf`）。前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
+四個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 允許的請求本文最多 120 MiB，SSE 串流不經緩衝，讀寫逾時 900 秒（`deploy/nginx.conf`）。前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
 
 ## 需求
 
@@ -121,7 +122,7 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
    docker compose up -d --build
    ```
 
-3. 新版本新增的必填設定要手動加進 `deploy/.env`（`gen-env.sh` 不會覆寫既有檔案），例如 8.0.0 新增的 `LOG_DIR`。缺少時後端無法啟動，`docker compose logs backend` 會列出欄位名稱。
+3. 新版本新增的必填設定要手動加進 `deploy/.env`（`gen-env.sh` 不會覆寫既有檔案），例如 8.0.0 新增的 `LOG_DIR`、9.0.0 新增的 `WEB_SEARCH_ENDPOINT` 與 `SEARXNG_SECRET`。缺少時後端無法啟動，`docker compose logs backend` 會列出欄位名稱。
 
 資料表的新欄位在後端啟動時自動補上，不需要另外執行遷移。
 
@@ -131,7 +132,7 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 
 | 指令 | 用途 |
 |---|---|
-| `docker compose ps` | 查看三個服務的狀態與健康檢查結果 |
+| `docker compose ps` | 查看四個服務的狀態與健康檢查結果 |
 | `docker compose logs -f backend` | 追蹤後端日誌 |
 | `docker compose up -d` | 修改 `deploy/.env` 後套用：重建設定有變更的容器（`restart` 不會重新讀取 `deploy/.env`） |
 | `docker compose exec backend python scripts/<腳本>` | 執行維運腳本，見 [README：維運腳本](../README.md#維運腳本) |

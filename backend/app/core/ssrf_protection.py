@@ -260,7 +260,8 @@ async def safe_fetch_text(
     max_redirects: int = 5,
     max_size_bytes: int = 10 * 1024 * 1024,
     headers: Optional[Dict[str, str]] = None,
-    is_url_allowed: Optional[Callable[[str], bool]] = None
+    is_url_allowed: Optional[Callable[[str], bool]] = None,
+    is_content_type_allowed: Optional[Callable[[str], bool]] = None
 ) -> str:
     current_url = url.strip()
     redirect_count = 0
@@ -303,6 +304,10 @@ async def safe_fetch_text(
                         continue
                     if resp.status_code != 200:
                         raise ValueError(f"遠端伺服器回傳非成功狀態碼: {resp.status_code}")
+                    if is_content_type_allowed is not None:
+                        content_type = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                        if not is_content_type_allowed(content_type):
+                            raise ValueError(f"不支援的內容類型: {content_type or '未提供'}")
                     content_length = resp.headers.get("Content-Length")
                     if content_length and content_length.isdigit():
                         if int(content_length) > max_size_bytes:

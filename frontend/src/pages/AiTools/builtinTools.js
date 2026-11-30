@@ -49,8 +49,8 @@ export const DEFAULT_TOOLS_METADATA = [
     category: 'web',
     categoryName: '聯網與外部',
     icon: 'language',
-    summary: '當內部知識庫未收錄相關資料時，呼叫外部搜尋引擎（優先使用官方 Search API，自動容錯切換 DuckDuckGo 備援）取得最新即時公開資訊。',
-    executionMode: '自主呼叫 / 備援引擎容錯',
+    summary: '當內部知識庫未收錄相關資料時，透過自架的 SearXNG 搜尋公開網路，並自動讀取前幾筆結果的網頁，附上與問題最相關的段落。',
+    executionMode: '自主呼叫 / 自動讀取前幾筆結果',
     priority: '即時外部資訊優先',
     triggerTiming: '當詢問外部時事新聞、最新科技動態、或內部知識庫無收錄的外部公開資訊時自動呼叫。',
     examples: [
@@ -60,7 +60,7 @@ export const DEFAULT_TOOLS_METADATA = [
     ],
     parameters: [
       { name: 'query', type: 'string', required: true, desc: '搜尋引擎關鍵字' },
-      { name: 'max_results', type: 'integer', required: false, desc: '最大搜尋結果筆數（預設 5）' }
+      { name: 'max_results', type: 'integer', required: false, desc: '最大搜尋結果筆數（預設 5，上限 10）' }
     ]
   },
   {
@@ -69,16 +69,17 @@ export const DEFAULT_TOOLS_METADATA = [
     category: 'web',
     categoryName: '聯網與外部',
     icon: 'description',
-    summary: '針對指定的公開網址進行全文抓取與 HTML 結構清理，擷取核心文章本文供 AI 深度閱讀、交叉驗證與摘要總結。',
+    summary: '讀取指定的公開網址並清理 HTML，擷取文章本文；提供想找的內容時，只回傳頁面中最相關的段落。',
     executionMode: '自主呼叫 / 內容解析',
     priority: '網址深入探討專用',
-    triggerTiming: '當使用者在問題中提供特定網址連結，或搜尋摘要需要進一步深入探討閱讀全文時呼叫。',
+    triggerTiming: '當使用者在問題中提供特定網址連結，或搜尋結果附上的段落不足以回答時呼叫。',
     examples: [
       '請深入閱讀這個網頁並整理出重點摘要：https://example.com/article',
       '分析指定網址的技術架構與特點說明'
     ],
     parameters: [
-      { name: 'url', type: 'string', required: true, desc: '要讀取的完整網址（http:// 或 https://）' }
+      { name: 'url', type: 'string', required: true, desc: '要讀取的完整網址（http:// 或 https://）' },
+      { name: 'query', type: 'string', required: false, desc: '想在網頁中找的內容；不填時回傳開頭的內文' }
     ]
   }
 ];

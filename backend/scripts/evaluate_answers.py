@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 PROVIDERS = ("vllm", "openai", "ollama", "gemini", "anthropic", "foundry")
 MODES = ("research", "agent")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+SWITCHES = ("true", "false")
 ANSWER_PREVIEW_CHARS = 300
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="以真實模型跑完整的研究迴圈，評估知識庫問答的最終答案")
@@ -29,6 +30,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--concurrency", required=True, type=int, help="同時進行的提問數")
     parser.add_argument("--judge-model", required=True, help="評分用的模型（同一個 API 位址）；反例要靠它判定有沒有照實說查不到")
     parser.add_argument("--judge-reasoning-effort", required=True, choices=EFFORTS)
+    parser.add_argument("--allow-web", required=True, choices=SWITCHES, help="研究迴圈可不可以上網；true 時使用 .env 或環境變數的 WEB_SEARCH_ENDPOINT（SearXNG 的 /search 網址）")
+    parser.add_argument("--block-web-after-kb", required=True, choices=SWITCHES, help="讀過知識庫、附件或對話檔案後是否停用聯網工具（BLOCK_WEB_TOOLS_AFTER_KB）")
     parser.add_argument("--only", nargs="+", help="只跑問題包含這些字的題目")
     parser.add_argument("--output", help="把完整結果寫成 JSON 檔")
     parser.add_argument("--min-pass-rate", type=float, help="整體通過率低於此值時以結束碼 1 結束")
@@ -41,6 +44,7 @@ def parse_args() -> argparse.Namespace:
 async def ask(agent, case, args, endpoint) -> dict:
     steps = []
     started = time.monotonic()
+    first_token_time = None
     try:
         async for event in agent.stream_research(
             query=case.query,
@@ -53,9 +57,11 @@ async def ask(agent, case, args, endpoint) -> dict:
             conversation_id=None,
             mode=args.mode,
             instructions="",
-            allow_web=False,
+            allow_web=args.allow_web == "true",
         ):
-            if event["event"] == "step_end":
+            if event["event"] == "token" and first_token_time is None and event["data"].get("content"):
+                first_token_time = round(time.monotonic() - started, 2)
+            elif event["event"] == "step_end":
                 data = event["data"]
                 steps.append({"tool": data["tool"], "arguments": data.get("arguments"), "status": data.get("status")})
             elif event["event"] == "done":
@@ -66,6 +72,8 @@ async def ask(agent, case, args, endpoint) -> dict:
                     "steps": steps,
                     "turns_used": data["turns_used"],
                     "total_time": round(time.monotonic() - started, 2),
+                    "first_token_time": first_token_time,
+                    "unsupported_numbers": data["unsupported_numbers"],
                     "error": None,
                 }
         return {"answer": "", "sources_detail": [], "steps": steps, "turns_used": None, "total_time": None, "error": "研究迴圈沒有送出 done 事件"}
@@ -109,7 +117,9 @@ def print_report(cases, results, summary) -> None:
     print(f"答案事實命中：{rate(summary['facts_rate'])}　引用相關文件：{rate(summary['cite_source_rate'])}　引用正解片段：{rate(summary['cite_passage_rate'])}")
     print(f"有查知識庫：{rate(summary['search_rate'])}　評分判定正確：{rate(summary['judge_correct_rate'])}　錯誤率：{rate(summary['error_rate'])}")
     print(f"每題穩定度：全過 {summary['always_pass']}、時過時不過 {summary['flaky']}、全不過 {summary['always_fail']}")
-    print(f"中位數耗時 {summary['median_seconds']} 秒，中位數輪數 {summary['median_turns']}")
+    print(f"中位數耗時 {summary['median_seconds']} 秒（最長 {summary['max_seconds']} 秒），中位數輪數 {summary['median_turns']}（最多 {summary['max_turns']}），第一個字的中位數時間 {summary['median_first_token_seconds']} 秒")
+    print(f"網路搜尋：中位數 {summary['median_web_searches']} 次、最多 {summary['max_web_searches']} 次、重複 {summary['repeated_web_searches']} 次　知識庫題也上網：{rate(summary['web_on_kb_rate'])}")
+    print(f"回答有數字不在引用原文：{rate(summary['unsupported_numbers_rate'])}")
     print("\n各題型通過率：")
     for kind, value in summary["by_kind"].items():
         print(f"- {kind}：{value['pass_rate']:.3f}（{value['passed']}/{value['runs']}）")
@@ -136,18 +146,27 @@ def print_report(cases, results, summary) -> None:
             print(f"  第 {index} 次 {g['failure']}{extra}")
             print(f"    工具：{tools}")
             print(f"    引用：{'、'.join(g['cited_sources']) or '（無）'}")
+            for finding in r.get("unsupported_numbers") or []:
+                print(f"    數字不在引用原文：{'、'.join(finding['numbers'])}（{finding['sentence'][:ANSWER_PREVIEW_CHARS]}）")
             print(f"    回答：{r['answer'][:ANSWER_PREVIEW_CHARS].replace(chr(10), ' ')}")
 def main() -> int:
     args = parse_args()
     work_dir = Path(tempfile.mkdtemp(prefix="askmiao_answer_eval_"))
     os.environ["DATABASE_URL"] = f"sqlite:///{(work_dir / 'corpus.db').as_posix()}"
     os.environ["LOG_DIR"] = str(work_dir / "logs")
-    from app.core.config import settings
+    os.environ["ENABLE_WEB_SEARCH"] = args.allow_web
+    os.environ["BLOCK_WEB_TOOLS_AFTER_KB"] = args.block_web_after_kb
+    try:
+        from app.core.config import settings
+    except ValueError as e:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        print("後端設定有誤：" + "；".join(error["msg"] for error in e.errors()))
+        return 1
     from app.core.llm_client import LlmEndpoint
     from app.models.database import engine
     from app.rag.answer_evaluator import chunk_lookup, load_answer_cases, missing_passages, summarize
     from evaluate_retrieval import build_corpus_knowledge_base
-    settings.ENABLE_WEB_SEARCH = False
+    print(f"聯網：{'開啟，' + settings.WEB_SEARCH_ENDPOINT if settings.ENABLE_WEB_SEARCH else '關閉'}；讀過內部資料後停用聯網：{settings.BLOCK_WEB_TOOLS_AFTER_KB}")
     cases = load_answer_cases(args.golden)
     if args.only:
         cases = [case for case in cases if any(word in case.query for word in args.only)]

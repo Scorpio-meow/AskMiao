@@ -16,7 +16,8 @@ from app import prompts
 from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.core.html_text import extract_text_and_title
-from app.core.limits import MAX_OOXML_COMPRESSION_RATIO, MAX_SUMMARY_FIELD_NAMES, OOXML_RATIO_CHECK_MIN_BYTES, ExtractionLimits
+from app.core.limits import MAX_OCR_PIXELS, MAX_OOXML_COMPRESSION_RATIO, MAX_SUMMARY_FIELD_NAMES, OOXML_RATIO_CHECK_MIN_BYTES, ExtractionLimits
+from app.services.image_files import IMAGE_CONTENT_TYPES, IMAGE_SIGNATURES, ImageFileError, png_bytes, within_pixels
 from app.services.system_models import SystemModelTarget
 from app.services.structured_data import (
     KIND_LABELS,
@@ -96,13 +97,14 @@ class DocumentProcessor:
         'text/xml': [],
         'application/xml': [],
         'text/yaml': [],
-        'application/x-yaml': []
+        'application/x-yaml': [],
+        **IMAGE_SIGNATURES
     }
     SUPPORTED_EXTENSIONS = {
         '.txt', '.md', '.markdown', '.pdf', '.docx', '.pptx', '.xlsx',
         '.csv', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.html', '.htm', '.log',
         '.py', '.js', '.ts', '.tsx', '.jsx', '.java', '.cpp', '.c', '.sql',
-        '.sh', '.ini', '.env'
+        '.sh', '.ini', '.env', *IMAGE_CONTENT_TYPES
     }
     
     @staticmethod
@@ -168,11 +170,15 @@ class DocumentProcessor:
                 content_type = "application/json"
             elif ext in ('.html', '.htm'):
                 content_type = "text/html"
+            elif ext in IMAGE_CONTENT_TYPES:
+                content_type = IMAGE_CONTENT_TYPES[ext]
             DocumentProcessor.validate_file_header(file_path, content_type)
             file_size = os.path.getsize(file_path)
             max_size = int(settings.MAX_FILE_SIZE_MB) * 1024 * 1024
             if file_size > max_size:
                 raise DocumentRejected(f"檔案大小 ({file_size} bytes) 超過限制")
+            if ext in IMAGE_CONTENT_TYPES:
+                return plain_result(DocumentProcessor._extract_from_image(file_path, ocr), False, None)
             if ext == ".pdf" or content_type == "application/pdf":
                 return plain_result(DocumentProcessor._extract_from_pdf(file_path, limits.max_ocr_pages, ocr), False, None)
             elif ext == ".docx" or content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
@@ -273,6 +279,25 @@ class DocumentProcessor:
         extracted = "\n".join(blocks)
         return extracted or raw_text
     
+    @staticmethod
+    def _extract_from_image(file_path: str, ocr: Optional[Callable[[bytes], str]]) -> str:
+        if ocr is None:
+            raise DocumentRejected("圖片要經過 OCR 才能讀出文字，請先到「管理後台 → 系統模型」指定「掃描 PDF 與圖片辨識（OCR）」的模型")
+        with open(file_path, "rb") as f:
+            data = f.read()
+        try:
+            png = png_bytes(data, within_pixels(MAX_OCR_PIXELS))
+        except ImageFileError as e:
+            raise DocumentRejected(str(e)) from e
+        try:
+            text = ocr(png).strip()
+        except Exception as e:
+            logger.warning(f"圖片 OCR 失敗 ({os.path.basename(file_path)}): {type(e).__name__}: {e}")
+            raise DocumentRejected("圖片 OCR 失敗，請確認 OCR 模型可以連線後再試") from e
+        if not text:
+            raise DocumentRejected("OCR 沒有從圖片辨識出文字")
+        logger.info(f"成功從圖片 {os.path.basename(file_path)} 辨識出 {len(text)} 字元")
+        return text
     @staticmethod
     def _extract_from_pdf(file_path: str, max_ocr_pages: Optional[int], ocr: Optional[Callable[[bytes], str]]) -> str:
         from app.services.pdf_service import PDFService

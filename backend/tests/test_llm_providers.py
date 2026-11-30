@@ -800,3 +800,44 @@ async def test_streamed_chat_reads_to_the_end_so_the_connection_is_reused(monkey
     await client.aclose()
     server.close()
     assert len(connections) == 1
+@pytest.mark.asyncio
+async def test_chat_completion_hands_text_to_the_callback_as_it_streams(monkeypatch):
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(VLLM_MODELS[0], json=VLLM_MODELS[1])
+        return httpx.Response(200, text=(
+            'data: {"choices": [{"delta": {"content": "特休"}}]}\n\n'
+            'data: {"choices": [{"delta": {"reasoning": "想"}}]}\n\n'
+            'data: {"choices": [{"delta": {"content": "十天"}}]}\n\n'
+            'data: [DONE]\n\n'
+        ))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    received = []
+    endpoint = LlmEndpoint("vllm", "http://localhost:8000/v1", None, None, False)
+    reply = await llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=endpoint, model_name="Qwen/Qwen3-32B", on_text=received.append)
+    assert received == ["特休", "十天"] and reply["content"] == "特休十天"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drops, succeeds", [(1, True), (2, False)])
+async def test_a_connection_closed_before_any_response_is_sent_again_once(monkeypatch, drops, succeeds):
+    attempts = []
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(VLLM_MODELS[0], json=VLLM_MODELS[1])
+        attempts.append(json.loads(request.content)["messages"][-1]["content"])
+        if len(attempts) <= drops:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.", request=request)
+        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "好"}}]}\n\ndata: [DONE]\n\n')
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    endpoint = LlmEndpoint("vllm", "http://localhost:8000/v1", None, None, False)
+    call = llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=endpoint, model_name="Qwen/Qwen3-32B")
+    if succeeds:
+        assert (await call)["content"] == "好"
+    else:
+        with pytest.raises(httpx.RemoteProtocolError):
+            await call
+    assert attempts == ["hi", "hi"]
+@pytest.mark.asyncio
+async def test_idle_llm_connections_expire_before_the_usual_server_keep_alive():
+    client = llm_client._new_llm_http_client(None)
+    assert client._transport._pool._keepalive_expiry == llm_client.LLM_KEEPALIVE_EXPIRY_SECONDS < 5
+    await client.aclose()

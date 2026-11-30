@@ -73,18 +73,17 @@ def _first_title(document: str, lowered: str) -> str:
     return " ".join(html.unescape(document[open_end + 1:close]).split())
 def extract_text_and_title(document: str) -> Tuple[str, str, List[str]]:
     return _extract(document, (), ())
-def extract_readable_text(document: str) -> Tuple[str, str]:
+def extract_readable_text(document: str) -> Tuple[str, str, List[str]]:
     if not document:
-        return "", ""
+        return "", "", []
     lowered = document.translate(ASCII_LOWER)
     content_range = _main_content_range(lowered)
     if content_range:
         content = document[content_range[0]:content_range[1]]
-        _, text, _ = _extract(content, MAIN_CONTENT_CHROME_TAGS, MAIN_CONTENT_CHROME_ROLES)
+        _, text, blocks = _extract(content, MAIN_CONTENT_CHROME_TAGS, MAIN_CONTENT_CHROME_ROLES)
         if text:
-            return _first_title(document, lowered), text
-    title, text, _ = _extract(document, PAGE_CHROME_TAGS, PAGE_CHROME_ROLES)
-    return title, text
+            return _first_title(document, lowered), text, blocks
+    return _extract(document, PAGE_CHROME_TAGS, PAGE_CHROME_ROLES)
 def _extract(document: str, chrome_tags: Tuple[str, ...], chrome_roles: Tuple[str, ...]) -> Tuple[str, str, List[str]]:
     if not document:
         return "", "", []

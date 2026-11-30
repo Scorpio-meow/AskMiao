@@ -8,9 +8,10 @@ from app.services import conversation_files as files
 from app.services import file_builders
 from app.services.file_preview import structure_check
 DELETE_FILE_TOOL_NAME = "delete_conversation_file"
+READ_FILE_TOOL_NAME = "read_conversation_file"
 FILE_TOOL_NAMES = (
     "list_conversation_files",
-    "read_conversation_file",
+    READ_FILE_TOOL_NAME,
     "create_conversation_file",
     "edit_conversation_file",
     DELETE_FILE_TOOL_NAME,

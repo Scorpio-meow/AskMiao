@@ -4,6 +4,11 @@
 
 > 本文件說明如何把既有部署升級到新版本，並附上回退步驟與常見問題。每個版本的完整變更見 [CHANGELOG](../CHANGELOG.md)。
 
+- [從 8.14.3 升級到 9.0.0](#從-8143-升級到-900)
+  - [`.env` 的變更](#env-的變更)
+  - [以 `deploy/` 部署](#以-deploy-部署)
+  - [回退到 8.14.3](#回退到-8143)
+  - [升級到 9.0.0 後的常見狀況](#升級到-900-後的常見狀況)
 - [從 8.14.2 升級到 8.14.3](#從-8142-升級到-8143)
 - [從 8.14.1 升級到 8.14.2](#從-8141-升級到-8142)
 - [從 8.14.0 升級到 8.14.1](#從-8140-升級到-8141)
@@ -59,6 +64,70 @@
   - [步驟 5：驗證升級結果](#步驟-5驗證升級結果)
   - [回退到 2.2.x](#回退到-22x)
   - [常見問題](#常見問題)
+
+---
+
+## 從 8.14.3 升級到 9.0.0
+
+適用於從 8.14.3 升級到 9.0.0（2026-11-30），完整變更見 [CHANGELOG](../CHANGELOG.md#900---2026-11-30)。聯網搜尋改用自架的 SearXNG，`.env` 要調整；資料庫沒有變更，API 只多了 SSE 事件 `answer_reset`。
+
+### `.env` 的變更
+
+| 設定 | 8.14.3 | 9.0.0 | 需要的動作 |
+|---|---|---|---|
+| `WEB_SEARCH_ENDPOINT` | 無 | SearXNG 的 `/search` 網址，`ENABLE_WEB_SEARCH=true` 時必填 | 加上這一行，否則後端無法啟動；不需要上網時改設 `ENABLE_WEB_SEARCH=false` |
+| `OLLAMA_API_KEY`、`OLLAMA_SEARCH_ENDPOINT`、`OLLAMA_FETCH_ENDPOINT`、`DUCKDUCKGO_SEARCH_ENDPOINT` | 選填 | 移除 | 從 `.env` 刪除（留著也只會被忽略）。`OLLAMA_API_KEY` 原本只給聯網工具用，模型呼叫不受影響 |
+
+### 以 `deploy/` 部署
+
+1. 在 `deploy/.env` 加上兩行（`gen-env.sh` 不會覆寫既有檔案）：
+
+   ```bash
+   printf '\nWEB_SEARCH_ENDPOINT=http://searxng:8080/search\nSEARXNG_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+   ```
+
+2. 更新原始碼後照常執行 `docker compose up -d --build`。compose 多了 `searxng` 容器，映像第一次會下載，設定檔是 `deploy/searxng/settings.yml`，不對主機開放連接埠。缺少 `SEARXNG_SECRET` 時 `docker compose` 會拒絕啟動。
+3. 確認搜尋可用：`docker compose exec backend curl -s "http://searxng:8080/search?q=test&format=json" | head -c 200` 應回傳 JSON。
+
+### 不用 Docker 時
+
+依 [設定參考：SearXNG](configuration.md#searxng) 在本機啟動 SearXNG，`.env` 的 `WEB_SEARCH_ENDPOINT` 指向它（範本是 `http://127.0.0.1:18888/search`）。
+
+### 行為變更
+
+- `web_search` 會同時讀取前 3 筆在 `WEB_FETCH_ALLOWED_DOMAINS` 白名單內的結果網頁，附上相關段落，每次搜尋多花約 1 到 3 秒（最多等 5 秒）。
+- `web_fetch` 讀到 PDF 等不是文字的內容時回傳錯誤，不再把二進位內容當文字回傳。
+- 查證模式每次提問最多搜尋網路 4 次、呼叫模型 12 輪，用完就以已取得的資料作答；重複的搜尋回傳先前的結果，但仍計入次數。
+- `BLOCK_WEB_TOOLS_AFTER_KB=true` 時，這次提問帶有抽得出文字的附件或附上圖片，或讀過對話檔案，也會停用聯網工具；附件題需要上網時，請改設 `false` 或另開一題不帶附件。
+- 研究迴圈的 SSE 多了 `answer_reset` 事件：較長的答案會邊生成邊以 `token` 送出，這一輪最後改為呼叫工具時以 `answer_reset` 撤回。自行串接 `POST /api/chat/send` 的用戶端收到它時要清掉這次助理訊息已收到的文字，並以 `done` 的 `answer` 為準。
+- `scripts/evaluate_answers.py` 新增必填的 `--allow-web` 與 `--block-web-after-kb`；原本的指令要補上 `--allow-web false --block-web-after-kb true` 才能照舊執行。
+
+### 回退到 8.14.3
+
+換回舊版程式；`deploy/.env` 多出的兩行留著也只會被忽略，`searxng` 容器可以用 `docker compose stop searxng` 停掉。8.14.3 的搜尋依賴 Ollama Web Search（需要加值點數）或 DuckDuckGo（容易被擋）。
+
+### 升級到 9.0.0 後的常見狀況
+
+<details>
+<summary><b>後端無法啟動，日誌出現「ENABLE_WEB_SEARCH=true 時必須設定 WEB_SEARCH_ENDPOINT」</b></summary>
+
+`.env` 少了 `WEB_SEARCH_ENDPOINT`。依上面的步驟加上，或改設 `ENABLE_WEB_SEARCH=false`。
+
+</details>
+
+<details>
+<summary><b><code>web_search</code> 回報「搜尋服務暫時無法使用」</b></summary>
+
+後端連不到 SearXNG。`docker compose ps` 確認 `searxng` 正在執行，`docker compose logs searxng` 查看錯誤；不用 Docker 時確認 `WEB_SEARCH_ENDPOINT` 的網址與連接埠。
+
+</details>
+
+<details>
+<summary><b><code>web_search</code> 常回報「搜尋引擎沒有回傳結果」，日誌出現 WARNING 等級的「SearXNG 有搜尋引擎沒有回應」</b></summary>
+
+主機的對外 IP 被搜尋引擎擋下（日誌會列出引擎名稱與原因，例如 `CAPTCHA`、`access denied`）。四個引擎同時被擋才會沒有結果；先換關鍵字再試，持續發生時在 `deploy/searxng/settings.yml` 調整 `keep_only` 的引擎清單，或更新 SearXNG 映像版本。
+
+</details>
 
 ---
 

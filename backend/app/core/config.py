@@ -2,7 +2,8 @@ import os
 import re
 from pathlib import Path
 from typing import List, Optional
-from pydantic import Field, field_validator
+from urllib.parse import urlparse
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_PATH = BACKEND_DIR / ".env"
@@ -30,17 +31,14 @@ class Settings(BaseSettings):
         validate_default=True
     )
     LLM_TIMEOUT: float = 120.0
-    OLLAMA_API_KEY: Optional[str] = None
     OLLAMA_TEMPERATURE: Optional[float] = None
     OLLAMA_NUM_PREDICT: Optional[int] = None
     OLLAMA_NUM_CTX: Optional[int] = Field(default=None, ge=1)
     ENABLE_WEB_SEARCH: bool
+    WEB_SEARCH_ENDPOINT: Optional[str] = None
     WEB_FETCH_ALLOWED_DOMAINS: str
     BLOCK_WEB_TOOLS_AFTER_KB: bool
     CONVERSATION_HISTORY_MESSAGES: int = Field(ge=0)
-    OLLAMA_SEARCH_ENDPOINT: str = "https://ollama.com/api/web_search"
-    OLLAMA_FETCH_ENDPOINT: str = "https://ollama.com/api/web_fetch"
-    DUCKDUCKGO_SEARCH_ENDPOINT: str = "https://html.duckduckgo.com/html/"
     DEFAULT_CONVERSATION_TITLE: str = "新對話"
     COOKIE_SECURE: bool
     COOKIE_SAMESITE: str = "lax"
@@ -132,6 +130,20 @@ class Settings(BaseSettings):
                 "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\" 產生"
             ) from e
         return value
+    @field_validator("WEB_SEARCH_ENDPOINT")
+    @classmethod
+    def _validate_web_search_endpoint(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        parsed = urlparse(value.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("WEB_SEARCH_ENDPOINT 必須是完整的 http 或 https 網址，例如 http://searxng:8080/search")
+        return value.strip()
+    @model_validator(mode="after")
+    def _require_web_search_endpoint(self) -> "Settings":
+        if self.ENABLE_WEB_SEARCH and self.WEB_SEARCH_ENDPOINT is None:
+            raise ValueError("ENABLE_WEB_SEARCH=true 時必須設定 WEB_SEARCH_ENDPOINT（SearXNG 的 /search 網址）")
+        return self
     @field_validator("WEB_FETCH_ALLOWED_DOMAINS")
     @classmethod
     def _validate_web_fetch_domains(cls, value: str) -> str:

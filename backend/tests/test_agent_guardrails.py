@@ -9,7 +9,14 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 from app.core.llm_client import LlmEndpoint
 from app import prompts
-from app.core.limits import MAX_KB_CATALOG_CHARS
+from app.core.limits import (
+    MAX_AGENT_TURNS,
+    MAX_KB_CATALOG_CHARS,
+    MAX_RESEARCH_KNOWLEDGE_SEARCHES,
+    MAX_RESEARCH_TURNS,
+    MAX_RESEARCH_WEB_SEARCHES,
+    MAX_STEP_NOTE_CHARS,
+)
 from app.models import Document as DbDocument
 from app.models import database as database_module
 from app.rag import agent as agent_module
@@ -47,13 +54,15 @@ class ScriptedLLM:
         self.chat_tools = []
         self.stream_calls = 0
         self.stream_messages = []
-    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None):
+    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None):
         assert (endpoint, model_name) == (TEST_ENDPOINT, TEST_MODEL)
         self.chat_messages.append(list(messages))
         self.chat_tools.append(tools)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
+        if on_text is not None and response.get("content"):
+            on_text(response["content"])
         return response
     async def stream(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None):
         self.stream_calls += 1
@@ -72,7 +81,7 @@ def record_web_calls(monkeypatch, registry):
     async def fake_web_search(query, max_results=5):
         calls.append(("web_search", query))
         return {"query": query, "results": []}
-    async def fake_web_fetch(url):
+    async def fake_web_fetch(url, query=None):
         calls.append(("web_fetch", url))
         return {"url": url, "title": "新聞", "content": "內文"}
     monkeypatch.setattr(registry, "web_search", fake_web_search)
@@ -159,10 +168,11 @@ async def test_tool_results_are_wrapped_as_untrusted_data_with_citation_numbers(
     await collect(research(agent, "特休怎麼算"))
     tool_message = llm.chat_messages[1][-1]
     assert tool_message["role"] == "tool"
-    opening, *body, closing = tool_message["content"].splitlines()
+    opening, *body, closing, budget = tool_message["content"].splitlines()
     assert opening.startswith('<untrusted_tool_result id="')
     assert closing == opening.replace("<untrusted_tool_result", "</untrusted_tool_result")
     assert '"citation": 1' in body[-1]
+    assert budget == agent_module.tool_budget(MAX_RESEARCH_TURNS - 1, {"knowledge": MAX_RESEARCH_KNOWLEDGE_SEARCHES - 1})
 @pytest.mark.asyncio
 async def test_latest_user_message_carries_the_current_local_time(monkeypatch):
     agent, _ = make_agent(monkeypatch)
@@ -443,7 +453,7 @@ async def test_agent_asks_the_user_and_continues_with_the_answer(monkeypatch):
     assert (question["question"], question["options"], question["step"]) == ("要整理哪個月份？", ["八月", "九月"], 1)
     assert [e["data"]["answered"] for e in events if e["event"] == "question_resolved"] == [True]
     reply = next(m for m in llm.chat_messages[1] if m.get("role") == "tool")
-    assert reply["content"] == prompts.ASK_USER_ANSWER.format(answer=f"九月，資料在 {url}")
+    assert reply["content"] == prompts.ASK_USER_ANSWER.format(answer=f"九月，資料在 {url}") + "\n" + agent_module.tool_budget(MAX_AGENT_TURNS - 1, {})
     started = next(e["data"] for e in events if e["event"] == "step_start")
     assert (started["tool"], started["note"]) == ("ask_user", "先確認要整理的月份")
     assert web_calls == [("web_fetch", url)]
@@ -503,7 +513,7 @@ class RoutedLLM:
         self.main_messages = []
         self.subagent_tools = {}
         self.stream_calls = 0
-    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None):
+    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None):
         if messages[0]["content"] == prompts.SUBAGENT_SYSTEM_PROMPT:
             title = messages[1]["content"].split("[子任務：", 1)[1].split("]", 1)[0]
             self.subagent_tools[title] = [tool["function"]["name"] for tool in tools]
@@ -617,3 +627,144 @@ async def test_stopping_the_answer_cancels_running_subagents(monkeypatch):
         await waiting
     await stream.aclose()
     await asyncio.wait_for(cancelled.wait(), timeout=1)
+@pytest.mark.asyncio
+async def test_research_mode_stops_searching_the_web_at_its_limit(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda user_id=None, conversation_id=None, requested_skill=None: [tool_def("web_search")])
+    calls = [tool_call("web_search", {"query": f"颱風假 {i}"}, f"w{i}") for i in range(MAX_RESEARCH_WEB_SEARCHES + 1)]
+    llm = ScriptedLLM([*calls, answer("不該用到")]).install(monkeypatch)
+    events = await collect(research(agent, "颱風假怎麼算"))
+    assert len(web_calls) == MAX_RESEARCH_WEB_SEARCHES
+    assert [s for _, s in step_statuses(events)] == ["success"] * MAX_RESEARCH_WEB_SEARCHES + ["error"]
+    assert len(llm.responses) == 1 and llm.stream_calls == 1
+    assert llm.stream_messages[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+    budget = llm.chat_messages[1][-1]["content"].splitlines()[-1]
+    assert budget == agent_module.tool_budget(MAX_RESEARCH_TURNS - 1, {"knowledge": MAX_RESEARCH_KNOWLEDGE_SEARCHES, "web": MAX_RESEARCH_WEB_SEARCHES - 1})
+@pytest.mark.asyncio
+async def test_research_mode_answers_when_it_runs_out_of_turns(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    calls = [tool_call("web_fetch", {"url": f"https://example.com/{i}"}, f"f{i}") for i in range(MAX_RESEARCH_TURNS)]
+    llm = ScriptedLLM([*calls, answer("不該用到")]).install(monkeypatch)
+    events = await collect(research(agent, "幫我看這些網頁"))
+    assert len(llm.chat_messages) == MAX_RESEARCH_TURNS
+    assert llm.stream_messages[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+    assert events[-1]["data"]["turns_used"] == MAX_RESEARCH_TURNS
+@pytest.mark.asyncio
+async def test_a_repeated_web_search_returns_the_earlier_result_and_still_counts(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda user_id=None, conversation_id=None, requested_skill=None: [tool_def("web_search")])
+    llm = ScriptedLLM([
+        tool_call("web_search", {"query": "颱風假 規定"}, "w1"),
+        tool_call("web_search", {"query": " 颱風假　規定 "}, "w2"),
+        answer("查無資料"),
+    ]).install(monkeypatch)
+    events = await collect(research(agent, "颱風假怎麼算"))
+    assert web_calls == [("web_search", "颱風假 規定")]
+    assert [s for _, s in step_statuses(events)] == ["success", "success"]
+    repeated = llm.chat_messages[2][-1]["content"]
+    assert prompts.WEB_SEARCH_REPEATED in repeated
+    assert repeated.splitlines()[-1] == agent_module.tool_budget(MAX_RESEARCH_TURNS - 2, {"knowledge": MAX_RESEARCH_KNOWLEDGE_SEARCHES, "web": MAX_RESEARCH_WEB_SEARCHES - 2})
+@pytest.mark.asyncio
+async def test_research_mode_answers_right_away_when_web_is_blocked_after_the_knowledge_base(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", True)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    llm = ScriptedLLM([
+        tool_call("search_knowledge_base", {"query": "特休"}),
+        tool_call("web_search", {"query": "勞基法 特休"}, "call_2"),
+        tool_call("web_search", {"query": "勞基法 特休 天數"}, "call_3"),
+    ]).install(monkeypatch)
+    events = await collect(research(agent, "特休怎麼算"))
+    assert web_calls == []
+    assert step_statuses(events) == [("search_knowledge_base", "success"), ("web_search", "error")]
+    assert len(llm.responses) == 1 and llm.stream_calls == 1
+@pytest.mark.asyncio
+async def test_attachments_count_as_internal_data_for_the_web_block(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", True)
+    monkeypatch.setattr(agent_module, "_attachment_ocr", lambda: None)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    ScriptedLLM([tool_call("web_search", {"query": "契約 法規"}), answer("不該用到")]).install(monkeypatch)
+    attachment = {"filename": "合約.txt", "file_type": "text/plain", "content": "甲方：某公司，金額 300 萬元"}
+    events = await collect(research(agent, "查這份合約相關的法規", attachments=[attachment]))
+    assert web_calls == []
+    refused = next(e["data"] for e in events if e["event"] == "step_end")
+    assert refused["status"] == "error" and "BLOCK_WEB_TOOLS_AFTER_KB" in refused["output_preview"]
+@pytest.mark.asyncio
+async def test_a_long_answer_streams_before_the_turn_ends_and_a_long_note_is_withdrawn(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    note = "先查特休規定。" * (MAX_STEP_NOTE_CHARS // 4)
+    final = "特休依年資計算 [1]。" * (MAX_STEP_NOTE_CHARS // 8)
+    ScriptedLLM([
+        {"role": "assistant", "content": note, "tool_calls": [{"id": "c1", "function": {"name": "search_knowledge_base", "arguments": {"query": "特休"}}}]},
+        answer(final),
+    ]).install(monkeypatch)
+    events = await collect(research(agent, "特休怎麼算"))
+    kinds = [e["event"] for e in events if e["event"] in ("token", "answer_reset", "step_start")]
+    assert kinds == ["token", "answer_reset", "step_start", "token"]
+    assert next(e for e in events if e["event"] == "token")["data"]["content"] == note
+    assert [e["data"]["content"] for e in events if e["event"] == "token"][-1] == final
+    assert events[-1]["data"]["answer"] == final
+@pytest.mark.asyncio
+async def test_a_short_answer_is_sent_once_without_a_draft(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    ScriptedLLM([tool_call("search_knowledge_base", {"query": "特休"}), answer("特休依年資計算 [1]")]).install(monkeypatch)
+    events = await collect(research(agent, "特休怎麼算"))
+    assert [e["data"]["content"] for e in events if e["event"] == "token"] == ["特休依年資計算 [1]"]
+    assert not [e for e in events if e["event"] == "answer_reset"]
+@pytest.mark.asyncio
+async def test_the_done_event_lists_numbers_missing_from_the_cited_text(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    ScriptedLLM([tool_call("search_knowledge_base", {"query": "特休"}), answer("特休依年資計算，滿兩年 12 天 [1]。")]).install(monkeypatch)
+    events = await collect(research(agent, "特休怎麼算"))
+    assert events[-1]["data"]["unsupported_numbers"] == [{"sentence": "特休依年資計算，滿兩年 12 天。", "numbers": ["12"], "citations": [1]}]
+def test_old_tool_results_keep_skills_user_answers_and_subagent_summaries():
+    kept = {name: f"{name} " + "留" * 100 for name in ("activate_skill", "ask_user", "delegate_research")}
+    messages = [{"role": "system", "content": "s"}]
+    messages += [{"role": "tool", "name": name, "tool_call_id": name, "content": content} for name, content in kept.items()]
+    messages += [{"role": "tool", "name": "web_search", "tool_call_id": f"w{i}", "content": "網" * 1000} for i in range(3)]
+    clear_old_tool_results(messages, 1500)
+    assert {m["name"]: m["content"] for m in messages[1:4]} == kept
+    assert [m["content"] for m in messages[4:]] == [prompts.TOOL_RESULT_CLEARED, prompts.TOOL_RESULT_CLEARED, "網" * 1000]
+@pytest.mark.asyncio
+async def test_a_subagent_that_never_read_the_knowledge_base_can_still_search_the_web(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", True)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda user_id=None, conversation_id=None, requested_skill=None: [tool_def("search_knowledge_base"), tool_def("web_search")])
+    llm = RoutedLLM(
+        [delegate("內部規定", "政府標準"), tool_call("web_search", {"query": "出差 標準"}, "main_web"), answer("完成")],
+        {
+            "內部規定": [tool_call("search_knowledge_base", {"query": "出差"}, "s1"), answer("內部：依年資計算 [1]")],
+            "政府標準": [answer("先等一下"), tool_call("web_search", {"query": "政府 出差 標準"}, "s2"), answer("政府：查無資料")],
+        },
+    )
+    llm.subagents["政府標準"].pop(0)
+    original = llm.chat
+    async def slower_web_subagent(messages, **kwargs):
+        if messages[0]["content"] == prompts.SUBAGENT_SYSTEM_PROMPT and "政府標準" in messages[1]["content"]:
+            for _ in range(5):
+                await asyncio.sleep(0)
+        return await original(messages, **kwargs)
+    monkeypatch.setattr(agent_module, "chat_completion", slower_web_subagent)
+    monkeypatch.setattr(agent_module, "stream_completion", llm.stream)
+    events = await collect(research(agent, "比較出差規定", mode="agent", approval_user_id=7))
+    assert web_calls == [("web_search", "政府 出差 標準")]
+    main_web = next(e["data"] for e in events if e["event"] == "step_end" and e["data"]["tool"] == "web_search" and "agent" not in e["data"])
+    assert main_web["status"] == "error" and "BLOCK_WEB_TOOLS_AFTER_KB" in main_web["output_preview"]
+def test_filter_date_range_expands_days_and_months():
+    from app.rag.tools import _expand_target_dates
+    assert len(_expand_target_dates("2026-08-01 到 2026-08-15")) == 15 * 3
+    assert _expand_target_dates("2026年8月1日至3日")[-1] == "2026年08月03日"
+    assert _expand_target_dates("2026-08 到 2026-10") == ["2026-08", "2026年8月", "2026年08月", "2026-09", "2026年9月", "2026年09月", "2026-10", "2026年10月"]
+    assert _expand_target_dates("2026-08-01、2026-08-09") == ["2026-08-01", "2026年8月1日", "2026年08月01日", "2026-08-09", "2026年8月9日", "2026年08月09日"]
+    for date_range, reason in (("2026-01-01 到 2026-03-01", "31"), ("2026-08-15 到 2026-08-01", "早於"), ("2026-02-30 到 2026-03-02", "無效")):
+        with pytest.raises(ValueError, match=reason):
+            _expand_target_dates(date_range)

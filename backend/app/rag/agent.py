@@ -15,6 +15,9 @@ from app.core.limits import (
     MAX_AGENT_TURNS,
     MAX_ATTACHMENT_TEXT_CHARS,
     MAX_RESEARCH_KNOWLEDGE_SEARCHES,
+    MAX_RESEARCH_TURNS,
+    MAX_RESEARCH_WEB_SEARCHES,
+    MAX_STEP_NOTE_CHARS,
     MAX_SUBAGENT_TURNS,
 )
 from app.models import AGENT_MODE, RESEARCH_MODE
@@ -30,6 +33,7 @@ from app.rag.agent_mode import (
     parse_plan,
     parse_question,
     parse_tasks,
+    relay,
     turn_note,
 )
 from app import prompts
@@ -103,6 +107,31 @@ def query_with_attachments(query: str, doc_contexts: List[str]) -> str:
     if not doc_contexts:
         return query
     return "\n\n".join([*doc_contexts, prompts.ATTACHMENT_QUESTION.format(query=query)])
+def tool_budget(turns_left: int, searches: Dict[str, int]) -> str:
+    items = [prompts.TOOL_BUDGET_TURNS.format(count=turns_left)]
+    if "knowledge" in searches:
+        items.append(prompts.TOOL_BUDGET_KNOWLEDGE.format(count=searches["knowledge"]))
+    if "web" in searches:
+        items.append(prompts.TOOL_BUDGET_WEB.format(count=searches["web"]))
+    return prompts.TOOL_BUDGET.format(items=prompts.TOOL_BUDGET_SEPARATOR.join(items))
+class DraftAnswer:
+    def __init__(self, hold_chars: int):
+        self._filter = ToolResultFilter()
+        self._held = ""
+        self._hold_chars = hold_chars
+        self.shown = False
+    def feed(self, chunk: str) -> str:
+        text = self._filter.feed(chunk)
+        if self.shown:
+            return text
+        self._held += text
+        if len(self._held) <= self._hold_chars:
+            return ""
+        self.shown = True
+        held, self._held = self._held, ""
+        return held
+    def flush(self) -> str:
+        return self._filter.flush() if self.shown else ""
 class ResearchAgent:
     def __init__(self, tool_registry: ResearchToolRegistry):
         self.tools = tool_registry
@@ -116,28 +145,25 @@ class ResearchAgent:
     ) -> AsyncGenerator[Dict[str, Any], None]:
         events: asyncio.Queue = asyncio.Queue()
         tools = [tool for tool in tools_def if tool["function"]["name"] in SUBAGENT_TOOL_NAMES]
-        async def run(index: int, task: Dict[str, str]) -> str:
+        branches = [session.branch() for _ in tasks]
+        async def run(index: int, task: Dict[str, str], branch: ResearchSession) -> str:
             label = f"子任務 {index}：{task['title']}"
             try:
-                return await self._subagent(task, label, tools, session, next_step, events, **call)
+                return await self._subagent(task, label, tools, branch, next_step, events, **call)
             except Exception as e:
                 return prompts.SUBAGENT_FAILED.format(error_id=log_and_get_error_id(logger, f"{label} 執行失敗", e))
-        runner = asyncio.ensure_future(asyncio.gather(*(run(index, task) for index, task in enumerate(tasks, start=1))))
+        runner = asyncio.ensure_future(asyncio.gather(*(
+            run(index, task, branch) for index, (task, branch) in enumerate(zip(tasks, branches), start=1)
+        )))
+        relayed = relay(runner, events)
         try:
-            while True:
-                getter = asyncio.ensure_future(events.get())
-                done, _ = await asyncio.wait({getter, runner}, return_when=asyncio.FIRST_COMPLETED)
-                if getter in done:
-                    yield getter.result()
-                    continue
-                getter.cancel()
-                while not events.empty():
-                    yield events.get_nowait()
-                break
-            summaries = runner.result()
+            async for event in relayed:
+                yield event
         finally:
-            if not runner.done():
-                runner.cancel()
+            await relayed.aclose()
+        summaries = runner.result()
+        for branch in branches:
+            session.merge_branch(branch)
         yield {"event": SUBAGENT_RESULTS, "data": [{"task": task["title"], "summary": summary} for task, summary in zip(tasks, summaries)]}
     async def _subagent(
         self,
@@ -177,6 +203,8 @@ class ResearchAgent:
                 output = session.refuse_tool_call(name, args)
                 if output is None and name not in SUBAGENT_TOOL_NAMES:
                     output = {"error": prompts.SUBAGENT_TOOL_UNAVAILABLE}
+                if output is None:
+                    output = session.cached_web_search(name, args)
                 if output is None:
                     try:
                         output = await self.tools.execute_tool(name, args, user_id=approval_user_id, conversation_id=conversation_id)
@@ -236,6 +264,7 @@ class ResearchAgent:
             web_rules = prompts.WEB_ALLOWED if allow_web else prompts.WEB_TURNED_OFF
         if not allow_web:
             tools_def = [t for t in tools_def if t["function"]["name"] not in WEB_TOOL_NAMES]
+        offers_web = any(t["function"]["name"] in WEB_TOOL_NAMES for t in tools_def)
         if agent_mode:
             tools_def = [*tools_def, UPDATE_PLAN_TOOL, ASK_USER_TOOL, DELEGATE_TOOL]
         base_prompt = prompts.AGENT_SYSTEM_PROMPT if agent_mode else prompts.SYSTEM_PROMPT
@@ -326,25 +355,41 @@ class ResearchAgent:
         if not allow_web:
             session.block_web()
         if not agent_mode:
-            session.limit_knowledge_searches(MAX_RESEARCH_KNOWLEDGE_SEARCHES)
+            session.limit_searches(MAX_RESEARCH_KNOWLEDGE_SEARCHES, MAX_RESEARCH_WEB_SEARCHES)
+        if any(attachment_texts) or image_data_urls:
+            session.mark_internal_data()
         if explicit_skill and research_trace[0]["status"] == "success":
             session.record_tool_output("activate_skill", skill_output)
         final_answer = ""
         failure_id: Optional[str] = None
         turns_used = 0
+        turn_limit = MAX_AGENT_TURNS if agent_mode else MAX_RESEARCH_TURNS
         next_step = itertools.count(len(research_trace) + 1).__next__
         while True:
+            if turns_used >= turn_limit:
+                messages.append({"role": "user", "content": prompts.AGENT_TURN_LIMIT.format(limit=turn_limit) if agent_mode else prompts.ANSWER_NOW})
+                break
             if agent_mode:
-                if turns_used >= MAX_AGENT_TURNS:
-                    messages.append({"role": "user", "content": prompts.AGENT_TURN_LIMIT.format(limit=MAX_AGENT_TURNS)})
-                    break
                 clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
             turns_used += 1
+            drafts: asyncio.Queue = asyncio.Queue()
+            draft = DraftAnswer(MAX_STEP_NOTE_CHARS)
+            model_call = asyncio.ensure_future(chat_completion(
+                messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort, on_text=drafts.put_nowait
+            ))
+            relayed = relay(model_call, drafts)
             try:
-                assistant_msg = await chat_completion(
-                    messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort
-                )
+                async for chunk in relayed:
+                    shown = draft.feed(chunk)
+                    if shown:
+                        yield {"event": "token", "data": {"content": shown}}
+            finally:
+                await relayed.aclose()
+            try:
+                assistant_msg = model_call.result()
             except Exception as e:
+                if draft.shown:
+                    yield {"event": "answer_reset", "data": {}}
                 error_id = log_and_get_error_id(logger, f"模型呼叫失敗 (第 {turns_used} 輪)", e)
                 if not research_trace:
                     err_msg = f"在執行自主研究時遇到連線異常（錯誤代碼：{error_id}）"
@@ -355,12 +400,18 @@ class ResearchAgent:
                     messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             tool_calls = assistant_msg.get("tool_calls")
+            if tool_calls and draft.shown:
+                yield {"event": "answer_reset", "data": {}}
             if not tool_calls:
                 content = session.drop_unknown_citations(strip_tool_result_blocks(assistant_msg.get("content") or ""))
                 if content.strip():
                     final_answer = content
-                    yield {"event": "token", "data": {"content": content}}
+                    rest = draft.flush() if draft.shown else content
+                    if rest:
+                        yield {"event": "token", "data": {"content": rest}}
                 else:
+                    if draft.shown:
+                        yield {"event": "answer_reset", "data": {}}
                     messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             messages.append(assistant_msg)
@@ -469,6 +520,9 @@ class ResearchAgent:
                                 tool_output = {"error": "使用者未核准執行此工具，請改以已取得的資料回答，不要再次呼叫同一工具"}
                                 skipped_status = "not_approved"
                 if tool_output is None:
+                    tool_output = session.cached_web_search(fn_name, args)
+                    skipped_status = "cached" if tool_output is not None else skipped_status
+                if tool_output is None:
                     try:
                         tool_output = await self.tools.execute_tool(fn_name, args, user_id=approval_user_id, conversation_id=conversation_id)
                     except Exception as e:
@@ -506,9 +560,13 @@ class ResearchAgent:
                     "content": prompts.ASK_USER_ANSWER.format(answer=user_answer) if user_answer is not None
                     else session.tool_message_content(fn_name, tool_output)
                 })
-            if session.knowledge_searches_exhausted:
+            if session.must_answer:
                 messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
+            searches = session.remaining_searches()
+            if not offers_web:
+                searches.pop("web", None)
+            messages[-1]["content"] += "\n" + tool_budget(turn_limit - turns_used, searches)
         if not final_answer:
             if agent_mode:
                 clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
@@ -538,6 +596,9 @@ class ResearchAgent:
         final_answer = session.drop_unknown_citations(final_answer)
         sources_detail = session.cited_sources(final_answer)
         sources = list(dict.fromkeys(detail["source"] for detail in sources_detail))
+        unsupported_numbers = session.unsupported_numbers(final_answer)
+        if unsupported_numbers:
+            logger.info("回答中有數字不在引用原文 %s", log_fields(sentences=len(unsupported_numbers), numbers=sum(len(f["numbers"]) for f in unsupported_numbers)))
         yield {
             "event": "sources",
             "data": {
@@ -555,6 +616,7 @@ class ResearchAgent:
                 "plan": plan,
                 "turns_used": turns_used,
                 "total_time": total_time,
+                "unsupported_numbers": unsupported_numbers,
                 "retrieval_strategy": "agentic_react"
             }
         }

@@ -49,15 +49,15 @@ def test_research_session_stops_repeated_and_excess_knowledge_searches():
     session = ResearchSession(["q"])
     assert session.refuse_tool_call("search_knowledge_base", {"query": "特休"}) is None
     assert session.refuse_tool_call("search_knowledge_base", {"query": "特休"}) is None
-    session.limit_knowledge_searches(4)
+    session.limit_searches(4, 1)
     assert session.refuse_tool_call("search_knowledge_base", {"query": "特休"}) is None
     assert session.refuse_tool_call("search_knowledge_base", {"query": " 特休 "}) == {"error": prompts.KNOWLEDGE_SEARCH_REPEATED}
     session.forget_knowledge_call("search_knowledge_base", {"query": "特休"})
     assert session.refuse_tool_call("search_knowledge_base", {"query": "特休"}) is None
     assert session.refuse_tool_call("filter_and_count_records", {"keyword": "特休"}) is None
-    assert not session.knowledge_searches_exhausted
+    assert not session.must_answer
     assert session.refuse_tool_call("search_knowledge_base", {"query": "年假"}) == {"error": prompts.KNOWLEDGE_SEARCH_LIMIT.format(limit=4)}
-    assert session.knowledge_searches_exhausted
+    assert session.must_answer
     assert session.refuse_tool_call("web_search", {"query": "年假"}) is None
 @pytest.mark.asyncio
 async def test_research_mode_answers_once_the_search_budget_is_spent(monkeypatch):

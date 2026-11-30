@@ -133,12 +133,13 @@ describe('ResearchTraceBlock', () => {
         isStreaming
         trace={[
           { step: 1, tool: 'search_knowledge_base', arguments: { query: '特休' }, output_preview: { hits: 3 }, duration_seconds: 0.4, status: 'success' },
-          { step: 2, tool: 'web_fetch', arguments: { url: 'https://example.com' }, status: 'running' },
+          { step: 2, tool: 'web_fetch', arguments: { url: 'https://example.com', query: '加班費' }, status: 'running' },
         ]}
       />
     );
     expect(textOf(html)).toContain('研究中：深度閱讀網頁（步驟 2）');
     expect(textOf(html)).toContain('關鍵字/目標：特休');
+    expect(textOf(html)).toContain('關鍵字/目標：https://example.com');
     expect(textOf(html)).toContain('{"hits":3}');
     expect(textOf(html)).toContain('0.4s');
     expect(textOf(html)).toContain('進行中');

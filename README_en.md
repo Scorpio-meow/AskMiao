@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-8.14.3-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-9.0.0-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -77,8 +77,8 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
   |---|---|
   | `search_knowledge_base` | Search knowledge-base chunks, optionally restricted to one document with `target_document` |
   | `filter_and_count_records` | Count structured records precisely by date, author, or keyword (for example all posts in a month) |
-  | `web_search` | Web search via Ollama Web Search when `OLLAMA_API_KEY` is set, otherwise DuckDuckGo; users can turn the web tools off with the 「上網」 switch beside the input box |
-  | `web_fetch` | Read a full web page, limited to URLs that appear verbatim in the user's message or in this question's tool results |
+  | `web_search` | Web search through a self-hosted SearXNG; it also reads the pages of the first few results and attaches the passages most relevant to the query. Users can turn the web tools off with the 「上網」 switch beside the input box |
+  | `web_fetch` | Read a web page, returning only the most relevant passages when given what to look for; limited to URLs that appear verbatim in the user's message or in this question's tool results |
 
 - **Research trace**: each step's tool, arguments, result preview, and duration stream over SSE and appear as a collapsible timeline.
 - **Multimodal questions**: attach images and files (up to 5 per message, 15 MiB each, 20 MiB in total); images go to vision models as `image_url` parts, and text attachments are extracted into the question.
@@ -123,7 +123,8 @@ flowchart LR
 
 ### Knowledge base and document processing
 
-- 28 file extensions: `.txt`, `.md`, `.markdown`, `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.xml`, `.html`, `.htm`, `.log`, `.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.java`, `.cpp`, `.c`, `.sql`, `.sh`, `.ini`, `.env`.
+- 32 file extensions: `.txt`, `.md`, `.markdown`, `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.xml`, `.html`, `.htm`, `.log`, `.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.java`, `.cpp`, `.c`, `.sql`, `.sh`, `.ini`, `.env`, `.png`, `.jpg`, `.jpeg`, `.webp`.
+- **Images**: PNG, JPEG, and WebP are turned into text by the OCR system model the admin chose, then stored; phone photos are turned upright from their EXIF orientation first, and anything over 25 MP is shrunk first. Without an OCR model, images cannot be uploaded.
 - **Robust PDF extraction**: PyMuPDF extracts text; before that, alternate glyphs in embedded TrueType fonts that the ToUnicode map leaves unmapped (or maps to U+FFFD) get a mapping found by reversing the font's GSUB single substitutions, such as the Noto Sans TC digits Illustrator exports, which would otherwise come out as characters like 俸; blank or garbled pages go to the OCR system model an admin chose (no OCR when none is chosen), with pypdf as the last fallback.
 - **Smart chunking**: JSON, JSONL, YAML, CSV, and XLSX are parsed into structured records that become one chunk each (nested fields kept, long records split into parts that repeat the header), Q&A documents that start with a "Q:" line become one chunk per question-answer pair (pairs longer than the chunk size are split), and everything else is split recursively on Chinese punctuation.
 - **AI outlines and summaries**: uploads get a summary from the document summary system model an admin chose, which can be regenerated or edited; rule-based summaries take over when no system model is chosen or the call fails. The summaries also form the knowledge-base catalog the agent uses to decide which document to search.
@@ -397,6 +398,7 @@ Edit `backend/.env` before starting:
 
    JWTs are always signed with the RSA keys in `backend/keys/`, so no separate signing secret is needed.
 3. **Models**: `.env` needs no provider settings. Model addresses and keys are set up as API connections in the UI after the backend starts; see step 5.
+4. **Web access**: `web_search` queries a self-hosted SearXNG, and the template's `WEB_SEARCH_ENDPOINT` points to `http://127.0.0.1:18888/search` on this machine; see [configuration reference: SearXNG](docs/configuration_en.md#searxng) for how to start it. If you do not need web access, set `ENABLE_WEB_SEARCH=false` instead.
 
 The template provides the other required settings, and their template values suit local development: `HOST=127.0.0.1` accepts local connections only, `RELOAD=false`, `COOKIE_SECURE=false` (must be `true` when serving over HTTPS), `ENABLE_API_DOCS=false`, `ALLOW_REGISTRATION=false` (see step 4 for the first admin), and the four login failure throttling thresholds; see [Configuration](#configuration) for each. Then run the backend:
 
@@ -479,11 +481,11 @@ A data volume initialized by an older compose file does not get the application 
 
 ### Deploying with Docker Compose
 
-To deploy AskMiao on a host (for example a VM) for a team, `deploy/` provides a Docker Compose setup with PostgreSQL, the backend, and nginx; see the **[deployment guide](docs/deployment_en.md)** for the steps.
+To deploy AskMiao on a host (for example a VM) for a team, `deploy/` provides a Docker Compose setup with PostgreSQL, the backend, nginx, and SearXNG; see the **[deployment guide](docs/deployment_en.md)** for the steps.
 
 ## Configuration
 
-Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values (`TOOL_SECRETS_KEY` must be generated). These 20 have no defaults, and the backend refuses to start if any is missing; see [configuration reference: required settings](docs/configuration_en.md#required-settings) for each template value and effect:
+Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values (`TOOL_SECRETS_KEY` must be generated). These 20 have no defaults, and the backend refuses to start if any is missing (`ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`); see [configuration reference: required settings](docs/configuration_en.md#required-settings) for each template value and effect:
 
 - **Database and paths**: `DATABASE_URL`, `LOG_DIR`, `SKILLS_DIR`, `DOMAIN_PROFILE_PATH`
 - **Accounts and security**: `TOOL_SECRETS_KEY`, `ALLOW_REGISTRATION`, `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, `LOGIN_LOCKOUT_SECONDS`, `COOKIE_SECURE`, `ENABLE_API_DOCS`
@@ -560,7 +562,7 @@ AskMiao/
 │   ├── package.json                  # Frontend version and scripts
 │   ├── bun.lock                      # Pinned frontend dependencies (never rewritten by bun install)
 │   └── .env.example
-├── deploy/                           # Docker Compose deployment: PostgreSQL, backend, nginx frontend, and gen-env.sh
+├── deploy/                           # Docker Compose deployment: PostgreSQL, backend, nginx frontend, SearXNG (searxng/settings.yml), and gen-env.sh
 ├── site/                             # GitHub Pages intro site (static)
 ├── docs/
 │   ├── api.md                        # API reference
@@ -640,7 +642,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 | [Configuration Reference](docs/configuration_en.md) | Defaults and effects of every environment variable, provider routing, threshold calibration, frontend settings |
 | [Deployment Guide](docs/deployment_en.md) | Deploying on a host with Docker Compose, HTTPS, backups, and updates |
 | [Troubleshooting](docs/troubleshooting_en.md) | Common errors at startup, sign-in, in the frontend, and with tools, and how to fix them |
-| [Upgrade Guide](docs/upgrading_en.md) | Steps from 2.x to 3.0.0 and every release since (up to 8.14.2 to 8.14.3), rollback, and troubleshooting |
+| [Upgrade Guide](docs/upgrading_en.md) | Steps from 2.x to 3.0.0 and every release since (up to 8.14.3 to 9.0.0), rollback, and troubleshooting |
 | [Architecture Decision Records](docs/adr/README_en.md) | Context, trade-offs, and amendments of major design decisions |
 | [llms_en.txt](llms_en.txt) | File map, system constraints, and verification steps for AI agents |
 | [Changelog](CHANGELOG_en.md) | What was added, changed, removed, and fixed in each release |
@@ -648,7 +650,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 8.14.3 (2026-11-30); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 9.0.0 (2026-11-30); see the [changelog](CHANGELOG_en.md).
 - **Policy**: [Semantic Versioning](https://semver.org/). Incompatible changes, such as new required settings or changes to API permissions or the index format, bump the major version.
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

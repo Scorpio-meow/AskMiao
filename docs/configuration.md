@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **8.14.3**（從 8.14.2 升級見 [升級指南](upgrading.md#從-8142-升級到-8143)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.0.0**（從 8.14.3 升級見 [升級指南](upgrading.md#從-8143-升級到-900)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 - [讀取規則](#讀取規則)
 - [必填設定](#必填設定)
@@ -36,7 +36,7 @@
 
 ## 必填設定
 
-下列 20 個設定沒有預設值，缺少任一項後端就無法啟動。
+下列 20 個設定沒有預設值，缺少任一項後端就無法啟動；`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`。
 
 | 變數 | 範本值 | 說明 |
 |---|---|---|
@@ -53,8 +53,9 @@
 | `ENABLE_API_DOCS` | `false` | 是否提供 `/docs`、`/redoc` 與 `/openapi.json` 互動式文件 |
 | `LOG_DIR` | `logs` | `app.log` 與 `security.log` 的目錄，見 [伺服器與執行環境](#伺服器與執行環境) |
 | `ENABLE_WEB_SEARCH` | `true` | 是否提供聯網工具 |
+| `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG 的搜尋網址，`ENABLE_WEB_SEARCH=true` 時必填 |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | 帶入的前文訊息數 |
-| `WEB_FETCH_ALLOWED_DOMAINS` | `*` | `web_fetch` 網域白名單 |
+| `WEB_FETCH_ALLOWED_DOMAINS` | `*` | 讀取網頁的網域白名單 |
 | `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | 讀過知識庫後停用聯網工具 |
 | `RRF_K` | `60` | RRF 融合常數 |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | 重排機率門檻 |
@@ -96,7 +97,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（8.14.3） |
+| 供應商 | 預先帶入的模型（9.0.0） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -113,7 +114,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 用途 | 何時呼叫 | 未指定時 |
 |---|---|---|
 | 文件摘要 | 上傳文件、重新產生摘要，以及重建索引時替還沒有摘要的文件產生摘要 | 改用規則產生摘要，不呼叫模型 |
-| 掃描 PDF 辨識（OCR） | 知識庫上傳、重建索引與聊天附件中，沒有文字層或文字判定為亂碼的 PDF 頁面；模型須支援圖片輸入 | 掃描頁標示為無可提取的文字；整份 PDF 都沒有文字時拒絕上傳 |
+| 掃描 PDF 與圖片辨識（OCR） | 知識庫上傳與重建索引的圖片（PNG、JPEG、WebP），以及知識庫上傳、重建索引與聊天附件中，沒有文字層或文字判定為亂碼的 PDF 頁面；模型須支援圖片輸入 | 掃描頁標示為無可提取的文字；整份 PDF 都沒有文字時拒絕上傳；圖片拒絕上傳 |
 
 - 只能指定共用連線，費用算在該連線上。聊天附件的 OCR 也用這裡的模型，每份附件最多送 `MAX_PDF_OCR_PAGES` 頁（見 [資源上限](#資源上限)）。
 - 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位。程度越高越慢：Ollama 上的思考模型（例如 qwen3.5、gemma4）不關閉思考時，產生一份摘要可能超過 `LLM_TIMEOUT`，小型本機模型建議選 `none`（Ollama 會送 `think: false`）。資料表在加入這個欄位前已有的指定，升級後為 `none`。
@@ -159,20 +160,34 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
 | `ENABLE_WEB_SEARCH` | —（必填） | `true` | 同時控制 `web_search` 與 `web_fetch`；`false` 時兩者不會出現在工具清單中，呼叫也會被拒絕，聊天頁也不顯示「上網」開關。`true` 時使用者可以用輸入框旁的「上網」開關決定每次提問能不能上網 |
+| `WEB_SEARCH_ENDPOINT` | 無 | `http://127.0.0.1:18888/search` | 自架 [SearXNG](https://docs.searxng.org/) 的 `/search` 網址，`web_search` 以 `format=json` 查詢。`ENABLE_WEB_SEARCH=true` 時必填，必須是完整的 `http` 或 `https` 網址，否則後端無法啟動。以 `deploy/` 部署時是 `http://searxng:8080/search`，見下方 [SearXNG](#searxng) |
 | `CONVERSATION_HISTORY_MESSAGES` | —（必填，≥ 0） | `6` | 提問時從資料庫帶入的前文訊息數（使用者與助理訊息合計，前文一律從使用者訊息開始）；`0` 表示不帶前文 |
-| `WEB_FETCH_ALLOWED_DOMAINS` | —（必填） | `*` | `web_fetch` 可讀取的網域，含子網域，逗號分隔；明確寫 `*` 才表示不限制 |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `true` | 同一次提問中，知識庫工具回傳過內容後，拒絕之後的 `web_search` 與 `web_fetch` |
-| `OLLAMA_API_KEY` | 空 | 註解範例 | Ollama 官方 Web Search / Web Fetch API 的金鑰。設定後 `web_search` 優先使用 Ollama API，失敗時改用 DuckDuckGo；`web_fetch` 只在 `WEB_FETCH_ALLOWED_DOMAINS` 為 `*` 時優先使用 Ollama API（失敗時改為直接抓取），設定白名單時一律直接抓取。不用於模型呼叫，Ollama Cloud 的金鑰請填在 API 連線 |
-| `OLLAMA_SEARCH_ENDPOINT` | `https://ollama.com/api/web_search` | — | Ollama Web Search 端點 |
-| `OLLAMA_FETCH_ENDPOINT` | `https://ollama.com/api/web_fetch` | — | Ollama Web Fetch 端點 |
-| `DUCKDUCKGO_SEARCH_ENDPOINT` | `https://html.duckduckgo.com/html/` | — | `web_search` 的備援搜尋端點 |
+| `WEB_FETCH_ALLOWED_DOMAINS` | —（必填） | `*` | `web_fetch` 與 `web_search` 自動讀取的網頁限定在這些網域，含子網域，逗號分隔；明確寫 `*` 才表示不限制。不在白名單的搜尋結果照常回傳標題、網址與摘要，只是不讀取網頁 |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `true` | 同一次提問中讀過內部資料後，拒絕之後的 `web_search` 與 `web_fetch`：知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片（前文中先前提問的附件與回答不算）。查證模式被擋下時直接請模型作答；代理模式的子代理各自記錄，開始時沿用主代理當下的值 |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | 新對話的暫時標題；第一則使用者訊息送出後改為該訊息的前 50 字，超過 50 字時再加上 `...` |
 
 `WEB_FETCH_ALLOWED_DOMAINS` 的格式規則：
 
 - 不可為空；不限制時請明確寫 `*`，且 `*` 不能與其他網域並列。
 - 只填網域（小寫英數、連字號與點），不含 `https://` 與路徑，例如 `gov.tw,example.com`。
-- 無論白名單為何，`web_fetch` 都只能讀取使用者訊息或本次工具結果中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對），並一律經過 SSRF 驗證。
+- 無論白名單為何，`web_fetch` 都只能讀取使用者訊息或本次工具結果中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對），並一律經過 SSRF 驗證。`web_search` 自動讀取的網頁同樣經過白名單與 SSRF 驗證。
+
+### SearXNG
+
+`web_search` 查詢自架的 SearXNG，不再呼叫 Ollama Web Search 或 DuckDuckGo。設定檔是 [`deploy/searxng/settings.yml`](../deploy/searxng/settings.yml)：
+
+- 只開 google cse、yahoo、bing、duckduckgo 四個搜尋引擎，結果合併排序；其中一個被擋時其他引擎照常回傳，被擋的引擎與原因寫入日誌（`SearXNG 有搜尋引擎沒有回應`）：還有其他引擎回傳結果時記為 INFO，完全沒有結果時記為 WARNING。
+- 只提供 JSON 格式，網頁介面回 `403`；預設語言是 `zh-TW`，英文問題照常找到英文結果。
+- 只給後端呼叫，不對外開放，所以關閉了 SearXNG 自己的流量限制（`limiter`）與圖片代理。
+- 加密用的 `secret_key` 不寫在檔案裡，由環境變數 `SEARXNG_SECRET` 提供。
+
+以 `deploy/` 部署時，compose 會一起啟動 `searxng` 容器，只接在內部網路；`deploy/gen-env.sh` 會產生 `SEARXNG_SECRET` 並設定 `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`。不用 Docker 開發時，用同一份設定檔在本機啟動 SearXNG（映像版本與 `deploy/docker-compose.yml` 相同）：
+
+```powershell
+docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<openssl rand -hex 32 產生的值> searxng/searxng:2026.11.30-ac80ddb03
+```
+
+不需要聯網時改設 `ENABLE_WEB_SEARCH=false`，就不必啟動 SearXNG。
 
 ## 檢索、重排與切塊
 
@@ -389,6 +404,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `WEB_PORT` | 主機上對應到 `web`（nginx）容器 80 埠的連接埠 |
 | `WEB_CONTAINER_IP` | `web` 容器在 compose 網路中的固定 IP |
 | `NETWORK_SUBNET` | compose 網路 `askmiao-net` 的子網路；請選不與公司內網、VPN 或主機上其他 Docker 網路重疊的網段 |
+| `SEARXNG_SECRET` | `searxng` 容器的加密金鑰，見 [SearXNG](#searxng) |
 
 `deploy/gen-env.sh` 產生這份檔案：必須以環境變數提供 `PUBLIC_ORIGIN`、`WEB_PORT`、`NETWORK_SUBNET`、`WEB_CONTAINER_IP`，`deploy/.env` 已存在時拒絕覆寫。腳本複製 `backend/.env.example`，再在檔尾附加下列值：
 
@@ -400,6 +416,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `TOOL_SECRETS_KEY` | 隨機產生的 Fernet 金鑰 |
 | `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD` | 隨機產生的兩組密碼；帳號為 `askmiao_app` |
 | `DATABASE_URL` | 以上述帳號連到 `postgres:5432` 的 `chatbot` 資料庫 |
+| `WEB_SEARCH_ENDPOINT` | `http://searxng:8080/search` |
+| `SEARXNG_SECRET` | 隨機產生的 64 個十六進位字元 |
 | `ALLOWED_ORIGINS` | `PUBLIC_ORIGIN` |
 | `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`；容器內的 nginx 以 `X-Forwarded-For: $remote_addr` 覆寫該標頭，速率限制與登入失敗節流因此以真實用戶端 IP 計算 |
 | `WEB_PORT`、`WEB_CONTAINER_IP`、`NETWORK_SUBNET` | 輸入的值 |
@@ -456,6 +474,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 |---|---|---|
 | `MAX_TOOL_RESULT_CHARS` | 20,000 字元 | 每次工具呼叫的結果放進模型脈絡前的上限，超過的部分截斷 |
 | `MAX_AGENT_TURNS` | 30 | 代理模式最多呼叫模型幾輪，用完後請模型回報進度 |
+| `MAX_RESEARCH_KNOWLEDGE_SEARCHES`、`MAX_RESEARCH_WEB_SEARCHES`、`MAX_RESEARCH_TURNS` | 6 次、4 次、12 輪 | 查證模式每次提問最多查幾次知識庫、搜尋幾次網路、呼叫模型幾輪；任一項用完就請模型以已取得的資料作答。重複的網路搜尋回傳先前的結果，但仍計入次數 |
 | `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 字元 | 代理模式中所有工具結果合計的上限，超過時從最舊的換成一行說明 |
 | `MAX_PLAN_STEPS` | 12 | 代理模式計畫最多幾步 |
 | `MAX_PLAN_STEP_CHARS` | 120 字元 | 計畫每一步的長度上限 |
@@ -484,10 +503,12 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_REGEX_CONTEXT_CHARS`（`services/arazzo.py`） | 20,000 字元 | Arazzo `successCriteria` 的 regex 條件只比對內容的前這麼多字元 |
 | `MAX_KB_CATALOG_CHARS` | 4,000 字元 | `search_knowledge_base` 工具說明中文件目錄（檔名與摘要）的長度；每次呼叫模型都會送出，超過時只列出前面的文件並告知其餘份數 |
 | `MAX_MCP_CATALOG_CHARS` | 8,000 字元 | `read_mcp_resource`、`get_mcp_prompt` 工具說明中各自列出的 MCP resources 或 prompts 清單長度；放不下的伺服器不列出並寫入警告日誌 |
-| `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 字元 | `web_fetch` 抽取文字前，以及 `web_search` 解析 DuckDuckGo 結果頁前，先截斷 HTML 的長度 |
-| 聯網工具的逾時（`rag/tools.py`） | 15 秒、12 秒 | 呼叫 Ollama Web Search／Web Fetch API 的逾時，以及 `web_search` 改用 DuckDuckGo 時的逾時 |
-| `web_fetch` 直接抓取（`rag/tools.py`） | 12 秒、5 次、5 MiB、3,500 字元 | 直接抓取網頁的逾時、轉址次數（每一跳都重新做 SSRF 檢查並比對 `WEB_FETCH_ALLOWED_DOMAINS`）與回應大小；回傳的內文（含經 Ollama Web Fetch 取得的）截斷為 3,500 字元 |
-| `MAX_DATE_RANGE_CHARS`、`MAX_TARGET_DATES`、`MAX_FILTER_RECORDS`（`rag/tools.py`） | 200 字元、93 天、50 筆 | `filter_and_count_records` 的 `date_range` 長度、展開後的日期數與回傳筆數（`limit` 超過時夾到 50） |
+| `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 字元 | 讀取網頁時，抽取文字前先截斷 HTML 的長度 |
+| `WEB_SEARCH_TIMEOUT_SECONDS`、`MAX_WEB_SEARCH_RESULTS` | 15 秒、10 筆 | 呼叫 SearXNG 的逾時；`web_search` 的 `max_results` 超過時夾到 10 筆 |
+| `WEB_SEARCH_READ_PAGES`、`WEB_SEARCH_READ_DEADLINE_SECONDS`、`WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 頁、5 秒、1,000 字元 | `web_search` 同時讀取前 3 筆在白名單內的結果網頁；5 秒內沒讀完的頁面略過，照常回傳結果；每頁附上的相關段落合計不超過 1,000 字元 |
+| `WEB_PASSAGE_CHARS`、`MAX_WEB_PAGE_PASSAGE_CHARS` | 500 字元、30,000 字元 | 網頁內文切成段落的長度（相鄰的短區塊合併，過長的區塊切開），以及每頁最多拿前多少字元的內文來挑段落；斷詞與排名不受 `WEB_SEARCH_READ_DEADLINE_SECONDS` 限制，30,000 字元約 0.3 秒，100,000 字元約 1.1 秒 |
+| `WEB_FETCH_TIMEOUT_SECONDS`、`WEB_FETCH_MAX_REDIRECTS`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS` | 12 秒、5 次、5 MiB、3,500 字元 | 讀取網頁的逾時、轉址次數（每一跳都重新做 SSRF 檢查並比對 `WEB_FETCH_ALLOWED_DOMAINS`）與回應大小；`web_search` 自動讀取時只接受 `text/html`、`application/xhtml+xml`、`text/plain`，`web_fetch` 另外接受其他 `text/*`、JSON、XML 與沒有標示類型的回應，PDF 等二進位內容都回傳錯誤。`web_fetch` 回傳的內文最多 3,500 字元 |
+| `MAX_DATE_RANGE_CHARS`、`MAX_TARGET_DATES`、`MAX_FILTER_RANGE_DAYS`、`MAX_FILTER_RECORDS`（`rag/tools.py`） | 200 字元、93 種寫法、31 天、50 筆 | `filter_and_count_records` 的 `date_range` 長度、展開後的日期寫法數、日期區間最多逐日展開幾天（更長的區間請改用月份）與回傳筆數（`limit` 超過時夾到 50） |
 | `MAX_API_TOOL_RESPONSE_BYTES`（`api/api_tools.py`） | 1 MiB | 自訂 API 工具的回應本文上限，超過即中止讀取並回傳 `502` |
 | `MAX_API_TOOL_TEXT_CHARS`（`api/api_tools.py`） | 4,000 字元 | 自訂 API 工具的回應不是 JSON（`Content-Type` 不含 `application/json`，或內容無法解析）時，回傳給模型的文字長度 |
 | `MAX_API_TOOL_REDIRECTS`（`api/api_tools.py`）、`MAX_MCP_HTTP_REDIRECTS`（`services/mcp_service.py`） | 5 次、5 次 | 自訂 API 工具與 HTTP MCP 手動跟隨轉址的次數上限：轉址回應的本文不讀取，每一跳都重新做 SSRF 檢查；HTTP MCP 與自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 以外的方法只跟隨同一來源的轉址，自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 轉址到其他來源時不轉送憑證標頭。整個呼叫（含轉址）另以該工具或伺服器的 `timeout` 設定為總時限，自訂 API 工具逾時回傳 `504` |
@@ -506,6 +527,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `APPROVAL_TIMEOUT_SECONDS`（`rag/tool_approval.py`） | 300 秒 | 等待使用者核准工具呼叫的時間，逾時視為拒絕 |
 | `DNS_RESOLVE_TIMEOUT_SECONDS`、`DNS_RESOLVER_MAX_WORKERS`（`core/ssrf_protection.py`） | 5 秒；8 條與 4 條執行緒 | SSRF 驗證在兩個專用執行緒池中查詢 DNS：`web_fetch` 的使用者網址用 8 條（`DnsPool.USER_URL`），自訂 API 工具、HTTP MCP 與 OpenAPI 規格網址用 4 條（`DnsPool.CONFIGURED_ENDPOINT`），慢速網域占滿前者時不影響後者；逾時視為無法解析 |
 | `LLM_POOL_ACQUIRE_TIMEOUT_SECONDS`（`core/llm_client.py`） | 15 秒 | 等待 LLM 連線池名額的上限，與 `LLM_TIMEOUT` 分開，池被占滿時很快失敗 |
+| `LLM_KEEPALIVE_EXPIRY_SECONDS`（`core/llm_client.py`） | 2 秒 | LLM 連線池的閒置連線保留多久；要比模型伺服器的 keep-alive（vLLM 等 uvicorn 伺服器預設 5 秒）短，否則請求可能送到伺服器正在關閉的連線 |
 | `MAX_DISCOVERED_MODELS` | 500 | 「從 API 取得模型」回傳的模型數，依名稱排序後取前 500 個 |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | vLLM 模型上下文長度的快取秒數，過期後重新讀取 `/models` |
 
@@ -644,16 +666,19 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5
 ```
 
-**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈（不上網），依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [系統架構：答案評估](architecture.md#6-混合檢索與重排)。模型連線由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。每題重跑幾次、同時問幾題、評分用哪個模型都要明確指定：
+**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈，依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [系統架構：答案評估](architecture.md#6-混合檢索與重排)。模型連線由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。每題重跑幾次、同時問幾題、評分用哪個模型、可不可以上網（`--allow-web`）與讀過內部資料後是否停用聯網（`--block-web-after-kb`）都要明確指定，不沿用 `.env`：
 
 ```bash
 python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl \
   --provider vllm --api-base http://<vLLM 主機>:8000/v1 --model <模型名稱> \
   --mode research --reasoning-effort medium --runs 3 --concurrency 6 \
+  --allow-web false --block-web-after-kb true \
   --judge-model <模型名稱> --judge-reasoning-effort low --output answers.json
 ```
 
-`--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。報表的「時過時不過」代表同一題重跑結果不一致，數字、期限這類硬事實建議跑 10 次以上再下結論。
+評估上網的行為時，`.env` 或環境變數要有 `WEB_SEARCH_ENDPOINT`（SearXNG 的 `/search` 網址），改用網路題組 `eval/answer_web_golden.jsonl` 並設 `--allow-web true`；要讓模型先查知識庫、查不到再上網，`--block-web-after-kb` 設為 `false`。網路題的結果會隨搜尋引擎變動，請在同一次執行中比較改動前後。
+
+`--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。報表另外列出耗時與輪數的最大值、第一個字出現的時間、網路搜尋與重複搜尋的次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例；後者也會列出句子，用到計算的句子同樣會被列出，請人工判斷。報表的「時過時不過」代表同一題重跑結果不一致，數字、期限這類硬事實建議跑 10 次以上再下結論。
 
 ## 前端環境變數
 

@@ -33,6 +33,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      searxng:
+        condition: service_started
     volumes:
       - backend_data:/app/data
       - backend_keys:/app/keys
@@ -43,6 +45,16 @@ services:
       timeout: 5s
       retries: 20
       start_period: 180s
+    networks:
+      - askmiao-net
+  searxng:
+    image: searxng/searxng:2026.11.30-ac80ddb03
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET is required}
+      TZ: Asia/Taipei
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     networks:
       - askmiao-net
   web:

@@ -25,6 +25,7 @@ jobs:
         working-directory: backend
     env:
       ENABLE_WEB_SEARCH: "true"
+      WEB_SEARCH_ENDPOINT: http://127.0.0.1:18888/search
       CONVERSATION_HISTORY_MESSAGES: "6"
       LOG_DIR: logs
       SKILLS_DIR: data/skills

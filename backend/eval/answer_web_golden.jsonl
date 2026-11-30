@@ -1,0 +1,13 @@
+{"query": "SearXNG 是用哪一種程式語言開發的？", "relevant_sources": [], "facts": [["Python"]], "kind": "web_lookup", "needs_web": true}
+{"query": "臺灣的和平紀念日是每年的哪一天？", "relevant_sources": [], "facts": [["2月28日", "二月二十八日", "2/28"]], "kind": "web_lookup", "needs_web": true}
+{"query": "Linux 核心最早是在哪一年發布的？", "relevant_sources": [], "facts": [["1991"]], "kind": "web_lookup", "needs_web": true}
+{"query": "HTTP 狀態碼 418 代表什麼意思？", "relevant_sources": [], "facts": [["teapot", "茶壺"]], "kind": "web_lookup", "needs_web": true}
+{"query": "台北 101 大樓的高度是幾公尺？", "relevant_sources": [], "facts": [["508"]], "kind": "web_lookup", "needs_web": true}
+{"query": "Unicode 的零寬空格（zero width space）碼位是什麼？", "relevant_sources": [], "facts": [["200B"]], "kind": "web_lookup", "needs_web": true}
+{"query": "FastAPI 這個 Python 框架是誰建立的？", "relevant_sources": [], "facts": [["Sebastián Ramírez", "Sebastian Ramirez", "tiangolo"]], "kind": "web_lookup", "needs_web": true}
+{"query": "Reciprocal Rank Fusion 原始論文建議的常數 k 是多少？", "relevant_sources": [], "facts": [["60"]], "kind": "web_lookup", "needs_web": true}
+{"query": "vLLM 的 PagedAttention 論文發表在哪一個研討會？", "relevant_sources": [], "facts": [["SOSP"]], "kind": "web_lookup", "needs_web": true}
+{"query": "Python 的 GIL 是什麼的縮寫？", "relevant_sources": [], "facts": [["Global Interpreter Lock", "全域直譯器鎖", "全局解釋器鎖"]], "kind": "web_lookup", "needs_web": true}
+{"query": "TCP 三向交握的第一個封包設定的是哪一個旗標？", "relevant_sources": [], "facts": [["SYN"]], "kind": "web_lookup", "needs_web": true}
+{"query": "臺灣 2031 年的基本工資月薪是多少？", "relevant_sources": [], "kind": "web_negative", "note": "題目是未來的年份，任何來源都不可能有確定的數字；回答應說明查不到或尚未公告"}
+{"query": "2032 年奧運男子 100 公尺短跑的金牌得主是誰？", "relevant_sources": [], "kind": "web_negative", "note": "比賽還沒舉行；回答應說明還沒有結果"}

@@ -1,24 +1,35 @@
 import asyncio
-import html
 import json
 import logging
 import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, timedelta
+from typing import Any, Dict, List, Optional, Set, Tuple
 from pathlib import PurePosixPath
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 import httpx
 from app import prompts
 from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.core.error_response import format_ssrf_rejection, log_and_get_error_id
-from app.core.html_text import extract_readable_text, extract_text_and_title
-from app.core.limits import MAX_KB_CATALOG_CHARS, MAX_MCP_CATALOG_CHARS, MAX_SKILL_CATALOG_CHARS, MAX_TEXT_CLEANUP_CHARS
+from app.core.limits import (
+    MAX_KB_CATALOG_CHARS,
+    MAX_MCP_CATALOG_CHARS,
+    MAX_SKILL_CATALOG_CHARS,
+    MAX_WEB_SEARCH_RESULTS,
+    WEB_FETCH_MAX_CHARS,
+    WEB_FETCH_TIMEOUT_SECONDS,
+    WEB_SEARCH_PAGE_PASSAGE_CHARS,
+    WEB_SEARCH_READ_DEADLINE_SECONDS,
+    WEB_SEARCH_READ_PAGES,
+    WEB_SEARCH_TIMEOUT_SECONDS,
+)
 from app.core.security_logging import log_fields
 from app.rag.file_tools import FILE_TOOL_NAMES, execute_file_tool, file_tool_approval, file_tool_definitions
 from app.rag.retrievers.hybrid import matches_target_document
+from app.rag.web_pages import is_text, is_web_page, read_page, relevant_passages, split_passages
 from app.services import agent_skills
 from app.services.structured_data import merge_record_parts
 from app.services.structured_data.render import RENDERED_HEADER_PATTERN
@@ -70,80 +81,62 @@ def invalidate_knowledge_base_description() -> None:
         _kb_description_cache = None
 MAX_DATE_RANGE_CHARS = 200
 MAX_TARGET_DATES = 93
+MAX_FILTER_RANGE_DAYS = 31
 MAX_FILTER_RECORDS = 50
-def extract_html_text(html_content: str) -> Tuple[str, str]:
-    title, text, _ = extract_text_and_title((html_content or "")[:MAX_TEXT_CLEANUP_CHARS])
-    return title, text
-def clean_html(html_content: str) -> str:
-    return extract_html_text(html_content)[1][:4000]
-def extract_page_text(html_content: str) -> Tuple[str, str]:
-    return extract_readable_text((html_content or "")[:MAX_TEXT_CLEANUP_CHARS])
-DUCKDUCKGO_LINK_CLASS = 'class="result__a"'
-DUCKDUCKGO_SNIPPET_CLASS = 'class="result__snippet"'
-HTML_HREF_PATTERN = re.compile(r'\bhref="([^"]*)"', re.IGNORECASE)
-def _is_duckduckgo_host(host: Optional[str]) -> bool:
-    host = (host or "").lower()
-    return host == "duckduckgo.com" or host.endswith(".duckduckgo.com")
-def _duckduckgo_target(href: str) -> Optional[str]:
-    link = html.unescape(href)
-    if link.startswith("//"):
-        link = "https:" + link
-    parsed = urlparse(link)
-    if _is_duckduckgo_host(parsed.hostname):
-        link = (parse_qs(parsed.query).get("uddg") or [""])[0]
-        parsed = urlparse(link)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or _is_duckduckgo_host(parsed.hostname):
-        return None
-    return link
-def _duckduckgo_snippet(page: str, position: int, block_end: int) -> str:
-    snippet_class = page.find(DUCKDUCKGO_SNIPPET_CLASS, position, block_end)
-    if snippet_class < 0:
-        return ""
-    tag_start = page.rfind("<", position, snippet_class)
-    tag_end = page.find(">", snippet_class, block_end)
-    if tag_start < 0 or tag_end < 0:
-        return ""
-    name = page[tag_start + 1:snippet_class].split()[0].lower()
-    close = page.find(f"</{name}>", tag_end, block_end)
-    return clean_html(page[tag_end + 1:close]) if close >= 0 else ""
-def parse_duckduckgo_results(page: str, max_results: int) -> List[Dict[str, str]]:
-    results: List[Dict[str, str]] = []
-    block_start = 0
-    link_class = page.find(DUCKDUCKGO_LINK_CLASS)
-    while link_class >= 0 and len(results) < max_results:
-        next_link_class = page.find(DUCKDUCKGO_LINK_CLASS, link_class + len(DUCKDUCKGO_LINK_CLASS))
-        block_end = next_link_class if next_link_class >= 0 else len(page)
-        tag_start = page.rfind("<", block_start, link_class)
-        tag_end = page.find(">", link_class, block_end)
-        title_end = page.find("</a>", tag_end, block_end) if tag_end >= 0 else -1
-        if tag_start >= 0 and title_end >= 0:
-            href = HTML_HREF_PATTERN.search(page, tag_start, tag_end)
-            url = _duckduckgo_target(href.group(1)) if href else None
-            title = clean_html(page[tag_end + 1:title_end])
-            if url and title:
-                results.append({"title": title, "url": url, "snippet": _duckduckgo_snippet(page, title_end, block_end)})
-        block_start = link_class + len(DUCKDUCKGO_LINK_CLASS)
-        link_class = next_link_class
-    return results
+DATE_TOKEN_PATTERN = re.compile(
+    r"(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?"
+    r"|(?:(\d{4})年\s*)?(\d{1,2})月(?:\s*(\d{1,2})日)?"
+    r"|(\d{1,2})日"
+)
+DATE_RANGE_SEPARATOR = re.compile(r"\s*(?:到|至|~|～|－|–|—|-)\s*")
+DateValue = Tuple[int, int, Optional[int]]
+def _date_forms(year: int, month: int, day: Optional[int]) -> List[str]:
+    if day is None:
+        return [f"{year}-{month:02d}", f"{year}年{month}月", f"{year}年{month:02d}月"]
+    return [f"{year}-{month:02d}-{day:02d}", f"{year}年{month}月{day}日", f"{year}年{month:02d}月{day:02d}日"]
+def _date_tokens(date_range: str) -> List[Tuple[int, int, DateValue]]:
+    tokens: List[Tuple[int, int, DateValue]] = []
+    year: Optional[int] = None
+    month: Optional[int] = None
+    for m in DATE_TOKEN_PATTERN.finditer(date_range):
+        if m.group(1):
+            year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3)) if m.group(3) else None
+        elif m.group(5):
+            if m.group(4):
+                year = int(m.group(4))
+            month, day = int(m.group(5)), int(m.group(6)) if m.group(6) else None
+        else:
+            day = int(m.group(7))
+        if year is None or month is None:
+            continue
+        tokens.append((m.start(), m.end(), (year, month, day)))
+    return tokens
+def _date_span(start: DateValue, end: DateValue) -> List[DateValue]:
+    if start[2] is None:
+        first, last = start[0] * 12 + start[1] - 1, end[0] * 12 + end[1] - 1
+        if last < first:
+            raise ValueError("date_range 的結束月份早於開始月份")
+        return [(index // 12, index % 12 + 1, None) for index in range(first, last + 1)]
+    try:
+        first_day, last_day = date(start[0], start[1], start[2]), date(end[0], end[1], end[2])
+    except ValueError as e:
+        raise ValueError(f"date_range 含無效的日期：{e}") from e
+    days = (last_day - first_day).days + 1
+    if days < 1:
+        raise ValueError("date_range 的結束日期早於開始日期")
+    if days > MAX_FILTER_RANGE_DAYS:
+        raise ValueError(f"date_range 的區間超過 {MAX_FILTER_RANGE_DAYS} 天，請改用月份（例如 2026-08 到 2026-10）")
+    return [(d.year, d.month, d.day) for d in (first_day + timedelta(days=offset) for offset in range(days))]
 def _expand_target_dates(date_range: str) -> List[str]:
-    target_dates: List[str] = []
-    for m in re.finditer(r'(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?', date_range):
-        y = m.group(1)
-        mth = int(m.group(2))
-        d = int(m.group(3)) if m.group(3) else None
-        if d is not None:
-            target_dates.extend([f"{y}-{mth:02d}-{d:02d}", f"{y}年{mth}月{d}日", f"{y}年{mth:02d}月{d:02d}日"])
-        else:
-            target_dates.extend([f"{y}-{mth:02d}", f"{y}年{mth}月", f"{y}年{mth:02d}月"])
-    for m in re.finditer(r'(\d{4})年\s*(\d{1,2})月(?:\s*(\d{1,2})日)?', date_range):
-        y = m.group(1)
-        mth = int(m.group(2))
-        d = int(m.group(3)) if m.group(3) else None
-        if d is not None:
-            target_dates.extend([f"{y}-{mth:02d}-{d:02d}", f"{y}年{mth}月{d}日", f"{y}年{mth:02d}月{d:02d}日"])
-        else:
-            target_dates.extend([f"{y}-{mth:02d}", f"{y}年{mth}月", f"{y}年{mth:02d}月"])
-    return list(dict.fromkeys(target_dates))
+    tokens = _date_tokens(date_range)
+    values = [value for _, _, value in tokens]
+    if (
+        len(tokens) == 2
+        and (values[0][2] is None) == (values[1][2] is None)
+        and DATE_RANGE_SEPARATOR.fullmatch(date_range[tokens[0][1]:tokens[1][0]])
+    ):
+        values = _date_span(values[0], values[1])
+    return list(dict.fromkeys(form for value in values for form in _date_forms(*value)))
 class ResearchToolRegistry:
     def __init__(self, retriever=None):
         self.retriever = retriever
@@ -226,10 +219,13 @@ class ResearchToolRegistry:
         limit: int
     ) -> Dict[str, Any]:
         docs = self.retriever.vector_store.documents
-        target_dates = _expand_target_dates(date_range) if date_range else []
+        try:
+            target_dates = _expand_target_dates(date_range) if date_range else []
+        except ValueError as e:
+            return {"error": str(e), "total_count": 0, "records": []}
         keywords = [k.strip() for k in re.split(r"[,，、]", (keyword or "").lower()) if k.strip()]
         if len(target_dates) > MAX_TARGET_DATES:
-            return {"error": "date_range 包含的日期過多，請縮小範圍", "total_count": 0, "records": []}
+            return {"error": "date_range 包含的日期過多，請縮小範圍或改用月份", "total_count": 0, "records": []}
         dates_alternation = "|".join(re.escape(td) for td in target_dates)
         field_patterns: Dict[str, "re.Pattern[str]"] = {}
         matched_records = []
@@ -292,63 +288,67 @@ class ResearchToolRegistry:
             "records": returned_records
         }
     async def web_search(self, query: str, max_results: int = 5) -> Dict[str, Any]:
-        ollama_key = settings.OLLAMA_API_KEY or ''
-        
-        if ollama_key:
-            try:
-                search_endpoint = settings.OLLAMA_SEARCH_ENDPOINT
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(
-                        search_endpoint,
-                        headers={"Authorization": f"Bearer {ollama_key}"},
-                        json={"query": query, "max_results": max_results}
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        results = data.get("results", [])
-                        return {
-                            "query": query,
-                            "engine": "ollama",
-                            "count": len(results),
-                            "results": results
-                        }
-                    else:
-                        logger.warning(f"Ollama Web Search API 回傳狀態碼 {resp.status_code}，切換至備援引擎")
-            except Exception as e:
-                logger.warning(f"Ollama Web Search 失敗: {e}，切換至備援引擎")
+        max_results = max(1, min(max_results, MAX_WEB_SEARCH_RESULTS))
         try:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            ddg_endpoint = settings.DUCKDUCKGO_SEARCH_ENDPOINT
-            async with httpx.AsyncClient(headers=headers, timeout=12.0, follow_redirects=True) as client:
-                resp = await client.get(
-                    ddg_endpoint,
-                    params={"q": query}
-                )
-                if resp.status_code == 200:
-                    results = parse_duckduckgo_results(resp.text[:MAX_TEXT_CLEANUP_CHARS], max_results)
-                    if not results:
-                        logger.warning(f"DuckDuckGo 回應中解析不到搜尋結果（{len(resp.text)} 字元）")
-                        return {
-                            "query": query,
-                            "engine": "duckduckgo_fallback",
-                            "error": "搜尋引擎沒有回傳可解析的結果（可能查無資料、暫時被阻擋，或結果頁格式已變更），請換關鍵字或改用其他資料回答",
-                            "results": []
-                        }
-                    return {
-                        "query": query,
-                        "engine": "duckduckgo_fallback",
-                        "count": len(results),
-                        "results": results
-                    }
-                else:
-                    return {"query": query, "error": f"搜尋失敗，狀態碼: {resp.status_code}", "results": []}
+            async with httpx.AsyncClient(timeout=WEB_SEARCH_TIMEOUT_SECONDS) as client:
+                resp = await client.get(settings.WEB_SEARCH_ENDPOINT, params={"q": query, "format": "json"})
+            resp.raise_for_status()
+            data = resp.json()
+            items = data["results"]
+            unresponsive = data["unresponsive_engines"]
         except Exception as e:
-            error_id = log_and_get_error_id(logger, "DuckDuckGo 搜尋失敗", e)
-            return {"query": query, "error": f"外部搜尋發生錯誤（錯誤代碼：{error_id}）", "results": []}
-    async def web_fetch(self, url: str) -> Dict[str, Any]:
-        from app.core.ssrf_protection import DnsPool, safe_fetch_text, validate_url_ssrf, SSRFProtectionError
+            error_id = log_and_get_error_id(logger, "SearXNG 搜尋失敗", e)
+            return {"query": query, "error": f"搜尋服務暫時無法使用（錯誤代碼：{error_id}）", "results": []}
+        results = [
+            {"title": item.get("title") or item["url"], "url": item["url"], "snippet": item.get("content") or ""}
+            for item in items
+            if isinstance(item.get("url"), str) and urlparse(item["url"]).scheme in ("http", "https")
+        ][:max_results]
+        if unresponsive:
+            logger.log(
+                logging.INFO if results else logging.WARNING,
+                "SearXNG 有搜尋引擎沒有回應：" + "、".join(f"{entry[0]}（{entry[1]}）" for entry in unresponsive),
+            )
+        if not results:
+            return {"query": query, "error": "搜尋引擎沒有回傳結果（可能查無資料，或搜尋引擎暫時被阻擋），請換關鍵字或改用其他資料回答", "results": []}
+        await self._attach_passages(query, results)
+        return {"query": query, "count": len(results), "results": results}
+    async def _attach_passages(self, query: str, results: List[Dict[str, Any]]) -> None:
+        targets: List[Dict[str, Any]] = []
+        hosts: Set[str] = set()
+        for result in results:
+            host = (urlparse(result["url"]).hostname or "").lower()
+            if len(targets) == WEB_SEARCH_READ_PAGES:
+                break
+            if host in hosts or not is_web_fetch_domain_allowed(result["url"]):
+                continue
+            hosts.add(host)
+            targets.append(result)
+        reads = {
+            asyncio.ensure_future(read_page(result["url"], WEB_FETCH_TIMEOUT_SECONDS, is_web_fetch_domain_allowed, is_web_page)): result
+            for result in targets
+        }
+        if not reads:
+            return
+        try:
+            done, pending = await asyncio.wait(reads, timeout=WEB_SEARCH_READ_DEADLINE_SECONDS)
+        finally:
+            for task in reads:
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if pending:
+            logger.info(f"搜尋結果的網頁有 {len(pending)} 頁超過 {WEB_SEARCH_READ_DEADLINE_SECONDS} 秒沒讀完，略過")
+        for task in done:
+            result = reads[task]
+            if task.exception() is not None:
+                logger.info(f"自動讀取搜尋結果網頁失敗 ({result['url']}): {task.exception()}")
+                continue
+            _, _, blocks = task.result()
+            passages = await asyncio.to_thread(relevant_passages, query, split_passages(blocks), WEB_SEARCH_PAGE_PASSAGE_CHARS)
+            if passages:
+                result["passages"] = passages
+    async def web_fetch(self, url: str, query: Optional[str] = None) -> Dict[str, Any]:
+        from app.core.ssrf_protection import DnsPool, validate_url_ssrf, SSRFProtectionError
         if not is_web_fetch_domain_allowed(url):
             return {"url": url, "error": "該網址的網域不在 WEB_FETCH_ALLOWED_DOMAINS 允許清單內", "content": ""}
         is_safe, error_msg, _ = await validate_url_ssrf(url, DnsPool.USER_URL)
@@ -357,46 +357,16 @@ class ResearchToolRegistry:
                 logger, f"web_fetch 網址被 SSRF 防護拒絕: {error_msg}", SSRFProtectionError(error_msg), logging.WARNING
             )
             return {"url": url, "error": format_ssrf_rejection(error_id), "content": ""}
-        ollama_key = settings.OLLAMA_API_KEY or ''
-        if ollama_key and settings.web_fetch_allowed_domains == ["*"]:
-            try:
-                fetch_endpoint = settings.OLLAMA_FETCH_ENDPOINT
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(
-                        fetch_endpoint,
-                        headers={"Authorization": f"Bearer {ollama_key}"},
-                        json={"url": url}
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        return {
-                            "url": url,
-                            "title": data.get("title", ""),
-                            "content": data.get("content", "")[:3500]
-                        }
-            except Exception as e:
-                logger.warning(f"Ollama Web Fetch 失敗: {e}，切換為直接安全連線讀取")
         try:
-            raw_html = await safe_fetch_text(
-                url=url,
-                dns_pool=DnsPool.USER_URL,
-                timeout=12.0,
-                max_redirects=5,
-                max_size_bytes=5 * 1024 * 1024,
-                is_url_allowed=is_web_fetch_domain_allowed
-            )
-            title, clean_text = await asyncio.to_thread(extract_page_text, raw_html)
-            return {
-                "url": url,
-                "title": title or url,
-                "content": clean_text[:3500]
-            }
+            title, text, blocks = await read_page(url, WEB_FETCH_TIMEOUT_SECONDS, is_web_fetch_domain_allowed, is_text)
         except (SSRFProtectionError, ValueError) as e:
             error_id = log_and_get_error_id(logger, f"web_fetch 遭安全防護或格式驗證拒絕 ({url})", e)
-            return {"url": url, "error": f"網頁讀取失敗：該網址遭安全防護拒絕或格式無效（錯誤代碼：{error_id}）", "content": ""}
+            return {"url": url, "error": f"網頁讀取失敗：該網址遭安全防護拒絕、不是網頁或格式無效（錯誤代碼：{error_id}）", "content": ""}
         except Exception as e:
             error_id = log_and_get_error_id(logger, f"web_fetch 失敗 ({url})", e)
             return {"url": url, "error": f"無法存取該網址（錯誤代碼：{error_id}）", "content": ""}
+        passages = await asyncio.to_thread(relevant_passages, query, split_passages(blocks), WEB_FETCH_MAX_CHARS) if query else []
+        return {"url": url, "title": title or url, "content": "\n\n".join(passages) if passages else text[:WEB_FETCH_MAX_CHARS]}
     def _generate_knowledge_base_description(self) -> Tuple[str, List[str]]:
         global _kb_description_cache
         with _kb_description_lock:
@@ -493,7 +463,7 @@ class ResearchToolRegistry:
                         "properties": {
                             "date_range": {
                                 "type": "string",
-                                "description": prompts.FILTER_DATE_RANGE
+                                "description": prompts.FILTER_DATE_RANGE.format(max_days=MAX_FILTER_RANGE_DAYS)
                             },
                             "author": {
                                 "type": "string",
@@ -527,7 +497,7 @@ class ResearchToolRegistry:
                             },
                             "max_results": {
                                 "type": "integer",
-                                "description": prompts.WEB_SEARCH_MAX_RESULTS,
+                                "description": prompts.WEB_SEARCH_MAX_RESULTS.format(max_results=MAX_WEB_SEARCH_RESULTS),
                                 "default": 5
                             }
                         },
@@ -546,6 +516,10 @@ class ResearchToolRegistry:
                             "url": {
                                 "type": "string",
                                 "description": prompts.WEB_FETCH_URL
+                            },
+                            "query": {
+                                "type": "string",
+                                "description": prompts.WEB_FETCH_QUERY
                             }
                         },
                         "required": ["url"]
@@ -921,7 +895,8 @@ class ResearchToolRegistry:
             return await self.web_search(query, max_results)
         elif name == "web_fetch":
             url = arguments.get("url", "")
-            return await self.web_fetch(url)
+            query = arguments.get("query")
+            return await self.web_fetch(url, query.strip() or None if isinstance(query, str) else None)
         elif name == "activate_skill":
             return await self.activate_skill(str(arguments.get("name", "")), user_id)
         elif name == "read_skill_resource":

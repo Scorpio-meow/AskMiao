@@ -33,7 +33,8 @@ from app.models import Conversation, FileAttachment, LlmConnection, Message, Mes
 from app.models.database import Base
 from app.rag import agent as agent_module
 from app.rag.research_session import ResearchSession
-from app.rag.tools import ResearchToolRegistry, extract_html_text
+from app.core.html_text import extract_text_and_title
+from app.rag.tools import ResearchToolRegistry
 from app.services import conversation_files as conversation_files_module
 from app.services import pdf_service
 from app.services.chat_service import AttachmentQuotaExceeded, ChatService
@@ -376,10 +377,10 @@ def test_text_cleanup_is_linear():
     assert_fast(_replace_svg_blocks, "<svg " * 200_000)
     assert _extract_declared_json('const posts = [{"a": 1}];') == '[{"a": 1}]'
     assert_fast(_extract_declared_json, "const x = [{" + "}" * 200_000)
-    title, text = extract_html_text("<html><title>T</title><script>bad()</script><p>Hi <b>there</b></p></html>")
+    title, text, _ = extract_text_and_title("<html><title>T</title><script>bad()</script><p>Hi <b>there</b></p></html>")
     assert title == "T" and "bad" not in text and "Hi there" in text
-    assert_fast(extract_html_text, "<script" * 100_000)
-    assert_fast(extract_html_text, "<" * 300_000)
+    assert_fast(extract_text_and_title, "<script" * 100_000)
+    assert_fast(extract_text_and_title, "<" * 300_000)
 def test_split_faq_is_linear_and_keeps_semantics():
     text = "Q：特休幾天？\nA：依年資。\n補充說明\nＱ: 病假？\nＡ: 一年三十天"
     assert split_faq(text) == [("特休幾天？", "依年資。\n補充說明"), ("病假？", "一年三十天")]

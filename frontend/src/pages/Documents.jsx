@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useBlocker } from 'react-router-dom';
 import axios from 'axios';
 import api, { documentService } from '../services/api';
 import FilePreviewPanel from '../components/FilePreviewPanel';
@@ -45,8 +46,10 @@ function Documents() {
   const [success, setSuccess] = useState('');
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadItems, setUploadItems] = useState([]);
-  const [uploadDialog, setUploadDialog] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [maxFileSizeMb, setMaxFileSizeMb] = useState(null);
   const [uploadFinished, setUploadFinished] = useState(false);
+  const leaveBlocker = useBlocker(uploadLoading);
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [deletingIds, setDeletingIds] = useState({});
   const [pendingDelete, setPendingDelete] = useState(null);
@@ -63,6 +66,8 @@ function Documents() {
   const [isDragging, setIsDragging] = useState(false);
   const isMountedRef = useRef(true);
   const fileInputRef = useRef(null);
+  const uploadButtonRef = useRef(null);
+  const dropZoneRef = useRef(null);
   const cancelAllRef = useRef(false);
   useDocumentTitle('知識庫');
   useEffect(() => {
@@ -72,13 +77,23 @@ function Documents() {
       isMountedRef.current = false;
     };
   }, [fetchDocuments]);
+  useEffect(() => {
+    api.get('/documents/upload-limits')
+      .then((response) => {
+        if (isMountedRef.current) setMaxFileSizeMb(response.data.max_file_size_mb);
+      })
+      .catch((err) => console.error('Upload limits error:', describeRequestError(err)));
+  }, []);
+  useEffect(() => {
+    if (uploadOpen) dropZoneRef.current?.focus();
+  }, [uploadOpen]);
   const processFiles = (files) => {
     if (!files || !files.length) return;
     const allowedExtensions = [
       '.txt', '.md', '.markdown', '.pdf', '.docx', '.pptx', '.xlsx',
       '.csv', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.html', '.htm', '.log',
       '.py', '.js', '.ts', '.tsx', '.jsx', '.java', '.cpp', '.c', '.sql',
-      '.sh', '.ini', '.env'
+      '.sh', '.ini', '.env', '.png', '.jpg', '.jpeg', '.webp'
     ];
     const allowedTypes = [
       'text/plain',
@@ -96,19 +111,21 @@ function Documents() {
       'text/xml',
       'application/xml',
       'text/yaml',
-      'application/x-yaml'
+      'application/x-yaml',
+      'image/png',
+      'image/jpeg',
+      'image/webp'
     ];
-    const maxSize = 50 * 1024 * 1024;
     const accepted = [];
     for (const file of files) {
       const ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
       const isAllowed = allowedTypes.includes(file.type) || allowedExtensions.includes(ext) || file.type.startsWith('text/');
       if (!isAllowed) {
-        setLocalError(`不支援的檔案類型（${file.name}）。支援 PDF、Word、PPT、Excel、Markdown、CSV、JSON、HTML、程式碼等檔案`);
+        setLocalError(`不支援的檔案類型（${file.name}）。支援 PDF、Word、PPT、Excel、Markdown、CSV、JSON、HTML、程式碼與圖片等檔案`);
         return;
       }
-      if (file.size > maxSize) {
-        setLocalError(`檔案大小不能超過 50MB（${file.name}）`);
+      if (maxFileSizeMb !== null && file.size > maxFileSizeMb * 1024 * 1024) {
+        setLocalError(`檔案大小不能超過 ${maxFileSizeMb}MB（${file.name}）`);
         return;
       }
       if (!selectedFiles.some(f => f.name === file.name && f.size === file.size)) {
@@ -254,10 +271,11 @@ function Documents() {
     setUploadItems([]);
     setUploadFinished(false);
   };
-  const closeUploadDialog = () => {
+  const closeUploadPanel = () => {
     if (uploadLoading) return;
-    setUploadDialog(false);
+    setUploadOpen(false);
     if (uploadFinished) resetUploadQueue();
+    uploadButtonRef.current?.focus();
   };
   const startUpload = async () => {
     if (!selectedFiles || selectedFiles.length === 0) {
@@ -295,7 +313,8 @@ function Documents() {
     }
     if (unfinishedCount === 0) {
       resetUploadQueue();
-      setUploadDialog(false);
+      setUploadOpen(false);
+      uploadButtonRef.current?.focus();
       setSuccess(`文件上傳完成：成功 ${successCount} 個`);
       return;
     }
@@ -503,9 +522,12 @@ function Documents() {
             {rebuildLoading ? '重建中...' : '重建索引'}
           </Button>
           <Button
+            ref={uploadButtonRef}
             variant="primary"
             startIcon={<Icon name="upload" size={16} />}
-            onClick={() => setUploadDialog(true)}
+            onClick={() => (uploadOpen ? dropZoneRef.current?.focus() : setUploadOpen(true))}
+            aria-expanded={uploadOpen}
+            aria-controls="upload-panel"
           >
             上傳文件
           </Button>
@@ -534,6 +556,190 @@ function Documents() {
         <Alert severity="success" className={styles.pageAlert} onClose={() => setSuccess('')}>
           {success}
         </Alert>
+      )}
+      {uploadOpen && (
+        <section id="upload-panel" className={`${styles.card} ${styles.uploadPanel}`} aria-labelledby="upload-panel-title">
+          <div className={styles.cardHeader}>
+            <h2 id="upload-panel-title" className={styles.cardTitle}>上傳文件到知識庫</h2>
+            <IconButton size="sm" onClick={closeUploadPanel} disabled={uploadLoading} aria-label="關閉上傳區" title="關閉上傳區">
+              <Icon name="close" size={16} />
+            </IconButton>
+          </div>
+          <div className={styles.uploadBody}>
+            <input
+              ref={fileInputRef}
+              accept=".txt,.md,.markdown,.pdf,.docx,.pptx,.xlsx,.csv,.json,.jsonl,.yaml,.yml,.xml,.html,.htm,.log,.py,.js,.ts,.tsx,.jsx,.java,.cpp,.c,.sql,.sh,.ini,.env,.png,.jpg,.jpeg,.webp"
+              className={styles.hiddenFileInput}
+              type="file"
+              multiple
+              onChange={handleFileSelect}
+            />
+            <button
+              ref={dropZoneRef}
+              type="button"
+              className={`${styles.dropZone} ${isDragging ? styles.dropZoneActive : ''}`}
+              onClick={() => fileInputRef.current?.click()}
+              onDragEnter={handleDragEnter}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              disabled={uploadLoading}
+            >
+              <span className={styles.dropZoneIconWrap}>
+                <Icon name="upload" size={24} />
+              </span>
+              <span className={styles.dropZoneTitle}>
+                {isDragging ? '放開以新增檔案' : '拖曳檔案至此處，或點擊選擇檔案'}
+              </span>
+              <span className={styles.dropZoneSubtitle}>
+                {maxFileSizeMb === null ? '支援多檔案批次選取' : `支援多檔案批次選取，單一檔案上限 ${maxFileSizeMb}MB`}
+              </span>
+              <span className={styles.formatTagsWrap}>
+                <span className={styles.formatTag}>PDF</span>
+                <span className={styles.formatTag}>Word (DOCX)</span>
+                <span className={styles.formatTag}>PPT (PPTX)</span>
+                <span className={styles.formatTag}>Excel (XLSX/CSV)</span>
+                <span className={styles.formatTag}>Markdown</span>
+                <span className={styles.formatTag}>JSON / JSONL / YAML</span>
+                <span className={styles.formatTag}>HTML</span>
+                <span className={styles.formatTag}>Code (.py, .js, .ts...)</span>
+                <span className={styles.formatTag}>圖片 (PNG/JPG/WebP)</span>
+              </span>
+            </button>
+            {uploadFinished && pendingUploadCount > 0 && (
+              <Alert severity={failedItems.length > 0 ? 'error' : 'warning'} className={styles.uploadSummary}>
+                {failedItems.length > 0
+                  ? `有 ${failedItems.length} 個檔案沒有成功入庫，原因列在各檔案下方。可以修正後重新上傳。`
+                  : `已取消 ${pendingUploadCount} 個檔案的上傳，可以再次開始上傳。`}
+              </Alert>
+            )}
+            {uploadFinished && pendingUploadCount === 0 && warnedItems.length > 0 && (
+              <Alert severity="warning" className={styles.uploadSummary}>
+                {`檔案都已入庫，但有 ${warnedItems.length} 個檔案未能以結構化資料切分，原因列在各檔案下方。`}
+              </Alert>
+            )}
+            {selectedFiles && selectedFiles.length > 0 && (
+              <div className={styles.selectedFilesBox}>
+                <div className={styles.fileQueueHeader}>
+                  <div className={styles.fileQueueTitle}>
+                    待處理清單 ({selectedFiles.length} 個檔案，共 {formatFileSize(selectedFiles.reduce((acc, f) => acc + f.size, 0))})
+                  </div>
+                  <Button
+                    variant="text"
+                    size="sm"
+                    onClick={removeSelectedFiles}
+                    disabled={uploadLoading}
+                    startIcon={<Icon name="delete" size={14} />}
+                  >
+                    清空清單
+                  </Button>
+                </div>
+                <ul className={styles.fileQueueList} role="list">
+                  {selectedFiles.map((f, idx) => {
+                    const item = uploadItems[idx] || { progress: 0, status: 'ready', detail: null };
+                    const extLabel = getFileTypeLabel(f.type, f.name);
+                    const chipProps = getStatusChipProps(item.status);
+                    return (
+                      <li key={idx} className={styles.fileCard}>
+                        <div className={styles.fileCardTop}>
+                          <div className={styles.fileCardLeft}>
+                            <span className={`${styles.fileBadge} ${getFileBadgeClass(extLabel)}`}>
+                              {extLabel}
+                            </span>
+                            <div className={styles.fileInfoText}>
+                              <div className={styles.fileName} title={f.name}>{f.name}</div>
+                              <div className={styles.fileSize}>{formatFileSize(f.size)}</div>
+                            </div>
+                          </div>
+                          <div className={styles.fileCardRight}>
+                            <Chip
+                              label={chipProps.label}
+                              color={chipProps.color}
+                              variant={chipProps.variant}
+                              icon={chipProps.icon}
+                              size="sm"
+                            />
+                            {item.status === 'uploading' ? (
+                              <IconButton
+                                size="sm"
+                                onClick={() => cancelUpload(idx)}
+                                aria-label={`取消上傳 ${f.name}`}
+                                title="取消此檔案上傳"
+                              >
+                                <Icon name="close" size={14} />
+                              </IconButton>
+                            ) : (
+                              <IconButton
+                                size="sm"
+                                onClick={() => removeFileAt(idx)}
+                                disabled={uploadLoading}
+                                aria-label={`從清單移除 ${f.name}`}
+                                title="從清單移除"
+                              >
+                                <Icon name="delete" size={14} />
+                              </IconButton>
+                            )}
+                          </div>
+                        </div>
+                        {item.status === 'failed' && item.detail && (
+                          <p className={styles.fileError}>{item.detail}</p>
+                        )}
+                        {item.status === 'success' && item.detail && (
+                          <p className={styles.fileNote}>{item.detail}</p>
+                        )}
+                        {item.status === 'success' && item.warning && (
+                          <p className={styles.fileWarning}>{item.warning}</p>
+                        )}
+                        {item.status === 'uploading' && (
+                          <div>
+                            <div
+                              className={styles.progressBar}
+                              role="progressbar"
+                              aria-valuenow={item.progress}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={`${f.name} 上傳進度`}
+                            >
+                              <div className={styles.progressFill} style={{ '--progress': item.progress / 100 }} />
+                            </div>
+                            <div className={styles.progressMeta}>
+                              <span>{item.progress < 100 ? '上傳中...' : '正在切塊與建立向量索引...'}</span>
+                              <span>{item.progress}%</span>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+          <div className={styles.uploadActions}>
+            <div>
+              {uploadLoading && (
+                <Button variant="outline" size="sm" onClick={cancelAllUploads}>
+                  取消全部上傳
+                </Button>
+              )}
+            </div>
+            <div className={styles.uploadActionsRight}>
+              <Button
+                variant="primary"
+                startIcon={<Icon name="upload" size={16} />}
+                onClick={startUpload}
+                disabled={pendingUploadCount === 0 || uploadLoading}
+                loading={uploadLoading}
+              >
+                {uploadLoading
+                  ? '正在入庫處理中...'
+                  : uploadFinished
+                    ? `重新上傳未完成的檔案 (${pendingUploadCount})`
+                    : `開始上傳 (${pendingUploadCount})`}
+              </Button>
+            </div>
+          </div>
+        </section>
       )}
       <div className={styles.card}>
         <div className={styles.cardHeader}>
@@ -665,207 +871,22 @@ function Documents() {
           </ul>
         )}
       </div>
-      <Dialog
-        open={uploadDialog}
-        onClose={uploadLoading ? undefined : closeUploadDialog}
-        maxWidth="md"
-        fullWidth
-      >
-        <DialogTitle
-          icon={
-            <div className={styles.dialogIconBadge}>
-              <Icon name="upload" size={20} />
-            </div>
-          }
-          subtitle="支援將多種格式檔案切塊、向量化並存入 RAG 檢索庫"
-          onClose={closeUploadDialog}
-          closeDisabled={uploadLoading}
-        >
-          上傳文件到知識庫
-        </DialogTitle>
-        <DialogContent>
-          <input
-            ref={fileInputRef}
-            accept=".txt,.md,.markdown,.pdf,.docx,.pptx,.xlsx,.csv,.json,.jsonl,.yaml,.yml,.xml,.html,.htm,.log,.py,.js,.ts,.tsx,.jsx,.java,.cpp,.c,.sql,.sh,.ini,.env"
-            className={styles.hiddenFileInput}
-            type="file"
-            multiple
-            onChange={handleFileSelect}
-          />
-          <button
-            type="button"
-            className={`${styles.dropZone} ${isDragging ? styles.dropZoneActive : ''}`}
-            onClick={() => fileInputRef.current?.click()}
-            onDragEnter={handleDragEnter}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-            disabled={uploadLoading}
-          >
-            <span className={styles.dropZoneIconWrap}>
-              <Icon name="upload" size={24} />
-            </span>
-            <span className={styles.dropZoneTitle}>
-              {isDragging ? '放開以新增檔案' : '拖曳檔案至此處，或點擊選擇檔案'}
-            </span>
-            <span className={styles.dropZoneSubtitle}>
-              支援多檔案批次選取，單一檔案上限 50MB
-            </span>
-            <span className={styles.formatTagsWrap}>
-              <span className={styles.formatTag}>PDF</span>
-              <span className={styles.formatTag}>Word (DOCX)</span>
-              <span className={styles.formatTag}>PPT (PPTX)</span>
-              <span className={styles.formatTag}>Excel (XLSX/CSV)</span>
-              <span className={styles.formatTag}>Markdown</span>
-              <span className={styles.formatTag}>JSON / JSONL / YAML</span>
-              <span className={styles.formatTag}>HTML</span>
-              <span className={styles.formatTag}>Code (.py, .js, .ts...)</span>
-            </span>
-          </button>
-          {uploadFinished && pendingUploadCount > 0 && (
-            <Alert severity={failedItems.length > 0 ? 'error' : 'warning'} className={styles.uploadSummary}>
-              {failedItems.length > 0
-                ? `有 ${failedItems.length} 個檔案沒有成功入庫，原因列在各檔案下方。可以修正後重新上傳。`
-                : `已取消 ${pendingUploadCount} 個檔案的上傳，可以再次開始上傳。`}
-            </Alert>
-          )}
-          {uploadFinished && pendingUploadCount === 0 && warnedItems.length > 0 && (
-            <Alert severity="warning" className={styles.uploadSummary}>
-              {`檔案都已入庫，但有 ${warnedItems.length} 個檔案未能以結構化資料切分，原因列在各檔案下方。`}
-            </Alert>
-          )}
-          {selectedFiles && selectedFiles.length > 0 && (
-            <div className={styles.selectedFilesBox}>
-              <div className={styles.fileQueueHeader}>
-                <div className={styles.fileQueueTitle}>
-                  待處理清單 ({selectedFiles.length} 個檔案，共 {formatFileSize(selectedFiles.reduce((acc, f) => acc + f.size, 0))})
-                </div>
-                <Button
-                  variant="text"
-                  size="sm"
-                  onClick={removeSelectedFiles}
-                  disabled={uploadLoading}
-                  startIcon={<Icon name="delete" size={14} />}
-                >
-                  清空清單
-                </Button>
-              </div>
-              <ul className={styles.fileQueueList} role="list">
-                {selectedFiles.map((f, idx) => {
-                  const item = uploadItems[idx] || { progress: 0, status: 'ready', detail: null };
-                  const extLabel = getFileTypeLabel(f.type, f.name);
-                  const chipProps = getStatusChipProps(item.status);
-                  return (
-                    <li key={idx} className={styles.fileCard}>
-                      <div className={styles.fileCardTop}>
-                        <div className={styles.fileCardLeft}>
-                          <span className={`${styles.fileBadge} ${getFileBadgeClass(extLabel)}`}>
-                            {extLabel}
-                          </span>
-                          <div className={styles.fileInfoText}>
-                            <div className={styles.fileName} title={f.name}>{f.name}</div>
-                            <div className={styles.fileSize}>{formatFileSize(f.size)}</div>
-                          </div>
-                        </div>
-                        <div className={styles.fileCardRight}>
-                          <Chip
-                            label={chipProps.label}
-                            color={chipProps.color}
-                            variant={chipProps.variant}
-                            icon={chipProps.icon}
-                            size="sm"
-                          />
-                          {item.status === 'uploading' ? (
-                            <IconButton
-                              size="sm"
-                              onClick={() => cancelUpload(idx)}
-                              aria-label={`取消上傳 ${f.name}`}
-                              title="取消此檔案上傳"
-                            >
-                              <Icon name="close" size={14} />
-                            </IconButton>
-                          ) : (
-                            <IconButton
-                              size="sm"
-                              onClick={() => removeFileAt(idx)}
-                              disabled={uploadLoading}
-                              aria-label={`從清單移除 ${f.name}`}
-                              title="從清單移除"
-                            >
-                              <Icon name="delete" size={14} />
-                            </IconButton>
-                          )}
-                        </div>
-                      </div>
-                      {item.status === 'failed' && item.detail && (
-                        <p className={styles.fileError}>{item.detail}</p>
-                      )}
-                      {item.status === 'success' && item.detail && (
-                        <p className={styles.fileNote}>{item.detail}</p>
-                      )}
-                      {item.status === 'success' && item.warning && (
-                        <p className={styles.fileWarning}>{item.warning}</p>
-                      )}
-                      {item.status === 'uploading' && (
-                        <div>
-                          <div
-                            className={styles.progressBar}
-                            role="progressbar"
-                            aria-valuenow={item.progress}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-label={`${f.name} 上傳進度`}
-                          >
-                            <div className={styles.progressFill} style={{ '--progress': item.progress / 100 }} />
-                          </div>
-                          <div className={styles.progressMeta}>
-                            <span>{item.progress < 100 ? '上傳中...' : '正在切塊與建立向量索引...'}</span>
-                            <span>{item.progress}%</span>
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-        </DialogContent>
-        <DialogActions className={styles.uploadActions}>
-          <div>
-            {uploadLoading && (
-              <Button variant="outline" size="sm" onClick={cancelAllUploads}>
-                取消全部上傳
-              </Button>
-            )}
-          </div>
-          <div className={styles.uploadActionsRight}>
-            <Button
-              variant="secondary"
-              onClick={closeUploadDialog}
-              disabled={uploadLoading}
-            >
-              關閉
-            </Button>
-            <Button
-              variant="primary"
-              startIcon={<Icon name="upload" size={16} />}
-              onClick={startUpload}
-              disabled={pendingUploadCount === 0 || uploadLoading}
-              loading={uploadLoading}
-            >
-              {uploadLoading
-                ? '正在入庫處理中...'
-                : uploadFinished
-                  ? `重新上傳未完成的檔案 (${pendingUploadCount})`
-                  : `開始上傳 (${pendingUploadCount})`}
-            </Button>
-          </div>
-        </DialogActions>
-      </Dialog>
       {previewDoc && previewSource && (
         <FilePreviewPanel key={previewDoc.id} placement="peek" source={previewSource} onClose={() => setPreviewDoc(null)} />
       )}
+      <ConfirmDialog
+        open={leaveBlocker.state === 'blocked'}
+        title="上傳還沒完成，要離開嗎？"
+        description="還沒送出的檔案會取消；已經送出、正在處理的檔案仍會完成入庫。離開後也看不到哪些檔案沒有成功入庫。"
+        confirmLabel="取消上傳並離開"
+        cancelLabel="留在這頁"
+        destructive
+        onConfirm={() => {
+          cancelAllUploads();
+          leaveBlocker.proceed();
+        }}
+        onCancel={() => leaveBlocker.reset()}
+      />
       <ConfirmDialog
         open={confirmRemoveOpen}
         title="確認清空待上傳清單？"

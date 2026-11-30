@@ -1,4 +1,4 @@
-from typing import Callable, Dict, List, Tuple, Optional
+from typing import Callable, Dict, List, Sequence, Tuple, Optional
 import os
 import json
 import time
@@ -11,18 +11,41 @@ SIGNATURE_FILENAME = "tokenizer_signature.json"
 WRITE_ATTEMPTS = 3
 HAN_NGRAM_FIELDS = {"han_unigrams": 1, "han_bigrams": 2}
 QUERY_FIELDS = ("content",) + tuple(HAN_NGRAM_FIELDS)
+PASSAGE_QUERY_FIELDS = ("content", "han_bigrams")
 if HAS_WHOOSH:
     from whoosh import fields, scoring
-    from whoosh.filedb.filestore import FileStorage
+    from whoosh.filedb.filestore import FileStorage, RamStorage
     from whoosh.query import Or, Term
     from whoosh.writing import AsyncWriter
 else:
     fields = None
     scoring = None
     FileStorage = None
+    RamStorage = None
     Or = None
     Term = None
     AsyncWriter = None
+def query_terms(schema, query: str, field_names: Sequence[str]) -> List["Term"]:
+    return [
+        Term(field_name, term)
+        for field_name in field_names
+        for term in dict.fromkeys(schema[field_name].process_text(query, mode="query"))
+    ]
+def rank_passages(query: str, passages: Sequence[str], top_k: int) -> List[int]:
+    schema = fields.Schema(
+        position=fields.NUMERIC(stored=True),
+        content=fields.TEXT(analyzer=get_chinese_analyzer()),
+        han_bigrams=fields.TEXT(analyzer=get_han_ngram_analyzer(HAN_NGRAM_FIELDS["han_bigrams"])),
+    )
+    terms = query_terms(schema, query, PASSAGE_QUERY_FIELDS)
+    if not passages or not terms:
+        return []
+    index = RamStorage().create_index(schema)
+    with index.writer() as writer:
+        for position, passage in enumerate(passages):
+            writer.add_document(position=position, content=passage, han_bigrams=passage)
+    with index.searcher() as searcher:
+        return [hit["position"] for hit in searcher.search(Or(terms), limit=top_k)]
 class BM25StoreManager:
     def __init__(self, data_dir: Optional[str] = None, bm25_index_dir: Optional[str] = None):
         from app.core.config import settings
@@ -138,11 +161,7 @@ class BM25StoreManager:
         if not HAS_WHOOSH or not self.bm25_searcher or not self.bm25_index or chunk_ids == []:
             return []
         try:
-            terms = [
-                Term(field_name, term)
-                for field_name in QUERY_FIELDS
-                for term in dict.fromkeys(self.bm25_index.schema[field_name].process_text(query, mode="query"))
-            ]
+            terms = query_terms(self.bm25_index.schema, query, QUERY_FIELDS)
             if not terms:
                 return []
             query_obj = Or(terms)

@@ -55,6 +55,7 @@ const formatStepQueryParam = (step: ResearchTraceStep): string => {
     if (fields.target_document) parts.push(`文件: ${toDisplayText(fields.target_document)}`);
     if (parts.length > 0) return parts.join(' | ');
   }
+  if (step.tool === 'web_fetch') return toDisplayText(fields.url);
   if (fields.filename) return toDisplayText(fields.filename);
   if (fields.file_id !== undefined && fields.file_id !== null) return `#${toDisplayText(fields.file_id)}`;
   return toDisplayText(fields.query) || toDisplayText(fields.url);

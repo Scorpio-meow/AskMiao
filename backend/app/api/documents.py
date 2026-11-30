@@ -372,6 +372,9 @@ DOCUMENT_LIST_COLUMNS = (
     DBDocument.created_at,
     DBDocument.is_processed,
 )
+@router.get("/upload-limits")
+def get_upload_limits(current_user: dict = Depends(get_current_admin_user)):
+    return {"max_file_size_mb": MAX_FILE_SIZE_MB}
 @router.get("/")
 def get_documents(
     db: Session = Depends(get_db),

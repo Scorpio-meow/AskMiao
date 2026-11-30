@@ -24,6 +24,7 @@ def case(**overrides):
         "facts": [["5500"]],
         "kind": "lookup",
         "note": "",
+        "needs_web": False,
     }
     fields.update(overrides)
     return AnswerCase(**fields)
@@ -82,13 +83,14 @@ def test_judge_prompt_carries_reference_and_strips_citations():
         parse_judgement('{"verdict": "maybe"}')
     with pytest.raises(ValueError):
         parse_judgement("看起來正確")
+NO_WEB = {"web_searches": 0, "repeated_web_searches": 0, "unsupported_numbers": 0}
 def test_summary_counts_stability_and_kinds():
     negative = case(query="宿舍", relevant_sources=[], relevant_passages=[], facts=[], kind="negative")
     results = [
-        [{"grade": {"passed": True, "failure": None, "facts_ok": True, "cite_source": True, "cite_passage": True, "searched": True, "judge": None}, "total_time": 4.0, "turns_used": 2}] * 2,
+        [{"grade": {"passed": True, "failure": None, "facts_ok": True, "cite_source": True, "cite_passage": True, "searched": True, "judge": None, **NO_WEB}, "total_time": 4.0, "turns_used": 2}] * 2,
         [
-            {"grade": {"passed": True, "failure": None, "refused": True, "searched": True, "judge": None}, "total_time": 2.0, "turns_used": 2},
-            {"grade": {"passed": False, "failure": "not_refused", "refused": False, "searched": False, "judge": None}, "total_time": 6.0, "turns_used": 1},
+            {"grade": {"passed": True, "failure": None, "refused": True, "searched": True, "judge": None, **NO_WEB}, "total_time": 2.0, "turns_used": 2},
+            {"grade": {"passed": False, "failure": "not_refused", "refused": False, "searched": False, "judge": None, **NO_WEB}, "total_time": 6.0, "turns_used": 1},
         ],
     ]
     summary = summarize([case(), negative], results)
@@ -111,3 +113,32 @@ def test_bundled_answer_set_covers_every_retrieval_question():
     assert set(retrieval) <= queries
     assert len(queries) == len(cases)
     assert {c.kind for c in cases} >= {"lookup", "negative", "calc", "multi_doc", "false_premise", "compare", "count"}
+def test_web_cases_need_a_web_search_and_a_web_citation():
+    web = case(query="SearXNG 用什麼語言", relevant_sources=[], relevant_passages=[], facts=[["Python"]], kind="web_lookup", needs_web=True)
+    assert not web.negative
+    correct = {"verdict": "correct", "reason": ""}
+    searched = [{"tool": "web_search", "arguments": {"query": "SearXNG 語言"}}, {"tool": "web_search", "arguments": {"query": " searxng 語言 "}}]
+    url_detail = [{"citation": 1, "source": "SearXNG", "url": "https://docs.searxng.org", "snippet": "written in Python"}]
+    passed = grade(web, {"answer": "Python [1]", "sources_detail": url_detail, "steps": searched}, LOOKUP, correct)
+    assert passed["passed"] and passed["web_searches"] == 2 and passed["repeated_web_searches"] == 1
+    assert grade(web, {"answer": "Python", "sources_detail": [], "steps": []}, LOOKUP, correct)["failure"] == "no_web_search"
+    assert grade(web, {"answer": "Python", "sources_detail": [], "steps": searched}, LOOKUP, correct)["failure"] == "no_web_citation"
+    messages = judge_messages(web, "Python [1]", url_detail, LOOKUP)
+    assert "要上網查" in messages[1]["content"] and "written in Python" in messages[1]["content"]
+def test_loader_checks_web_cases(tmp_path):
+    path = tmp_path / "golden.jsonl"
+    path.write_text(json.dumps({"query": "q", "relevant_sources": ["a.md"], "facts": [["x"]], "kind": "web", "needs_web": True}), encoding="utf-8")
+    with pytest.raises(ValueError, match="網路題"):
+        load_answer_cases(str(path))
+    path.write_text(json.dumps({"query": "q", "relevant_sources": [], "facts": [["x"]], "kind": "web", "needs_web": "yes"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="needs_web"):
+        load_answer_cases(str(path))
+def test_bundled_web_set_loads():
+    cases = load_answer_cases(str(GOLDEN.parent / "answer_web_golden.jsonl"))
+    assert any(c.needs_web for c in cases) and any(c.negative for c in cases)
+def test_summary_counts_web_cases_as_answerable():
+    web = case(query="SearXNG", relevant_sources=[], relevant_passages=[], facts=[["Python"]], kind="web_lookup", needs_web=True)
+    results = [[{"grade": {"passed": True, "failure": None, "facts_ok": True, "cite_web": True, "searched": False, "judge": {"verdict": "correct", "reason": ""}, **NO_WEB, "web_searches": 1}, "total_time": 3.0, "turns_used": 2}]]
+    summary = summarize([web], results)
+    assert (summary["num_positive"], summary["positive_pass_rate"], summary["facts_rate"], summary["judge_correct_rate"]) == (1, 1.0, 1.0, 1.0)
+    assert summary["cite_source_rate"] is None and summary["web_on_kb_rate"] is None

@@ -2,7 +2,7 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> 本文件說明 AskMiao 後端 **8.14.3** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
+> 本文件說明 AskMiao 後端 **9.0.0** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
 
 ## 目錄
 
@@ -370,6 +370,7 @@
 | `step_end` | 每次工具呼叫結束 | `step`、`tool`、`arguments`、`output_preview`（結果 JSON 的前 300 字）、`duration_seconds`、`status`（`success` / `error`），以及 `step_start` 帶過的 `note` |
 | `file` | 對話檔案工具成功，緊接在該次 `step_end` 之後 | `action`（`created`、`updated`、`deleted`）、`file`（檔案物件，見 [2.10](#210-get-apichatconversationsconversation_idfiles)） |
 | `token` | 答案文字 | `content` |
+| `answer_reset` | 先前以 `token` 送出的文字是草稿，要清掉：那一輪模型最後仍要呼叫工具，或模型呼叫失敗 | 無（空物件） |
 | `sources` | 答案完成後 | `sources`（來源名稱，去重）、`sources_detail`（見下表） |
 | `done` | 助理訊息已存入資料庫；串流期間對話已被刪除時不儲存 | `message_id`（未儲存時為 `null`）、`conversation_id`、`answer`、`sources`、`sources_detail`、`research_trace`（所有 `step_end` 的內容）、`plan`（最後一次的計畫，沒有時為 `null`）、`files`（所有 `file` 事件的內容） |
 | `error` | API 層發生未預期例外；或串流開始時已沒有可用的串流名額（這位使用者已有 2 個回答正在串流），此時在 `start` 之前送出並結束串流 | `detail`（含錯誤代碼的訊息）、`error_id`、`request_id`；沒有串流名額時只有 `detail` |
@@ -416,7 +417,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 
 **行為細節**
 
-- 模型不再呼叫工具時，該次答案會以**一個** `token` 事件整段送出；只有模型回傳空內容時，才會以多個 `token` 事件逐段串流。
+- 每一輪呼叫模型時，文字超過 300 字（`MAX_STEP_NOTE_CHARS`，比工具呼叫前的一句進度說明長）就開始以多個 `token` 事件邊生成邊送出；那一輪最後仍要呼叫工具或模型呼叫失敗時，送出 `answer_reset`，用戶端要清掉這次助理訊息已收到的文字。較短的答案在該輪結束時以**一個** `token` 事件整段送出；模型回傳空內容而改請它重新作答時，同樣以多個 `token` 事件逐段串流。`done` 的 `answer` 是移除未知引用編號後的最終答案，用戶端應以它取代串流累積的內容。
 - 模型呼叫失敗或串流中斷時，錯誤會以 `token` 事件夾帶錯誤代碼送出（例如 `在執行自主研究時遇到連線異常（錯誤代碼：…）`），而不是 `error` 事件；伺服器日誌可依代碼查到完整例外。研究過程已有步驟時，改請模型根據已取得的資料回答，回答最後附上 `[模型呼叫失敗，回答可能不完整（錯誤代碼：…）]`；模型沒有產生任何文字時，回答為 `[模型沒有產生回答內容，請重新提問或改用其他模型]`。
 - 助理訊息在串流完成後才寫入資料庫。用戶端中途中斷連線（例如按下「停止」）時，這次的回答不會儲存，使用者訊息則已存入。
 - 新對話的標題是第一則訊息的前 50 字，超過 50 字時再加上 `...`。
@@ -699,12 +700,12 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 
 **請求**：`multipart/form-data`，欄位名稱為 `file`，可重複帶入，單次最多 10 個檔案。
 
-- 支援副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`。
+- 支援副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`、`.png`、`.jpg`、`.jpeg`、`.webp`。圖片交給 OCR 系統模型辨識成文字。
 - 單檔上限為 `MAX_FILE_SIZE_MB`（範本 10 MB）；整個請求本文上限為 10 × `MAX_FILE_SIZE_MB` MiB + 1 MiB，而且只有存取權杖有效且 `is_admin` 聲明為 `true` 時才適用（否則為 1 MiB），超過回傳 `413`。本文上限在解析請求前依權杖內的聲明決定；是否為管理員仍以資料庫為準，已被取消管理員身分的帳號會收到 `403`。
 - `.docx`、`.pptx`、`.xlsx` 解壓後總大小超過 200 MiB、內含超過 10,000 個檔案，或壓縮比超過 100（解壓後超過 10 MiB 的單一成員與整個檔案都檢查）時拒絕解析；PDF 掃描頁點陣化時每頁最多 25 MP。
 - 檔名中的空白會換成底線；與上傳目錄中的檔案或既有文件的檔名相同時（含原檔已遺失的文件）自動加上 `_1`、`_2` 等後綴；含 `/`、`\`、`..`、`<`、`>`、`:`、`"`、`|`、`?`、`*` 或超過 255 位元組（UTF-8）的檔名會被拒絕。
 - 擷取出的文字（去除前後空白後）與既有文件完全相同時視為重複，不會重複建立。
-- 無法收錄的檔案回傳 `400`，`detail` 說明原因，例如超過解析上限、無效的 Office 文件、沒有可擷取的文字（PDF 每一頁都是圖片且 OCR 未設定或辨識失敗時也是）或 PDF 有密碼保護；檔案標頭與宣告的類型不符時只回傳 `安全驗證失敗: 上傳的檔案未通過安全檢查`。
+- 無法收錄的檔案回傳 `400`，`detail` 說明原因，例如超過解析上限、無效的 Office 文件、沒有可擷取的文字（PDF 每一頁都是圖片且 OCR 未設定或辨識失敗時也是）、上傳圖片但沒有指定 OCR 系統模型、圖片損毀或 OCR 辨識失敗或 PDF 有密碼保護；檔案標頭與宣告的類型不符時只回傳 `安全驗證失敗: 上傳的檔案未通過安全檢查`。
 - 處理過程發生未預期錯誤的檔案回傳 `http_status: 500`，`detail` 為 `檔案處理錯誤: 內部錯誤，請聯絡系統管理員`（擷取文字時）或 `內部錯誤，處理失敗。請聯絡系統管理員。`（其他步驟），不附錯誤代碼。
 - 切塊方式：JSON、JSONL、YAML、CSV、XLSX 與 JS 宣告解析成結構化記錄，逐筆成為片段，過長的記錄切成多段；其他格式的 Q&A 一問一答成一個片段；其餘依 `CHUNK_SIZE` / `CHUNK_OVERLAP` 遞迴切塊。記錄的格式見 [系統架構](architecture.md#結構化資料)。
 
@@ -810,6 +811,10 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 ### 4.8 GET /api/documents/{document_id}/pages/{page}
 
 需要管理員權限。把 PDF 文件的第 `page` 頁轉成 PNG，規則同 [2.14](#214-get-apichatfilesfile_idpagespage)；找不到原始檔時回傳 `404` `伺服器上找不到原始檔`。
+
+### 4.9 GET /api/documents/upload-limits
+
+需要管理員權限。回傳單檔上傳上限 `{"max_file_size_mb": 25}`，數值來自 `MAX_FILE_SIZE_MB`。前端用它顯示上限，並在選檔時先擋下過大的檔案；伺服器在 [4.1](#41-post-apidocumentsupload) 仍會檢查。
 
 ---
 

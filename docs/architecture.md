@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **8.14.3** 的架構、啟動流程、資料模型、文件處理與檢索管線、Agentic RAG 研究迴圈、LLM 呼叫層、外部工具整合、認證與安全設計，以及前端架構（本版變更見 [CHANGELOG](../CHANGELOG.md#8122---2026-11-11)）。設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **9.0.0** 的架構、啟動流程、資料模型、文件處理與檢索管線、Agentic RAG 研究迴圈、LLM 呼叫層、外部工具整合、認證與安全設計，以及前端架構（本版變更見 [CHANGELOG](../CHANGELOG.md#8122---2026-11-11)）。設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -305,7 +305,7 @@ erDiagram
 
 ```mermaid
 flowchart TB
-    Up["POST /api/documents/upload<br/>單次最多 10 個檔案"] --> Name["檔名與副檔名檢查<br/>28 種副檔名、危險字元"]
+    Up["POST /api/documents/upload<br/>單次最多 10 個檔案"] --> Name["檔名與副檔名檢查<br/>32 種副檔名、危險字元"]
     Name --> Size["大小檢查<br/>MAX_FILE_SIZE_MB"]
     Size --> Ext["擷取文字與結構化記錄<br/>依副檔名分派，只解析一次"]
     Ext --> Dup{"內容與既有文件相同？"}
@@ -333,6 +333,7 @@ flowchart TB
 | PY、INI、ENV、SQL | 以文字讀取，Base64 圖片與 SVG 以佔位字取代；JS、TS、JSX、TSX、JSON、JSONL、YAML 未解析成結構化記錄時也是如此 |
 | HTML | 以 `app/core/html_text.py` 單次線性掃描去除標籤、`script`、`style` 與 `noscript` 後的文字 |
 | JAVA、CPP、C、SH 與其他文字檔 | 依序嘗試 UTF-8、UTF-8 BOM、Big5、GBK、GB2312、Latin-1 編碼讀取，不取代 Base64 圖片與 SVG |
+| PNG、JPG、JPEG、WebP | 以 Pillow 解碼（`app/services/image_files.py`），依 EXIF 轉正，超過 `MAX_OCR_PIXELS`（25 MP）時等比縮小，轉成 PNG 交給 OCR 系統模型；沒有指定 OCR 模型、圖片損毀、像素超過 Pillow 的解壓縮炸彈上限，或 OCR 沒有回傳文字時拒絕上傳。預覽以單頁顯示，最長邊不超過 `FILE_PREVIEW_PAGE_MAX_PIXELS` |
 
 擷取前會依宣告的類型檢查檔頭特徵。管理員上傳與聊天附件各用一組資源預算（`app/core/limits.py` 的 `ExtractionLimits`，呼叫端必須指定）：OOXML（DOCX、PPTX、XLSX）先檢查 ZIP 的成員數（≤ 10,000）、成員宣告的解壓大小合計（管理員上傳 ≤ 200 MiB、聊天附件 ≤ 64 MiB）與壓縮比（解壓後超過 10 MiB 的單一成員或整個檔案 ≤ 100），擋下壓縮炸彈；聊天附件的 DOCX、PPTX 另依 `[Content_Types].xml` 加總會被建成 DOM 的 XML 部件（另含 `.rels`），上限 8 MiB，改副檔名無法繞過。聊天附件的 JSON、JSONL、YAML 與 JS 宣告超過 2,000,000 字時不解析，改以純文字處理並只做線性的雜訊清除；整個行程同時最多解析 2 個聊天附件，超過預算或無法讀取（例如無效的 Office 文件、PDF 有密碼保護或沒有可擷取的文字）的附件不讀取內容，改以一段說明告知模型。管理員上傳的檔案擷取不出文字時回報失敗並刪除暫存檔。SVG 去除、JSON 宣告抽取、Q&A 切分與目錄行清理都以線性時間實作，惡意構造的輸入不會觸發二次時間的正規式回溯。
 
@@ -426,14 +427,15 @@ flowchart LR
 
 **檢索評估**：`evaluator.py` 以與線上相同的流程（重排後套用門檻）計算文件層級的 hit@k、recall@k 與 MRR，反例（`"relevant_sources": []`）計算拒絕率；題目標註 `relevant_passages`（短原文片段）時，另計片段層級的 precision@k、nDCG@k、原文片段 recall@k、MRR 與候選召回（重排前的候選是否已包含正解，用來分辨召回與排序問題）。`scripts/evaluate_retrieval.py` 預設在索引副本上以唯讀模式執行，索引與資料庫不一致或斷詞簽章不符時拒絕執行；`--corpus` 改以指定目錄的文件在暫存 SQLite 與暫存索引上建立知識庫，不碰正式資料；`--relevance-thresholds` 對同一次重排結果比較多個門檻。內建基準為 `backend/eval/corpus/` 與 `backend/eval/corpus_golden.jsonl`。操作步驟見 [設定參考：校準相關性門檻](configuration.md#校準相關性門檻)。
 
-**答案評估**：檢索指標好，不代表最後的回答對。`scripts/evaluate_answers.py` 在暫存 SQLite 上以 `--corpus` 的文件建立知識庫，用指定的真實模型跑完整的研究迴圈（不上網），每題重跑 `--runs` 次，再由 `app/rag/answer_evaluator.py` 判分：
+**答案評估**：檢索指標好，不代表最後的回答對。`scripts/evaluate_answers.py` 在暫存 SQLite 上以 `--corpus` 的文件建立知識庫，用指定的真實模型跑完整的研究迴圈，每題重跑 `--runs` 次，再由 `app/rag/answer_evaluator.py` 判分。是否上網由必填的 `--allow-web` 決定，`true` 時使用 `.env` 或環境變數的 `WEB_SEARCH_ENDPOINT`；`--block-web-after-kb` 明確指定 `BLOCK_WEB_TOOLS_AFTER_KB`，不沿用 `.env`：
 
 - **答案事實**：題組的 `facts` 每一組至少要出現一種寫法。比對前先正規化（NFKC、小寫、去空白、去千分位逗號、去 `[n]`、「台」改「臺」），數字前後不能接著其他數字，「500」不會命中「5,500」、「3日」不會命中「13日」。
 - **引用**：引用的來源要包含正解文件；另外統計引用的片段是否包含正解原文。
 - **有沒有查**：至少呼叫一次知識庫工具。
+- **網路題**（`"needs_web": true`）：`relevant_sources` 與 `relevant_passages` 留空並列出 `facts`；改為要求至少搜尋一次網路、引用網頁來源，評分模型拿到的是正解事實與引用網頁的摘要。題組 `backend/eval/answer_web_golden.jsonl` 收錄穩定的公開事實與不可能有答案的未來事件（反例）。
 - **評分模型**（`--judge-model`，必填，反例只能靠它判定）：交給它正解事實、包含正解的段落全文，以及回答實際引用的片段原文，判定 `correct`、`partial`、`wrong` 或 `refused`。回答中的細節能在引用片段中找到就不扣分，兩邊都找不到的具體數字或規定才算沒有根據。反例題只要明說查不到就判 `refused`，補充知識庫中相關、但不是使用者所問項目的規定也不扣分。
 
-正例要事實、引用、有查與評分都通過才算過；反例要判為 `refused`。報表列出各題型通過率、失敗原因，以及每題「全過、時過時不過、全不過」的穩定度，數字類的硬事實不用多數決。內建題組 `backend/eval/answer_golden.jsonl` 涵蓋 `corpus_golden.jsonl` 的全部題目，另加計算、比較、跨文件、錯誤前提、計數、縮寫與容易被一般知識補答的反例；量測結果見 [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards.md)。
+正例要事實、引用、有查與評分都通過才算過；反例要判為 `refused`。報表列出各題型通過率、失敗原因，以及每題「全過、時過時不過、全不過」的穩定度，數字類的硬事實不用多數決。另外列出耗時與輪數的中位數和最大值、第一個字出現的中位數時間、每題網路搜尋次數、同一題重複的搜尋次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例（見 [ResearchSession](#researchsession單次提問的狀態)）。內建題組 `backend/eval/answer_golden.jsonl` 涵蓋 `corpus_golden.jsonl` 的全部題目，另加計算、比較、跨文件、錯誤前提、計數、縮寫與容易被一般知識補答的反例；量測結果見 [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards.md)。
 
 ---
 
@@ -444,15 +446,15 @@ flowchart TB
     Q["使用者問題 + 附件 + 前文"] --> Build["組裝訊息<br/>系統提示、前文（移除舊 [n]）、附件文字與圖片"]
     Build --> Call["呼叫模型（附工具定義）"]
     Call --> HasTools{"模型要呼叫工具？"}
-    HasTools -->|否| Answer["該次內容即最終答案<br/>以一個 token 事件送出"]
-    HasTools -->|是| Check["ResearchSession 檢查<br/>聯網限制、網址來源"]
+    HasTools -->|否| Answer["該次內容即最終答案<br/>超過步驟說明長度的部分邊生成邊送出"]
+    HasTools -->|是| Check["ResearchSession 檢查<br/>次數上限、聯網限制、網址來源、重複搜尋"]
     Check --> Approve{"工具需要核准？"}
     Approve -->|否| Exec["執行工具"]
     Approve -->|是| Ask["approval_required<br/>等待使用者，最多 300 秒"]
     Ask -->|核准| Exec
     Ask -->|拒絕或逾時| Record
-    Exec --> Record["配引用編號<br/>記錄網址來源與是否讀過知識庫"]
-    Record --> Wrap["包進 &lt;untrusted_tool_result&gt;"]
+    Exec --> Record["配引用編號<br/>記錄網址來源與是否讀過內部資料"]
+    Record --> Wrap["包進 &lt;untrusted_tool_result&gt;<br/>接上剩餘額度"]
     Wrap --> Call
     Answer --> Cite["解析 [n]<br/>sources_detail 只列被引用的來源"]
 ```
@@ -462,9 +464,9 @@ flowchart TB
 | 工具 | 行為 |
 |---|---|
 | `search_knowledge_base` | 依第 6 節檢索，回傳 `chunk_id`、`source`、`chunk_index`、`score` 與片段全文；精確比對到網址、貼文 ID 或日期的片段不受 `top_k` 限制，最多回傳 `FINAL_K` 筆，其餘依 `top_k`（預設 3）。文字文件的片段另附 `context_before` 與 `context_after`：同一份文件緊接在前、後的片段，去掉與本片段重疊的文字，讓模型看得到被切開的條文開頭或表格前後（例如罰鍰金額寫在條文開頭、違規項目列在下一個片段）；結構化記錄與完整保留的 Q&A 片段沒有這兩欄。引用編號與參考來源仍對應命中的片段本身。`query` 空白時回傳 `SEARCH_QUERY_REQUIRED` |
-| `filter_and_count_records` | 在執行緒中掃描所有片段，同一筆結構化記錄的分段依 `(document_id, record_index)` 合併後再篩選，每筆記錄只計一次；依日期（優先比對領域設定檔的日期欄位）、作者、關鍵字與文件精確篩選，回傳總數與前 `limit` 筆（預設 50，也是上限），每筆附 `label` 與 `links`；`date_range` 最多 200 字元，只比對其中明確寫出的日期或月份（區間不逐日展開），每個日期或月份產生 2 至 3 種寫法，合計最多 93 種（約 31 個日期） |
-| `web_search` | 有 `OLLAMA_API_KEY` 時先用 Ollama Web Search，失敗或未設定時改用 DuckDuckGo；DuckDuckGo 結果頁逐筆解析標題、網址與摘要並略過廣告，解析不到任何結果時回傳錯誤，不回空清單 |
-| `web_fetch` | 先檢查網域白名單與 SSRF；有 `OLLAMA_API_KEY` 時先用 Ollama Web Fetch，否則以安全抓取讀取 HTML，並在執行緒中以線性掃描轉成純文字（前 3500 字）。有 `<main>`、`role="main"` 或 `<article>` 時只取正文區塊並略過其中的 `nav`、`aside` 與導覽、側欄角色；沒有正文區塊時略過整頁的 `nav`、`aside`、`header`、`footer` 與對應的 ARIA 角色 |
+| `filter_and_count_records` | 在執行緒中掃描所有片段，同一筆結構化記錄的分段依 `(document_id, record_index)` 合併後再篩選，每筆記錄只計一次；依日期（優先比對領域設定檔的日期欄位）、作者、關鍵字與文件精確篩選，回傳總數與前 `limit` 筆（預設 50，也是上限），每筆附 `label` 與 `links`；`date_range` 最多 200 字元，比對其中寫出的日期或月份；只寫月日或日的日期沿用前一個日期的年月（`2026年8月1日至3日`）。整個字串是兩個日期或兩個月份中間以「到」「至」「~」或連字號相連時視為區間，逐日（最多 `MAX_FILTER_RANGE_DAYS` 天，即 31 天）或逐月展開，超過、倒序或日期無效時回錯誤請模型改用月份；每個日期或月份產生 2 至 3 種寫法，合計最多 93 種 |
+| `web_search` | 以 `format=json` 查詢 `WEB_SEARCH_ENDPOINT` 的 SearXNG，`max_results` 夾在 1 到 10；只保留 `http`、`https` 網址，沒有任何結果時回傳錯誤，不回空清單，SearXNG 回報沒有回應的引擎寫入日誌（還有其他引擎回傳結果時記為 INFO，完全沒有結果時記為 WARNING）。接著同時讀取前 3 個在白名單內、而且主機名稱彼此不同的結果網頁（同一個網站只讀一頁；與 `web_fetch` 相同的 SSRF 與白名單檢查，只讀 `text/html`、`application/xhtml+xml`、`text/plain`），5 秒內沒讀完的略過；每頁切成約 500 字元的段落，以 jieba 斷詞與漢字雙字做 BM25 挑出與搜尋字串最相關的段落（合計不超過 1,000 字元），放在該筆結果的 `passages`。不用重排模型，因為在只有 CPU 的主機上太慢 |
+| `web_fetch` | 先檢查網域白名單與 SSRF，以安全抓取讀取網頁（接受 `text/*`、JSON、XML 與沒有標示類型的回應，PDF 等二進位內容回傳錯誤），並在執行緒中以線性掃描轉成純文字。有 `query` 時以同樣的 BM25 挑出最相關的段落（合計不超過 3,500 字元，依原文順序），沒有 `query` 或沒有段落符合時回傳前 3,500 字元。有 `<main>`、`role="main"` 或 `<article>` 時只取正文區塊並略過其中的 `nav`、`aside` 與導覽、側欄角色；沒有正文區塊時略過整頁的 `nav`、`aside`、`header`、`footer` 與對應的 ARIA 角色 |
 | 自訂 API 工具 | 依工具設定組裝 HTTP 請求，見第 9 節；`requires_approval` 為 `true` 時先經使用者核准 |
 | `mcp_<伺服器>_<工具>` | 透過 `tools/call` 呼叫 MCP 伺服器；伺服器的 `requires_approval` 為 `true` 時先經使用者核准 |
 | `activate_skill` | 只在有啟用的 Agent Skills 時提供；工具說明列出技能名稱與描述（最多 8,000 字元），呼叫後重新讀取 `SKILL.md`，回傳去掉 frontmatter 的內文（包在 `<skill_content>`）與技能內的檔案清單，不讀取那些檔案；同一次提問重複啟用時只回覆已載入 |
@@ -476,7 +478,11 @@ flowchart TB
 
 每次工具結果放進模型脈絡前最多 20,000 字元，附件抽出的文字每個最多 50,000 字元，超過即截斷。模型給的參數不是物件時當成空物件；工具執行時拋出例外（例如 `top_k` 為 `null`）會轉成錯誤代碼交給模型，不會中斷整個回答。工具清單（含知識庫目錄、自訂 API 工具與 MCP 工具）在執行緒中組成。
 
-查證模式每次提問最多呼叫知識庫工具（`search_knowledge_base`、`filter_and_count_records`）`MAX_RESEARCH_KNOWLEDGE_SEARCHES`（6）次，由 `ResearchSession` 擋下，不靠提示詞：參數與先前完全相同（字串頭尾空白不計）的查詢不再執行，回傳 `KNOWLEDGE_SEARCH_REPEATED`，但仍計入次數，模型一直重送同一個查詢時迴圈也會結束；用完次數後的下一次知識庫呼叫回傳 `KNOWLEDGE_SEARCH_LIMIT`，研究迴圈隨即附上 `ANSWER_NOW` 請模型以已取得的資料直接作答，不再讓它呼叫工具，以免不聽指示的模型一直重試。執行失敗（例如重排出錯）的查詢不算查過，可以用同樣的參數重試，但仍計入次數。擋下的呼叫不跑檢索與重排，在研究過程中顯示為失敗的步驟。實測知識庫有答案的題目最多查 4 次；沒有答案的題目在加上限制前平均查 7.8 次、最多 31 次（拆成單字反覆查），一題最久等 5 分鐘，見 [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards.md)。代理模式不限制次數，也不擋重複查詢，因為較早的工具結果會被清掉、需要時要重查，子代理也各自查詢。
+查證模式每次提問最多呼叫知識庫工具（`search_knowledge_base`、`filter_and_count_records`）`MAX_RESEARCH_KNOWLEDGE_SEARCHES`（6）次，由 `ResearchSession` 擋下，不靠提示詞：參數與先前完全相同（字串頭尾空白不計）的查詢不再執行，回傳 `KNOWLEDGE_SEARCH_REPEATED`，但仍計入次數，模型一直重送同一個查詢時迴圈也會結束；用完次數後的下一次知識庫呼叫回傳 `KNOWLEDGE_SEARCH_LIMIT`，研究迴圈隨即附上 `ANSWER_NOW` 請模型以已取得的資料直接作答，不再讓它呼叫工具，以免不聽指示的模型一直重試。執行失敗（例如重排出錯）的查詢不算查過，可以用同樣的參數重試，但仍計入次數。擋下的呼叫不跑檢索與重排，在研究過程中顯示為失敗的步驟。實測知識庫有答案的題目最多查 4 次；沒有答案的題目在加上限制前平均查 7.8 次、最多 31 次（拆成單字反覆查），一題最久等 5 分鐘，見 [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards.md)。代理模式不限制知識庫次數，也不擋重複的知識庫查詢，因為較早的工具結果會被清掉、需要時要重查，子代理也各自查詢。
+
+查證模式另外有兩道上限，同樣由程式擋下，用完就附上 `ANSWER_NOW` 請模型作答：`web_search` 最多 `MAX_RESEARCH_WEB_SEARCHES`（4）次，第 5 次回傳 `WEB_SEARCH_LIMIT`；呼叫模型最多 `MAX_RESEARCH_TURNS`（12）輪，涵蓋被拒絕的呼叫、`web_fetch`、自訂 API 與 MCP 這些不計次數的工具。`BLOCK_WEB_TOOLS_AFTER_KB` 擋下聯網工具時，查證模式也直接附上 `ANSWER_NOW`，不讓模型一再重試。查證模式不清除舊的工具結果，讀很長的對話檔案（每次最多 15,000 字元）或步驟很多的工作，在用完輪數之前就可能先碰到模型的上下文長度，這類工作請用代理模式。兩種模式在每一輪工具結果的最後一筆後面接上 `TOOL_BUDGET`，寫明還能呼叫幾輪工具，查證模式另列知識庫與網路搜尋的剩餘次數（網路工具沒有提供時不列），讓模型知道還剩多少、資料足夠時就回答。
+
+同一次提問中，正規化後（NFKC、合併空白、不分大小寫）相同的 `web_search` 查詢不再連網，直接回傳先前的結果並加上 `WEB_SEARCH_REPEATED`，提醒模型換方向或回答；這次呼叫仍計入網路搜尋次數，所以一直重送同一個查詢也會用完額度。代理模式與子代理同樣使用這份快取。
 
 ### 提示詞與工具說明
 
@@ -498,6 +504,8 @@ flowchart TB
 | 掃描 PDF 的 OCR | `PDF_OCR` | PDF 中沒有可擷取文字的頁面點陣化後，交給 PDF OCR 系統模型，見 [文字擷取](#文字擷取) |
 | 連線測試 | `CONNECTION_TEST` | `POST /api/llm-connections/{connection_id}/test` |
 | 知識庫呼叫被擋下 | `SEARCH_QUERY_REQUIRED`、`KNOWLEDGE_SEARCH_REPEATED`、`KNOWLEDGE_SEARCH_LIMIT` | `query` 空白、查證模式重複查詢或用完查詢次數時的工具結果 |
+| 網路搜尋的上限與重複 | `WEB_SEARCH_LIMIT`、`WEB_SEARCH_REPEATED`、`WEB_BLOCKED_AFTER_INTERNAL_DATA` | 查證模式用完網路搜尋次數、重複的搜尋改回傳先前結果，以及 `BLOCK_WEB_TOOLS_AFTER_KB` 擋下聯網工具時的工具結果 |
+| 剩餘額度 | `TOOL_BUDGET`、`TOOL_BUDGET_TURNS`、`TOOL_BUDGET_KNOWLEDGE`、`TOOL_BUDGET_WEB` | 每一輪工具結果的最後一筆後面，見 [工具](#工具) |
 | 答案評估的評分 | `ANSWER_JUDGE_SYSTEM`、`ANSWER_JUDGE_*` | 只在 `scripts/evaluate_answers.py` 指定 `--judge-model` 時使用，見 [第 6 節的答案評估](#6-混合檢索與重排) |
 
 ### 系統提示的規則
@@ -519,11 +527,13 @@ flowchart TB
 | 系統提示詞 | `SYSTEM_PROMPT` | `AGENT_SYSTEM_PROMPT`：依「了解 → 計畫 → 執行 → 驗證 → 回報」進行，任務完成才結束；建檔或改檔後讀回核對；回報先說結果，再說沒完成或沒驗證的部分。回答、引用與資料安全的規則兩者共用（`ANSWER_RULES`、`SHARED_RULES`） |
 | 計畫 | 無 | 多一個 `update_plan` 工具，每次送出整份清單（最多 `MAX_PLAN_STEPS` 步，每步最多 `MAX_PLAN_STEP_CHARS` 字，狀態為 `pending`、`in_progress`、`completed`）。格式正確時送出 `plan` 事件，格式不對時把原因回給模型。計畫不算研究步驟，不會出現在 `research_trace` |
 | 提問 | 無 | 多一個 `ask_user` 工具（問題最多 `MAX_QUESTION_CHARS` 字、選項最多 `MAX_QUESTION_OPTIONS` 個）：送出 `question` 事件並暫停，使用者以 [`POST /api/chat/questions/{question_id}`](api.md#217-post-apichatquestionsquestion_id) 回答，最多等 300 秒。回答以使用者的話交給模型，不包成不可信資料，其中的完整網址可以給 `web_fetch` 讀取；逾時時請模型依現有資訊繼續並說明假設 |
-| 子代理 | 無 | 多一個 `delegate_research`（最多 `MAX_SUBAGENT_TASKS` 個子任務）：子代理平行執行，各自有獨立的脈絡與 `SUBAGENT_SYSTEM_PROMPT`，只能用 `SUBAGENT_TOOL_NAMES` 列出的唯讀工具（知識庫、網路、讀取對話檔案），每個最多 `MAX_SUBAGENT_TURNS` 輪。子代理的步驟即時併進研究過程並帶 `agent` 標籤，和主代理共用引用編號與網址來源限制；摘要包成不可信資料交給主代理。使用者中斷時，執行中的子代理一併取消 |
-| 輪數上限 | 無 | 呼叫模型 `MAX_AGENT_TURNS` 輪後不再給工具，在訊息最後附上 `AGENT_TURN_LIMIT`，以串流請模型回報完成與未完成的部分 |
-| 脈絡 | 每筆工具結果最多 `MAX_TOOL_RESULT_CHARS` 字元 | 另外在每次呼叫模型前，所有工具結果合計超過 `AGENT_TOOL_RESULT_BUDGET_CHARS` 時，從最舊的開始換成 `TOOL_RESULT_CLEARED`，最新一筆一律保留；需要時模型可以再呼叫一次工具 |
+| 子代理 | 無 | 多一個 `delegate_research`（最多 `MAX_SUBAGENT_TASKS` 個子任務）：子代理平行執行，各自有獨立的脈絡與 `SUBAGENT_SYSTEM_PROMPT`，只能用 `SUBAGENT_TOOL_NAMES` 列出的唯讀工具（知識庫、網路、讀取對話檔案），每個最多 `MAX_SUBAGENT_TURNS` 輪。子代理的步驟即時併進研究過程並帶 `agent` 標籤，和主代理共用引用編號、網址來源限制與重複搜尋的快取；「是否讀過內部資料」則各自記錄：子代理開始時沿用主代理當下的值，自己讀到知識庫或對話檔案內容才另外設上，摘要交回時再併回主代理，所以平行的網路子任務不會因為另一個子代理先讀了知識庫而被 `BLOCK_WEB_TOOLS_AFTER_KB` 擋下。摘要包成不可信資料交給主代理。使用者中斷時，執行中的子代理一併取消 |
+| 輪數上限 | 呼叫模型 `MAX_RESEARCH_TURNS` 輪後不再給工具，附上 `ANSWER_NOW` 以串流請模型作答；另有知識庫與網路搜尋的次數上限 | 呼叫模型 `MAX_AGENT_TURNS` 輪後不再給工具，在訊息最後附上 `AGENT_TURN_LIMIT`，以串流請模型回報完成與未完成的部分 |
+| 脈絡 | 每筆工具結果最多 `MAX_TOOL_RESULT_CHARS` 字元 | 另外在每次呼叫模型前，所有工具結果合計超過 `AGENT_TOOL_RESULT_BUDGET_CHARS` 時，從最舊的開始換成 `TOOL_RESULT_CLEARED`，最新一筆一律保留；需要時模型可以再呼叫一次工具。`activate_skill`、`ask_user` 與 `delegate_research` 的結果不清除（`KEPT_TOOL_RESULTS`）：技能不能在同一次提問重新載入，使用者的回答與子代理摘要也無法用工具重新取得 |
 
 兩種模式共通的兩項：模型呼叫工具時附帶的文字，會成為該輪第一個研究步驟的 `note`（最多 `MAX_STEP_NOTE_CHARS` 字），顯示在研究過程中，執行中的步驟也以它當標題；建檔與改檔的工具結果附有 `check`，見 [對話檔案](#對話檔案)。代理模式的系統提示詞另外要求呼叫工具時用一句話說明進度，並先核對 `check`。
+
+最終答案邊生成邊送出：每一輪呼叫模型時，文字一邊收一邊累積，超過 `MAX_STEP_NOTE_CHARS` 字（比步驟說明長，不會是工具呼叫前的一句進度說明）就開始以 `token` 事件送出。這一輪最後若仍要呼叫工具，或模型呼叫失敗，送出 `answer_reset` 請前端清掉已顯示的文字；沒有超過的短答案在這一輪結束時一次送出。內文中的工具結果標記一樣會被濾掉；引用表沒有的編號在 `done` 的 `answer` 中移除，前端以它取代串流內容。
 
 研究迴圈不會沒有交代就結束：某一輪呼叫模型失敗而研究過程已經有步驟時，在訊息最後附上 `ANSWER_NOW`，以串流請模型根據已取得的資料回答，回答最後再加上 `MODEL_CALL_FAILED` 與錯誤代碼；模型回傳空內容時同樣附上 `ANSWER_NOW` 重新生成，仍然沒有文字就以 `NO_ANSWER` 作為回答。
 
@@ -541,15 +551,17 @@ flowchart TB
 |---|---|
 | 引用編號表 | 知識庫片段以 `chunk:<chunk_id>`、網頁以 `url:<網址>` 為鍵，第一次出現時配號並寫入工具結果的 `citation` 欄位；同一來源再出現沿用原號碼 |
 | 網址來源限制 | `web_fetch` 只能讀取「使用者訊息（含附件文字，以及前文中先前的使用者訊息與其附件文字）」或「本次內建工具結果的資料欄位」中以完整網址出現過的網址：來源文字先切出完整的網址記號，兩邊都正規化成 httpx 的形式後逐字比對，實際送出的是比對到的正規化網址；工具回聲的查詢參數不算來源 |
-| 讀過知識庫後停用聯網 | `BLOCK_WEB_TOOLS_AFTER_KB=true` 時，知識庫工具回傳過內容後拒絕 `web_search` 與 `web_fetch` |
-| 不可信資料包裝 | 每個工具結果包在 `<untrusted_tool_result id="...">` 內，id 每次提問隨機產生，資料無法預先偽造結束標記 |
+| 讀過內部資料後停用聯網 | `BLOCK_WEB_TOOLS_AFTER_KB=true` 時，讀過內部資料後拒絕 `web_search` 與 `web_fetch`：知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片。前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。代理模式的子代理各自記錄，見 [代理模式](#代理模式) |
+| 不可信資料包裝 | 每個工具結果包在 `<untrusted_tool_result id="...">` 內，id 每次提問隨機產生；包裝前先刪掉內容中的 `<untrusted_tool_result>` 開始與結束標記，網頁無法插入偽造的結束標記 |
+| 重複搜尋快取 | 以正規化後的查詢字串記下 `web_search` 的結果，同一次提問再查同樣的字串時直接回傳 |
+| 數字核對 | 每個引用編號保留模型看到的原文（來源名稱、知識庫片段連同 `context_before`、`context_after`，網頁的標題、摘要與段落）。答案完成後逐句檢查：帶 [n] 的句子或表格列中的數字（去掉千分位逗號與前導 0，清單編號不算；原文與問題中的中文數字，例如「一千五百」，也換算成阿拉伯數字比對），要出現在它引用的原文或使用者的問題（含 `ask_user` 的回答）裡。找不到的列在 `done` 的 `unsupported_numbers`（句子、數字、引用編號）並寫入日誌，只用來評估與排查，不改動回答；用到計算的句子（例如 3 晚的總額）也會列出 |
 | 解析引用 | 答案完成後解析 `[1]`、`[1,2]`、`[1、2]` 與 `[1][2]`，只列出引用表中存在的編號，依第一次引用的順序去重；引用表沒有的編號在送出與儲存前從內文移除（程式碼區塊與行內程式碼不動） |
 
 自訂 API 與 MCP 工具的結果同樣包上不可信標記，但不列入網址來源與引用編號。
 
 ### 串流與儲存
 
-- 每次工具呼叫前後推送 `step_start` / `step_end`，需要核准時中間穿插 `approval_required` / `approval_resolved`；對話檔案工具成功後在 `step_end` 之後推送 `file`；最終答案以 `token` 推送，完成後推送 `sources` 與 `done`。事件格式見 [API 參考 2.1](api.md#21-post-apichatsend)。
+- 每次工具呼叫前後推送 `step_start` / `step_end`，需要核准時中間穿插 `approval_required` / `approval_resolved`；對話檔案工具成功後在 `step_end` 之後推送 `file`；最終答案以 `token` 推送，先送出的草稿要撤回時推送 `answer_reset`，完成後推送 `sources` 與 `done`。事件格式見 [API 參考 2.1](api.md#21-post-apichatsend)。
 - 使用者訊息在串流開始前寫入資料庫，文件類附件同時存成對話檔案，附件抽出的文字在呼叫模型前寫回該訊息附件的 `content`；助理訊息在串流完成後才寫入，因此中途停止的回答不會被儲存，串流期間對話已被刪除時也不寫入（`done` 的 `message_id` 為 `null`）。串流期間資料庫連線先還給連線池，資料庫存取與附件解碼、解析都在執行緒中進行，不阻塞事件迴圈。
 - 每位使用者同時最多 2 個回答串流（超過回傳 `429`）；送出前檢查 `model_name` 是否在可用模型清單內，以及附件與對話檔案的儲存量是否超過每位使用者 200 MiB。
 - 前文由資料庫讀取最近 `CONVERSATION_HISTORY_MESSAGES` 則訊息，一律從使用者訊息開始，並移除先前回答中的 `[n]`（程式碼區塊與行內程式碼中的不動），避免模型沿用舊編號。先前使用者訊息的附件文字（附件的 `content`）一併帶入，從最新的訊息往前合計最多 50,000 字元（`MAX_HISTORY_ATTACHMENT_CHARS`）。
@@ -623,8 +635,8 @@ Office 檔案先經過與附件相同的 zip 炸彈檢查，對話檔案用聊�
 
 - **路由**：每次呼叫都使用一條 API 連線：聊天是使用者選的個人或共用連線，文件摘要與 PDF OCR 是管理員指定的系統模型。端點依連線的供應商與模型名稱決定，完整規則見 [設定參考：供應商路由](configuration.md#供應商路由)；`.env` 不設定任何模型供應商。
 - **推理程度**：`reasoning_effort` 依供應商對應後傳給模型（對應規則見 [API 參考](api.md)）；走 Chat Completions 的 `gpt-5.x` 模型（名稱含 `gpt-5.`）帶工具時一律送 `none`，原始的 `gpt-5`、`gpt-5-mini`、`gpt-5-nano` 不接受 `none`、`xhigh`、`max`，選 `none` 時改送 `minimal`，選 `xhigh`、`max` 時改送 `high`，其他情況送使用者選擇的程度；`gpt-6*` 與 Foundry 上走 Responses API 的模型（見上表）以 Responses API 同時支援工具與推理。
-- **兩種呼叫**：`chat_completion` 用在研究迴圈的每一輪，回傳 `content` 與 `tool_calls`；`stream_completion` 只在需要重新生成最終答案時使用，Claude 與 Responses API 串流時以 `tool_choice: none` 避免再觸發工具。兩者都以串流向供應商取回內容：`chat_completion` 邊收邊把文字、推理內容與分段送來的工具呼叫參數組回完整的訊息，所以很長的工具呼叫（例如整份網頁）只要模型持續有輸出就不會逾時。vLLM 與 OpenAI 的串流以 `stream_options.include_usage` 取得用量。
-- **逾時**：`LLM_TIMEOUT` 是建立連線與兩段資料之間最多等待的秒數，不是整次呼叫的時限；等待連線池名額另以 15 秒為上限（池被占滿時很快失敗），每次請求各自設定的逾時也保留這個上限。
+- **兩種呼叫**：`chat_completion` 用在研究迴圈的每一輪，回傳 `content` 與 `tool_calls`，選填的 `on_text` 在收到每段文字時被呼叫（Claude 為 `text_stream`、Responses API 為 `response.output_text.delta`、Ollama 與 OpenAI 相容格式為內容片段，推理內容不算），研究迴圈用它邊生成邊送出最終答案；`stream_completion` 只在需要重新生成最終答案時使用，Claude 與 Responses API 串流時以 `tool_choice: none` 避免再觸發工具。兩者都以串流向供應商取回內容：`chat_completion` 邊收邊把文字、推理內容與分段送來的工具呼叫參數組回完整的訊息，所以很長的工具呼叫（例如整份網頁）只要模型持續有輸出就不會逾時。vLLM 與 OpenAI 的串流以 `stream_options.include_usage` 取得用量。
+- **逾時**：`LLM_TIMEOUT` 是建立連線與兩段資料之間最多等待的秒數，不是整次呼叫的時限；等待連線池名額另以 15 秒為上限（池被占滿時很快失敗），每次請求各自設定的逾時也保留這個上限。閒置連線只保留 `LLM_KEEPALIVE_EXPIRY_SECONDS`（2 秒），比 vLLM 等 uvicorn 伺服器預設的 5 秒短，避免把請求送到伺服器正在關閉的連線；伺服器還沒回應就關掉連線（`RemoteProtocolError`）時，同一個請求重送一次，已經收到回應後的錯誤不重送。
 - **日誌**：每次呼叫在開始與結束時各寫一行，結束的那一行記下耗時、成功或失敗與供應商回傳的 token 用量；逾時時記下例外類別（`ConnectTimeout`、`ReadTimeout`、`PoolTimeout` 分別代表連線、等待回應、等待連線池名額）與當次的逾時秒數，串流另記第一段文字抵達的時間。欄位見 [日誌與請求追蹤](#日誌與請求追蹤)。
 - **影像輸入**：只接受內嵌的 `data:` URL，遠端圖片網址一律拒絕，避免模型供應商代為擷取使用者指定的任意位址。聊天附件只有 PNG、JPEG、GIF、WebP 以圖片交給模型；SVG 以文字讀取；其他圖片格式（例如 BMP、TIFF）不讀取，並告知模型請使用者改用 PNG、JPEG、GIF 或 WebP。
 - **模型清單**：建立連線時可「從 API 取得模型」，依供應商查詢模型清單，逾時為 `LLM_TAGS_TIMEOUT`；送出訊息時指定的模型必須在該連線的模型清單內。
@@ -789,8 +801,10 @@ LLM API 連線依擁有者決定是否檢查：非管理員使用者的個人連
 工具結果（知識庫片段、網頁內容、外部 API 回應）可能夾帶提示注入。Agent 一律把工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內，系統提示要求只把它當資料看，也不把對話或知識庫內容拼進網址或搜尋字串。程式層另有三道限制：
 
 1. **網址來源限制**：`web_fetch` 只能讀取使用者訊息或本次內建工具結果資料欄位中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對，實際送出比對到的網址）。
-2. **網域白名單**：`WEB_FETCH_ALLOWED_DOMAINS` 限定可讀取的網域（含子網域），明確寫 `*` 才表示不限制；初始網址與每一次轉址的目標都要在白名單內，白名單不是 `*` 時不使用 Ollama Web Fetch（轉址由 Ollama 端追蹤，無法逐跳檢查）。
-3. **讀過知識庫後停用聯網**：`BLOCK_WEB_TOOLS_AFTER_KB=true` 時，同一次提問只要知識庫工具回傳過內容，之後的 `web_search` 與 `web_fetch` 一律拒絕。
+2. **網域白名單**：`WEB_FETCH_ALLOWED_DOMAINS` 限定可讀取的網域（含子網域），明確寫 `*` 才表示不限制；初始網址與每一次轉址的目標都要在白名單內；`web_search` 自動讀取的網頁也一樣。
+3. **讀過內部資料後停用聯網**：`BLOCK_WEB_TOOLS_AFTER_KB=true` 時，同一次提問只要讀過內部資料（知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片），之後的 `web_search` 與 `web_fetch` 一律拒絕，避免這些內容被拼進送往外部搜尋引擎的查詢。代理模式的子代理各自記錄，開始時沿用主代理當下的值。前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。
+
+工具結果包裝前會刪掉內容中的 `<untrusted_tool_result>` 標記，網頁無法用偽造的結束標記把後面的文字變成標記外的指示。
 
 Agent Skills 的內容例外：技能由管理員上傳，`activate_skill` 與 `read_skill_resource` 的結果以 `<skill_content>`、`<skill_resource>` 原樣交給模型當作指示，其中出現的網址也列入網址來源。上傳的 zip 拒絕絕對路徑、`..` 與符號連結，並以實際解壓的位元組數計算上限；直接上傳的資料夾同樣拒絕絕對路徑與 `..`；兩者都拒絕含冒號的路徑段落，避免在 Windows 上以磁碟代號或替代資料流寫到技能目錄外。技能中的腳本預設不會執行；管理員為技能開啟 `allow_scripts` 後，`run_skill_script` 的結果包上不可信標記，每次執行都要使用者核准。腳本在暫存複本中以最小環境變數執行，但**不是沙箱**：它以後端的系統帳號執行，能讀取該帳號可讀的檔案並連上網路，不受上述三道限制，只應為信任的技能開啟。技能的 `allowed-tools` 會讓列出的工具在該次提問中略過核准（包括有副作用的外部工具；列出 `run_skill_script` 時只限該技能自己的腳本；`delete_conversation_file` 不受影響，一律要核准），因此安裝技能前也要檢查這個欄位。
 
