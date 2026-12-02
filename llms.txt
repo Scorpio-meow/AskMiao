@@ -2,7 +2,7 @@
 
 [繁體中文](llms.txt) | [English](llms_en.txt)
 
-> 會自己查證、答案附出處的企業知識庫對話系統（版本 9.0.1）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
+> 會自己查證、答案附出處的企業知識庫對話系統（版本 9.1.0）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
 
 本檔給 AI Agent 使用：修改程式前先讀「系統約束」，修改後依「驗證」執行檢查。
 
@@ -15,6 +15,8 @@
 - [backend/app/rag/indices/vector_store.py](backend/app/rag/indices/vector_store.py): FAISS `IndexIDMap2`（id 為 chunk_id）、舊索引改名 `.legacy.bak` / `.mismatch.bak`
 - [backend/app/rag/indices/bm25_store.py](backend/app/rag/indices/bm25_store.py): Whoosh BM25（`doc_id` 為 chunk_id）與斷詞簽章
 - [backend/app/rag/tokenizers.py](backend/app/rag/tokenizers.py): jieba 斷詞、`TOKENIZER_RULES_VERSION`
+- [backend/app/rag/dates.py](backend/app/rag/dates.py): 日期的各種寫法（西元、斜線、民國年）與前後不接數字的比對，`filter_and_count_records` 與精確比對共用
+- [backend/app/services/sections.py](backend/app/services/sections.py): 章節標題判斷與片段的章節路徑；`rag/types.py` 的 `search_text()` 組出向量、BM25 與重排用的檢索文字
 - [backend/app/rag/retrievers/hybrid.py](backend/app/rag/retrievers/hybrid.py): RRF 融合、精確比對、重排與相關性門檻
 - [backend/app/rag/research_session.py](backend/app/rag/research_session.py): 單次提問的引用編號、`web_fetch` 網址來源限制、讀過知識庫後停用聯網、不可信資料包裝
 - [backend/app/prompts.py](backend/app/prompts.py): 送給模型的所有文字：系統提示詞、工具與參數說明、工具結果與附件的包裝、文件摘要、OCR 與連線測試的提示詞
@@ -121,7 +123,7 @@
 - [部署指南](docs/deployment.md): Docker Compose 部署、HTTPS、備份與更新
 - [疑難排解](docs/troubleshooting.md): 啟動、登入、前端與工具的常見錯誤
 - [升級指南](docs/upgrading.md): 8.0.0 以後各版的升級步驟與回退；2.x 到 7.0.0 見 [舊版升級指南](docs/upgrading-legacy.md)
-- [架構決策紀錄](docs/adr/README.md): ADR-0001 至 ADR-0008
+- [架構決策紀錄](docs/adr/README.md): ADR-0001 至 ADR-0009
 - [版本變更紀錄](CHANGELOG.md): 各版本變更
 - [貢獻指南](.github/CONTRIBUTING.md): 分支與 Commit 訊息、測試、相依套件、文件雙語與介紹頁同步
 - [安全政策](.github/SECURITY.md): 支援的版本、私人漏洞通報與範圍

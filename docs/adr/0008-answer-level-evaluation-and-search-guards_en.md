@@ -8,6 +8,8 @@ Accepted - 2026-11-13
 
 Supplements the research loop in [ADR-0003](./0003-rrf-relevance-citations-and-tool-trust_en.md) and the evaluation in [ADR-0007](./0007-han-ngram-bm25-and-passage-level-evaluation_en.md).
 
+In section 1, the check of whether the cited chunks contain the gold passage could not fail for structured records and Q&A, whose chunks were all numbered 0; [ADR-0009](./0009-section-headers-production-rerank-and-extraction-fixes_en.md) fixes it and measures again with the expanded set and the production candidate count.
+
 ---
 
 ## Context and problem statement

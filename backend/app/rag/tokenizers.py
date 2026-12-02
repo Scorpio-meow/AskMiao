@@ -20,7 +20,7 @@ try:
     HAS_JIEBA = True
 except Exception:
     HAS_JIEBA = False
-TOKENIZER_RULES_VERSION = 3
+TOKENIZER_RULES_VERSION = 4
 HAN_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _jieba_tokenizer = None
 _configured_with = None

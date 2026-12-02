@@ -367,7 +367,6 @@ async def get_rag_config(
         "chunk_size": rag_system.chunk_size,
         "chunk_overlap": rag_system.chunk_overlap,
         "top_k": rag_system.top_k,
-        "similarity_threshold": rag_system.similarity_threshold,
         "rrf_k": rag_system.rrf_k,
         "rerank_top_k": rag_system.rerank_top_k,
         "final_k": rag_system.final_k,

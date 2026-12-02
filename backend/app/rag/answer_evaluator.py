@@ -7,6 +7,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app import prompts
 from .research_session import strip_citations, web_search_key
 from .tools import KNOWLEDGE_TOOL_NAMES
+from .retrievers.hybrid import is_text_chunk
 from .types import Document
 JUDGE_VERDICTS = ("correct", "partial", "wrong", "refused")
 WEB_SEARCH_TOOL = "web_search"
@@ -83,30 +84,36 @@ def mentions(normalized_answer: str, variant: str) -> bool:
 def missing_facts(answer: str, facts: Sequence[Sequence[str]]) -> List[List[str]]:
     normalized = normalize(answer)
     return [list(group) for group in facts if not any(mentions(normalized, variant) for variant in group)]
-ChunkLookup = Dict[Tuple[str, int], List[str]]
+ChunkLookup = Dict[Tuple[str, int], Tuple[str, bool]]
 def chunk_lookup(chunks: Iterable[Document]) -> ChunkLookup:
-    lookup: ChunkLookup = {}
-    for doc in chunks:
-        lookup.setdefault((doc.metadata.get("source"), doc.metadata.get("chunk_index")), []).append(doc.page_content)
-    return lookup
+    return {
+        (doc.metadata.get("source"), doc.metadata.get("chunk_index")): (doc.page_content, is_text_chunk(doc))
+        for doc in chunks
+    }
 def missing_passages(case: AnswerCase, lookup: ChunkLookup) -> List[str]:
-    return [p for p in case.relevant_passages if not any(p in content for contents in lookup.values() for content in contents)]
+    return [p for p in case.relevant_passages if not any(p in content for content, _ in lookup.values())]
 def reference_texts(case: AnswerCase, lookup: ChunkLookup) -> List[str]:
     texts: List[str] = []
-    for contents in lookup.values():
-        for content in contents:
-            if content not in texts and any(p in content for p in case.relevant_passages):
-                texts.append(content)
+    for content, _ in lookup.values():
+        if content not in texts and any(p in content for p in case.relevant_passages):
+            texts.append(content)
     return texts
+def _cited_chunk(lookup: ChunkLookup, source: Any, index: int) -> List[str]:
+    entry = lookup.get((source, index))
+    if entry is None:
+        return []
+    content, is_text = entry
+    neighbors = [lookup[(source, index + step)][0] for step in (-1, 1) if is_text and (source, index + step) in lookup]
+    return [content] + neighbors
 def cited_texts(details: Sequence[Dict[str, Any]], lookup: ChunkLookup, exclude: Sequence[str]) -> List[str]:
     texts: List[str] = []
     for detail in details:
         source, index = detail.get("source"), detail.get("chunk")
         if isinstance(index, int):
-            contents = [c for step in (0, -1, 1) for c in lookup.get((source, index + step), [])]
+            contents = _cited_chunk(lookup, source, index)
         else:
             snippet = detail.get("snippet") or ""
-            contents = [c for (s, _), group in lookup.items() if s == source for c in group if snippet and c.startswith(snippet)]
+            contents = [c for (s, _), (c, _) in lookup.items() if s == source and snippet and c.startswith(snippet)]
             if not contents and detail.get("url") and snippet:
                 contents = [snippet]
         for content in contents:
@@ -186,7 +193,7 @@ def grade(
     relevant = set(case.relevant_sources)
     cite_source = bool(relevant & set(cited_sources))
     cite_passage = any(
-        any(p in content for content in lookup.get((d.get("source"), d.get("chunk")), []) for p in case.relevant_passages)
+        any(p in lookup.get((d.get("source"), d.get("chunk")), ("", False))[0] for p in case.relevant_passages)
         for d in details
     ) if case.relevant_passages else None
     if not searched:

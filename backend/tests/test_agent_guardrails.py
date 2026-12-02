@@ -761,10 +761,10 @@ async def test_a_subagent_that_never_read_the_knowledge_base_can_still_search_th
     assert main_web["status"] == "error" and "BLOCK_WEB_TOOLS_AFTER_KB" in main_web["output_preview"]
 def test_filter_date_range_expands_days_and_months():
     from app.rag.tools import _expand_target_dates
-    assert len(_expand_target_dates("2026-08-01 到 2026-08-15")) == 15 * 3
-    assert _expand_target_dates("2026年8月1日至3日")[-1] == "2026年08月03日"
-    assert _expand_target_dates("2026-08 到 2026-10") == ["2026-08", "2026年8月", "2026年08月", "2026-09", "2026年9月", "2026年09月", "2026-10", "2026年10月"]
-    assert _expand_target_dates("2026-08-01、2026-08-09") == ["2026-08-01", "2026年8月1日", "2026年08月01日", "2026-08-09", "2026年8月9日", "2026年08月09日"]
+    assert len(_expand_target_dates("2026-08-01 到 2026-08-15")) == 15
+    assert _expand_target_dates("2026年8月1日至3日")[-1] == (2026, 8, 3)
+    assert _expand_target_dates("2026-08 到 2026-10") == [(2026, 8, None), (2026, 9, None), (2026, 10, None)]
+    assert _expand_target_dates("2026-08-01、2026-08-09") == [(2026, 8, 1), (2026, 8, 9)]
     for date_range, reason in (("2026-01-01 到 2026-03-01", "31"), ("2026-08-15 到 2026-08-01", "早於"), ("2026-02-30 到 2026-03-02", "無效")):
         with pytest.raises(ValueError, match=reason):
             _expand_target_dates(date_range)

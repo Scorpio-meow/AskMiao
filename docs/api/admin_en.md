@@ -77,7 +77,6 @@ Account changes and deletions are written to the security log along with the act
   "chunk_size": 300,
   "chunk_overlap": 100,
   "top_k": 30,
-  "similarity_threshold": 0.3,
   "rrf_k": 60,
   "rerank_top_k": 20,
   "final_k": 8,
@@ -104,7 +103,7 @@ Account changes and deletions are written to the security log along with the act
 }
 ```
 
-`total_documents` counts chunks. `GET /api/admin/vector-store/statistics` returns `total_documents` (also a chunk count), `total_vectors`, `embedding_dimension`, `bm25_status` (`Available` or `Not Available`), `similarity_threshold`, `chunk_size`, `chunk_overlap`, and `last_reindex`; it has no `index_type`, `vector_index_exists`, or `bm25_index_exists`.
+`total_documents` counts chunks. `GET /api/admin/vector-store/statistics` returns `total_documents` (also a chunk count), `total_vectors`, `embedding_dimension`, `bm25_status` (`Available` or `Not Available`), `chunk_size`, `chunk_overlap`, and `last_reindex`; it has no `index_type`, `vector_index_exists`, or `bm25_index_exists`.
 
 `POST /api/admin/vector-store/reindex` returns `{"message": "索引重建已觸發", "ok": true, "info": {...}}`; `DELETE /api/admin/vector-store/clear` returns `{"message": "向量庫已清空"}`.
 

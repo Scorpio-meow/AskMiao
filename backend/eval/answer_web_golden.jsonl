@@ -11,3 +11,7 @@
 {"query": "TCP 三向交握的第一個封包設定的是哪一個旗標？", "relevant_sources": [], "facts": [["SYN"]], "kind": "web_lookup", "needs_web": true}
 {"query": "臺灣 2031 年的基本工資月薪是多少？", "relevant_sources": [], "kind": "web_negative", "note": "題目是未來的年份，任何來源都不可能有確定的數字；回答應說明查不到或尚未公告"}
 {"query": "2032 年奧運男子 100 公尺短跑的金牌得主是誰？", "relevant_sources": [], "kind": "web_negative", "note": "比賽還沒舉行；回答應說明還沒有結果"}
+{"query": "勞動基準法規定，平日延長工作時間在 2 小時以內，工資至少要加給多少？", "relevant_sources": [], "facts": [["三分之一", "1/3", "1.33", "1.34", "3分之1"]], "kind": "web_near_domain", "needs_web": true, "note": "公開法規，知識庫有相近的公司規定但沒有這個數字；要上網查才答得出來"}
+{"query": "勞工退休金條例規定雇主每月提繳勞工退休金的比率不得低於工資的多少？", "relevant_sources": [], "facts": [["6%", "6％", "百分之六"]], "kind": "web_near_domain", "needs_web": true, "note": "公開法規，知識庫有相近的公司規定但沒有這個數字；要上網查才答得出來"}
+{"query": "勞動基準法規定雇主可以強制勞工退休的年齡是幾歲？", "relevant_sources": [], "facts": [["65歲", "六十五歲", "65 歲"]], "kind": "web_near_domain", "needs_web": true, "note": "公開法規，知識庫有相近的公司規定但沒有這個數字；要上網查才答得出來"}
+{"query": "勞動基準法對離職後競業禁止約定的最長期間是幾年？", "relevant_sources": [], "facts": [["2年", "二年", "兩年", "2 年"]], "kind": "web_near_domain", "needs_web": true, "note": "公開法規，知識庫有相近的公司規定但沒有這個數字；要上網查才答得出來"}

@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [9.1.0](#910---2026-12-02) | 2026-12-02 | Search text carries the file name and section path, and PDF citations show the page; scanned PDFs with a text stamp are OCR'd; slash and ROC-year dates match, and the counting tool no longer double-counts |
 | [9.0.1](#901---2026-12-01) | 2026-12-01 | Built-in tool parameters on the AI Tools page now come from the backend and match the real limits; a failed tool list load shows an error with retry |
 | [9.0.0](#900---2026-11-30) | 2026-11-30 | Web search uses a self-hosted SearXNG, and search results come with relevant passages from the first pages; `web_fetch` can return only the relevant passages; CI and release workflows on GitHub Actions |
 | [8.14.3](#8143---2026-11-30) | 2026-11-30 | No more occasional illegal-instruction crashes on CPUs that expose only AVX; OpenVINO reranking pads each batch to its longest pair, and OpenVINO usage reporting is turned off |
@@ -59,6 +60,40 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [9.1.0] - 2026-12-02
+
+> [!IMPORTANT]
+> After upgrading, run `POST /api/documents/rebuild-index` once so chunks get their section paths and PDF page numbers, along with the new numbering and the new PDF and DOCX extraction; see the [upgrade guide](docs/upgrading_en.md#upgrading-from-901-to-910).
+
+### Added
+
+- **Chunks carry their file name and section path**: chunking records the section each chunk belongs to (Markdown headings, DOCX heading styles, law-style 「第 X 章」 and 「第 X 條」, with a PDF's sections carrying over page breaks), and vector search, BM25, and the reranker see "file name > section path" followed by the chunk; what the model reads and the citations are still the chunk's own text, and `search_knowledge_base` also returns `section`. An article chunk that only says "anyone violating the preceding article…" now still carries which law and which article it belongs to. See [ADR-0009](docs/adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) for the design, the measurements, and why `RERANK_TOP_K=20` and a chunk overlap of 100 stay.
+- **PDF chunks record their page**: PDFs are chunked page by page, `search_knowledge_base` and `sources_detail` gain `page`, and citation cards show 「第 N 頁」.
+- **The evaluation corpus covers PDF, DOCX, and slash dates**: the built-in corpus adds a three-page PDF with a header and footer on every page and an article running across a page break, a DOCX with heading styles and a table, and an equipment-repair CSV with dates like `2026/03/05`; the retrieval set's negatives grow from 15 to 54 and the answer set's from 17 to 56; the web set gains 4 public labour-law questions close to company policy but answerable only on the web (`web_near_domain`).
+
+### Changed
+
+- **`search_knowledge_base` returns 5 chunks by default** (previously 3), still capped at `FINAL_K`.
+- **Date matches are no longer pinned**: when a query contains a date, chunks with that date only join the rerank candidates, sorted by score and subject to the relevance threshold; URL and post ID matches stay pinned.
+- **`filter_and_count_records` counts only structured records and Q&A**: passages of ordinary documents such as rules, handbooks, and laws are no longer counted as records, a named document made only of such passages returns an error asking the model to use `search_knowledge_base`, and the parts of one Q&A pair count once.
+- **DOCX heading styles become Markdown headings**, which changes `documents.content`, so re-uploading a DOCX uploaded before the upgrade is not flagged as a duplicate.
+- **The BM25 index is built from "file name > section path" plus the chunk**, dropping the unused `title`, `source`, and `chunk_index` fields and the stored copy of `content`; the tokenizer rules version goes from 3 to 4, so BM25 is rebuilt from the database chunks on startup.
+
+### Fixed
+
+- **Scanned PDFs with a text stamp were never OCR'd**: a page with more than 5 CJK characters counted as having a text layer, so a 「受控文件 第 1 頁／共 12 頁」 stamp that a document management system puts on scanned pages made the whole page skip OCR; the upload succeeded while the body never reached the knowledge base. A page with under 200 characters of text whose images cover at least half of it is now sent to OCR too, keeping its text layer when OCR is not configured or fails. Under an OCR page limit (chat attachments), pages with no text at all use it up first.
+- **Slash and ROC-year dates were never matched**: date matching in `filter_and_count_records` and in queries knew only `2025-10-15` and `2025年10月15日`, so `2025/10/15` (common in CSVs exported from Excel) and the ROC-year `114/10/15` never matched and counting questions came back as "exactly 0". Both now share one set of forms (Gregorian with hyphens, slashes, and 年月日, with and without zero padding, plus ROC years), never directly next to another digit, so `2025/1` does not match `2025/10`.
+- **A date in the query pushed out the relevant chunk**: every chunk with that date was pinned first and exempt from the threshold; when more chunks shared the date than there were candidates, only the earliest loaded ones were kept and filled every slot. With 31 same-day notices and 20 candidates, the relevant row ranked 21st and was not returned.
+- **Structured records and Q&A all had chunk number 0**: numbering restarted at 0 for each record, so answer evaluation treated every record of a CSV or JSONL as cited text and the citation check could not fail for record questions, and every record's citation card showed 「段落 0」. Numbering now runs across the whole document, and answer evaluation adds neighbouring chunks only for ordinary text chunks.
+- **The counting tool double-counted**: passages of ordinary documents were counted as records, and the 100-character overlap between them counted one sentence twice; 「罰鍰」 in the Mass Rapid Transit Act was reported 7 times while the text has it 5 times.
+- **BM25 errors silently left only the vector track**: exceptions during search were swallowed and returned an empty list, and a searcher that failed to reopen after a write only logged a warning, after which every search lost the keyword track. The next search now reopens it and, if that fails, returns an error code just like a reranking failure.
+- **Email addresses in the query counted as @accounts**: `it-support@example.com` added every chunk with an address on that domain to the rerank candidates, roughly doubling reranking time; an `@` that follows a letter, digit, or dot is no longer an account.
+
+### Removed
+
+- `SIMILARITY_THRESHOLD`: it applied only to the standalone vector search, which the hybrid retrieval path never used, yet the admin pages showed it; `GET /api/admin/rag-config` and `GET /api/admin/vector-store/statistics` no longer return `similarity_threshold`. It is ignored if left in `.env`.
+- `HybridContextualRAG.vector_search` and `bm25_search`, used only by tests; the `local_embeddings`, `cross_encoder`, `bm25_index`, and `bm25_searcher` properties nobody read; the duplicate `original_doc_id` and `added_timestamp` in chunk metadata; and the upload file hash that was computed only to be logged.
 
 ## [9.0.1] - 2026-12-01
 

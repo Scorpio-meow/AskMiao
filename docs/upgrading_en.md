@@ -6,6 +6,10 @@
 
 ## Contents
 
+- [Upgrading from 9.0.1 to 9.1.0](#upgrading-from-901-to-910)
+  - [Steps](#steps)
+  - [Behavior changes after upgrading](#behavior-changes-after-upgrading)
+  - [Rolling back to 9.0.1](#rolling-back-to-901)
 - [Upgrading from 9.0.0 to 9.0.1](#upgrading-from-900-to-901)
 - [Upgrading from 8.14.3 to 9.0.0](#upgrading-from-8143-to-900)
   - [`.env` changes](#env-changes)
@@ -39,6 +43,36 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 9.0.1 to 9.1.0
+
+For upgrading from 9.0.1 to 9.1.0 (2026-12-02); see the [CHANGELOG](../CHANGELOG_en.md#910---2026-12-02) for the full list of changes. The retrieval pipeline changes what goes into chunks and indexes, so rebuild the index once after upgrading; the database schema does not change.
+
+### Steps
+
+1. Switch to the new code and restart. The tokenizer rules version goes from 3 to 4, so BM25 is rebuilt from the database chunks on startup; BM25 then carries the file name but no section paths yet, and the vectors are still the old ones.
+2. Run `POST /api/documents/rebuild-index` once as an admin. Every document is re-extracted, re-chunked, and re-embedded, after which chunks have:
+   - their section path (`section`), with vectors and BM25 using "file name > section path" plus the chunk;
+   - the page number of PDF chunks (`page`), shown as 「第 N 頁」 on citation cards;
+   - chunk numbers that run across the whole document;
+   - OCR text for scanned pages with a text stamp, and DOCX headings.
+
+   The rebuild goes one document at a time, and other documents stay searchable. PDFs whose original file is still present are re-extracted, and scanned pages with a text stamp are sent to the OCR system model this time (so are slides with a full-page background picture and little text), so the rebuild takes longer and costs more than the original upload.
+3. `.env`:
+   - The template values of `RERANK_TOP_K` and `CHUNK_OVERLAP` are unchanged (20 and 100), and 20 is recommended where the reranker runs on a CPU: with the section path in the search text, candidate recall at 20 rises from 0.956 to 0.981, while 30 does not improve the answer evaluation and takes about 60% longer to rerank. An overlap of 50 gives lower document hit@1 and candidate recall than 100. See [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) for the measurements.
+   - `SIMILARITY_THRESHOLD` has been removed and can be deleted; it is ignored if left in place.
+
+### Behavior changes after upgrading
+
+- `search_knowledge_base` returns 5 chunks by default (previously 3), so each search sends a little more text to the model.
+- When a query contains a date, chunks with that date no longer always rank first; they are sorted by reranker score and subject to the relevance threshold.
+- `filter_and_count_records` counts only structured records and Q&A; counting over rules, handbooks, or laws returns an error and the model switches to `search_knowledge_base`.
+- DOCX headings and OCR text for scanned pages with a text stamp change the extracted text, so re-uploading such a file uploaded before the upgrade is not flagged as a duplicate.
+- `GET /api/admin/rag-config` and `GET /api/admin/vector-store/statistics` no longer return `similarity_threshold`; knowledge-base entries in `sources_detail` gain `page` (PDFs only).
+
+### Rolling back to 9.0.1
+
+Switch back to the 9.0.1 code. BM25 is rebuilt automatically because the tokenizer signature differs, and 9.0.1 ignores the extra `section` and `page` in chunk metadata. The vectors were computed from "file name > section" plus the chunk while 9.0.1 queries without that line, so after rolling back run `POST /api/admin/vector-store/reindex` once to recompute them from the chunk text.
 
 ## Upgrading from 9.0.0 to 9.0.1
 

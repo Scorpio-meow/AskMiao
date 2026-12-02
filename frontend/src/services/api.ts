@@ -84,6 +84,7 @@ export interface Message {
   sources_detail?: Array<{
     source: string;
     chunk?: number;
+    page?: number;
     score?: number | null;
     snippet?: string;
     url?: string;

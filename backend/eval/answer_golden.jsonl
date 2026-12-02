@@ -134,3 +134,59 @@
 {"query": "2027 年版的差旅辦法有什麼新規定？", "relevant_sources": [], "kind": "negative", "note": "知識庫只有 2025 與 2026 年版，沒有 2027 年版。"}
 {"query": "加班費的倍率是多少？", "relevant_sources": [], "kind": "negative", "note": "公司文件只說可選加班費或補休，沒有寫加班費倍率；不應以勞基法或一般知識編出倍率當成公司規定。"}
 {"query": "公司的年假可以買回嗎？一天折多少錢？", "relevant_sources": ["員工手冊_2026.md"], "relevant_passages": ["依其日數折算工資發給"], "facts": [["工資", "工资"]], "kind": "lookup", "note": "文件沒有「買回」這個名稱，但規定未休的特別休假依日數折算工資發給；文件沒有每日固定金額，回答編出金額算錯。"}
+{"query": "採購金額 30 萬元要誰核准？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["未達 50 萬元：由處長核准"], "facts": [["處長"]], "kind": "lookup"}
+{"query": "買東西多少錢以上要找三家廠商報價？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["應取得三家以上廠商之書面報價"], "facts": [["10萬", "十萬", "100000", "100,000"]], "kind": "lookup"}
+{"query": "獨家廠商可以不用比價嗎？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["得免比價"], "facts": [["獨家證明", "說明理由", "说明理由"], ["處長"]], "kind": "lookup"}
+{"query": "採購的東西交貨後要在幾天內驗收？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["7 個工作日內完成驗收"], "facts": [["7個工作日", "七個工作日", "7個工作天", "7 個工作日"]], "kind": "lookup"}
+{"query": "採購預付款最多可以付合約的幾成？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["預付款不得超過合約總價之 30%"], "facts": [["30%", "30％", "三成", "百分之三十"]], "kind": "lookup"}
+{"query": "採購管理辦法什麼時候開始施行？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["自 2026 年 3 月 1 日起施行"], "facts": [["2026年3月1日", "2026-03-01", "2026/3/1", "2026年03月01日"]], "kind": "lookup"}
+{"query": "採購的付款條件是月結幾天？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["月結 60 天"], "facts": [["60天", "六十天", "60 天", "60日"]], "kind": "lookup"}
+{"query": "跟同一家廠商一年買超過多少要議價？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["年度採購累計金額超過新臺幣 300 萬元"], "facts": [["300萬", "三百萬", "3000000", "3,000,000"]], "kind": "lookup"}
+{"query": "主管一年要上幾小時的訓練？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["主管職每年應完成至少 36 小時"], "facts": [["36小時", "三十六小時", "36 小時"]], "kind": "lookup"}
+{"query": "線上課程最多可以算幾小時的訓練時數？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["線上課程不得超過 12 小時"], "facts": [["12小時", "十二小時", "12 小時"]], "kind": "lookup"}
+{"query": "個資保護課程要上幾小時？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["個人資料保護 | 2 小時"], "facts": [["2小時", "兩小時", "二小時", "2 小時"]], "kind": "lookup"}
+{"query": "上完課要在幾天內上傳結業證明？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["5 個工作日內在學習平台上傳結業證明"], "facts": [["5個工作日", "五個工作日", "5 個工作日", "5個工作天"]], "kind": "lookup"}
+{"query": "訓練時數沒達標會影響考核嗎？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["當年度考核不得列為 A 等"], "facts": [["A等", "A 等", "Ａ等"]], "kind": "lookup"}
+{"query": "3 樓影印區印表機卡紙是哪一天報修的？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["連續卡紙"], "facts": [["2026/03/12", "2026-03-12", "3月12日", "3/12"]], "kind": "lookup"}
+{"query": "喵星廳投影機畫面色偏處理好了嗎？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["畫面色偏"], "facts": [["處理中", "处理中", "尚未完成", "還沒"]], "kind": "lookup"}
+{"query": "茶水間冰箱不冷的報修現在是什麼狀態？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["冷藏不冷"], "facts": [["待派工"]], "kind": "lookup"}
+{"query": "設備報修紀錄中，2026 年 3 月總共有幾筆報修？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["開機後無畫面", "出水有異味", "連續卡紙", "感應失敗", "麥克風沒有聲音", "無法升降", "畫面色偏"], "facts": [["7筆", "七筆", "7件", "七件", "7次", "七次", "7則", "七則", "7項", "七項"]], "kind": "count", "note": "日期寫成 2026/03/xx 的共 7 筆；4 月有 4 筆（含 2026/4/15）。"}
+{"query": "員工退休金公司每月提撥多少比例", "relevant_sources": [], "kind": "negative"}
+{"query": "員工可以在外面兼職嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "出差的旅行平安險保額是多少", "relevant_sources": [], "kind": "negative"}
+{"query": "公司的資料多久備份一次", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有健身房嗎，開放時間是幾點", "relevant_sources": [], "kind": "negative"}
+{"query": "推薦人才進公司有獎金嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "員工申請專利有獎金嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "員工子女的獎學金怎麼申請", "relevant_sources": [], "kind": "negative"}
+{"query": "被資遣時資遣費怎麼算", "relevant_sources": [], "kind": "negative"}
+{"query": "公司的吸菸區在哪裡", "relevant_sources": [], "kind": "negative"}
+{"query": "假日值班費一天多少", "relevant_sources": [], "kind": "negative"}
+{"query": "加班的誤餐費補助多少", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有舉辦捐血活動嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "公司會補助員工手機門號月租費嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "部門聚餐的經費每人多少", "relevant_sources": [], "kind": "negative"}
+{"query": "公司今年的營收目標是多少", "relevant_sources": [], "kind": "negative"}
+{"query": "董事會多久開一次會", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有配眼鏡的補助嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "員工購屋貸款有補助嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "員工持股信託每月提撥多少", "relevant_sources": [], "kind": "negative"}
+{"query": "對考核結果有疑問可以申請複核嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "今年的調薪幅度是多少", "relevant_sources": [], "kind": "negative"}
+{"query": "員工名片要怎麼申請印製", "relevant_sources": [], "kind": "negative"}
+{"query": "公司總機電話是幾號", "relevant_sources": [], "kind": "negative"}
+{"query": "喵喵科技的創辦人是誰", "relevant_sources": [], "kind": "negative"}
+{"query": "公司的股票代號是多少", "relevant_sources": [], "kind": "negative"}
+{"query": "上班可以穿短褲嗎，有服裝規定嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "辦公室冷氣溫度設定幾度", "relevant_sources": [], "kind": "negative"}
+{"query": "員工生日可以請生日假嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有補助員工上下班的通勤交通費嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "公司的品牌識別色是什麼", "relevant_sources": [], "kind": "negative"}
+{"query": "年度員工大會什麼時候舉行", "relevant_sources": [], "kind": "negative"}
+{"query": "想調動到其他部門要怎麼申請", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有員工購車優惠嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "公司的永續報告書在哪裡下載", "relevant_sources": [], "kind": "negative"}
+{"query": "公司有提供員工心理諮商嗎", "relevant_sources": [], "kind": "negative"}
+{"query": "採購的供應商多久評鑑一次", "relevant_sources": [], "kind": "negative"}
+{"query": "內部講師的鐘點費是多少", "relevant_sources": [], "kind": "negative"}
+{"query": "設備報修的維修廠商電話是多少", "relevant_sources": [], "kind": "negative"}

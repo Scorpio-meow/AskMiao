@@ -91,7 +91,7 @@
 
 | 來源工具 | 欄位 |
 |---|---|
-| `search_knowledge_base` | `citation`、`source`（檔名）、`chunk`（段落序號）、`score`、`snippet`（前 200 字） |
+| `search_knowledge_base` | `citation`、`source`（檔名）、`chunk`（片段在整份文件中的序號，從 0 起算）、`page`（只有 PDF 有，片段所在的頁碼）、`score`、`snippet`（前 200 字） |
 | `filter_and_count_records` | `citation`、`source`、`snippet` |
 | `web_search`、`web_fetch` | `citation`、`source`（網頁標題或網址）、`url`、`snippet` |
 

@@ -91,7 +91,7 @@ Each event is formatted as `event: <name>\ndata: <JSON>\n\n`, in this order:
 
 | Source tool | Fields |
 |---|---|
-| `search_knowledge_base` | `citation`, `source` (file name), `chunk` (chunk number), `score`, `snippet` (first 200 characters) |
+| `search_knowledge_base` | `citation`, `source` (file name), `chunk` (the chunk's position in the whole document, from 0), `page` (PDFs only: the page the chunk is on), `score`, `snippet` (first 200 characters) |
 | `filter_and_count_records` | `citation`, `source`, `snippet` |
 | `web_search`, `web_fetch` | `citation`, `source` (page title or URL), `url`, `snippet` |
 

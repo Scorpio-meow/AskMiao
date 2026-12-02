@@ -8,7 +8,7 @@ from app.rag.indices import bm25_store as bm25_store_module
 from app.rag.indices.bm25_store import BM25StoreManager, SIGNATURE_FILENAME
 from app.rag.retrievers.hybrid import HybridRetriever
 from app.rag.tokenizers import configure_tokenizer, get_chinese_analyzer, get_han_ngram_analyzer
-from app.rag.types import Document
+from app.rag.types import Document, search_text
 class ListVectorStore:
     device = "cpu"
     def __init__(self, documents):
@@ -19,7 +19,7 @@ class ListVectorStore:
         return list(self.chunks.values())
     def embed_query(self, query):
         return query
-    def search(self, query_embedding, top_k, apply_threshold, chunk_ids=None):
+    def search(self, query_embedding, top_k, chunk_ids=None):
         return [(doc, 1.0) for doc in self.documents[:top_k]]
 class EmptyBM25:
     def search(self, query, chunks, top_k, chunk_ids=None):
@@ -48,7 +48,7 @@ def profile_tokenizer():
     configure_tokenizer(None, domain_profile.domain_words)
 def test_relevance_is_reranker_probability_without_second_sigmoid(reranker):
     probabilities = reranker.cross_encoder.predict(
-        [(QUERY, RELEVANT.page_content), (QUERY, IRRELEVANT.page_content)]
+        [(QUERY, search_text(RELEVANT)), (QUERY, search_text(IRRELEVANT))]
     )
     relevance = {r.document.metadata["chunk_id"]: r.relevance for r in reranker.rank(QUERY)}
     assert relevance[1] == pytest.approx(float(probabilities[0]))

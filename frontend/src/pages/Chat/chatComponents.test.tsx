@@ -82,6 +82,16 @@ describe('ChatMessageItem', () => {
     const html = renderMessage({ id: 5, content: '部分內容', is_user: false, stopped: true });
     expect(textOf(html)).toContain('已停止產生。這則回答沒有被儲存，重新整理後不會出現。');
   });
+  it('shows the page of a cited PDF passage instead of its chunk number', () => {
+    const html = renderMessage({
+      id: 7,
+      content: '住宿上限 2,400 元 [1]',
+      is_user: false,
+      sources: ['差旅辦法.pdf'],
+      sources_detail: [{ source: '差旅辦法.pdf', chunk: 5, page: 3, score: 0.9, citation: 1 }],
+    });
+    expect(buttonNamed(html, '差旅辦法.pdf')?.text).toBe('1差旅辦法.pdf第 3 頁');
+  });
   it('lists cited sources with their citation numbers', () => {
     const html = renderMessage({
       id: 6,

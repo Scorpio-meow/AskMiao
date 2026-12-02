@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **9.0.1**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **9.1.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 

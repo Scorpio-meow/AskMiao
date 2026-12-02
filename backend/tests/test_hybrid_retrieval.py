@@ -18,7 +18,7 @@ class FakeCrossEncoder:
         self.predicted_pairs = 0
     def predict(self, pairs):
         self.predicted_pairs += len(pairs)
-        return [self.relevance_by_content.get(text, self.default_relevance) for _, text in pairs]
+        return [self.relevance_by_content.get(text.split("\n", 1)[-1], self.default_relevance) for _, text in pairs]
 class FailingCrossEncoder(FakeCrossEncoder):
     def predict(self, pairs):
         raise RuntimeError("reranker crashed")
@@ -33,7 +33,7 @@ class RankedVectorStore:
         return list(self.chunks.values())
     def embed_query(self, query):
         return query
-    def search(self, query_embedding, top_k, apply_threshold, chunk_ids=None):
+    def search(self, query_embedding, top_k, chunk_ids=None):
         ranking = [doc for doc in self.vector_ranking if chunk_ids is None or doc.metadata["chunk_id"] in chunk_ids]
         return [(doc, 1.0 / rank) for rank, doc in enumerate(ranking[:top_k], start=1)]
 class RankedBM25:
@@ -164,13 +164,13 @@ def test_openvino_reranker_pads_each_batch_to_its_longest_pair_and_applies_sigmo
     def fake_compiled(feed):
         seen_shapes.append(feed["input_ids"].shape)
         return [np.array([[texts[chr(row[0])]] for row in feed["input_ids"]])]
-    docs = [chunk(1, "a"), chunk(2, "bbb"), chunk(3, "cc")]
+    docs = [chunk(1, "a", source=""), chunk(2, "bbb", source=""), chunk(3, "cc", source="")]
     retriever = make_openvino_retriever(monkeypatch, docs, fake_compiled, rerank_top_k=2, openvino_max_length=8)
     scores = retriever._relevance("q", docs)
     assert seen_shapes == [(2, 3), (1, 2)]
     assert scores == pytest.approx([1 / (1 + np.exp(-2.0)), 1 / (1 + np.exp(2.0)), 0.5])
     assert retriever.cross_encoder is None
-    retriever._relevance("q", [chunk(4, "d" * 20)])
+    retriever._relevance("q", [chunk(4, "d" * 20, source="")])
     assert seen_shapes[-1] == (1, 8)
 def test_openvino_reranker_requires_max_length(monkeypatch):
     with pytest.raises(RuntimeError, match="RERANKER_OPENVINO_MAX_LENGTH"):
@@ -261,3 +261,18 @@ def test_interrupted_openvino_conversion_leaves_no_ir(monkeypatch, tmp_path):
     retriever._convert_openvino_reranker("fake-reranker", str(model_path))
     assert model_path.read_text(encoding="utf-8") == "<net/>"
     assert (tmp_path / "reranker.bin").read_bytes() == b"weights"
+def test_date_only_matches_are_reranked_and_filtered_instead_of_pinned(monkeypatch):
+    notices = [chunk(i, f"公告日期：2026/03/05\n第 {i} 則行政公告") for i in range(1, 31)]
+    relevant = chunk(99, "公告日期：2026/03/05\n三樓冷氣維修完成，已恢復供冷")
+    retriever = make_retriever(
+        monkeypatch, notices + [relevant], [relevant], [relevant],
+        FakeCrossEncoder({relevant.page_content: 0.99}, default_relevance=0.01),
+    )
+    results = retriever.smart_search("2026-03-05 三樓冷氣修好了嗎")
+    assert [r.document.metadata["chunk_id"] for r in results] == [99]
+    assert not results[0].pinned
+def test_email_in_query_is_not_taken_for_an_account_handle():
+    contact = chunk(1, "IT 服務台信箱 helpdesk@example.com")
+    assert hybrid_module.find_exact_matches("可以寄信到 a.b@example.com 嗎", [contact]) == []
+    post = chunk(2, "作者: @example_user\n內容: 週末活動心得")
+    assert hybrid_module.find_exact_matches("@example_user 發了什麼", [post]) == [(post, hybrid_module.USER_MATCH_SCORE)]

@@ -8,6 +8,8 @@
 
 補充 [ADR-0003](./0003-rrf-relevance-citations-and-tool-trust.md) 的研究迴圈與 [ADR-0007](./0007-han-ngram-bm25-and-passage-level-evaluation.md) 的評估方式。
 
+第 1 節「引用的片段是否包含正解原文」對結構化記錄與 Q&A 不會失敗（它們的片段編號都是 0），[ADR-0009](./0009-section-headers-production-rerank-and-extraction-fixes.md) 已修正，並以擴充後的題組與正式機的候選數重新量測。
+
 ---
 
 ## 背景與問題陳述

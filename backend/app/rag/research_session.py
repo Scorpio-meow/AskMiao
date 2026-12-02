@@ -248,6 +248,7 @@ class ResearchSession:
                 doc["citation"] = self._cite(f"chunk:{doc['chunk_id']}", {
                     "source": doc.get("source"),
                     "chunk": doc.get("chunk_index"),
+                    **({"page": doc["page"]} if doc.get("page") is not None else {}),
                     "score": doc.get("score"),
                     "snippet": content[:SNIPPET_LENGTH],
                     **_record_link(doc),

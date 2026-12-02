@@ -126,7 +126,8 @@ def db_chunk_ids(session_factory):
     with session_factory() as session:
         return {row.id for row in session.query(RagChunk).all()}
 def bm25_sources(rag, query):
-    return [doc.metadata["source"] for doc, _ in rag.bm25_search(query)]
+    with rag.vector_store.lock:
+        return [doc.metadata["source"] for doc, _ in rag.bm25_store.search(query, rag.vector_store.chunks, rag.top_k)]
 def assert_indices_match_database(rag, session_factory):
     expected = db_chunk_ids(session_factory)
     assert rag.vector_store.ids() == expected
@@ -300,8 +301,7 @@ def test_embeddings_are_computed_outside_the_index_lock(rag, session_factory, mo
     rag.add_documents([Document(page_content=OVERTIME, metadata={"source": "overtime.txt", "document_id": 1})])
     rag.force_reindex()
     rag.smart_search(OVERTIME)
-    rag.vector_search(OVERTIME)
-    assert lock_free_while_embedding == [True, True, True, True]
+    assert lock_free_while_embedding == [True, True, True]
     assert_indices_match_database(rag, session_factory)
 def test_target_document_ranked_below_top_k_is_still_found(index_dir, session_factory, monkeypatch):
     monkeypatch.setattr(settings, "TOP_K", 2)
@@ -318,9 +318,9 @@ def test_target_document_ranked_below_top_k_is_still_found(index_dir, session_fa
     for use_gpu_search in (False, True):
         monkeypatch.setattr(rag.vector_store, "use_faiss_gpu", use_gpu_search)
         monkeypatch.setattr(rag.vector_store, "gpu_resources", object() if use_gpu_search else None)
-        hits = rag.vector_store.search(query_embedding, 2, apply_threshold=False, chunk_ids=[parking_id, overtime_id])
+        hits = rag.vector_store.search(query_embedding, 2, chunk_ids=[parking_id, overtime_id])
         assert [doc.metadata["source"] for doc, _ in hits] == ["overtime1.txt", "parking.txt"]
-        assert rag.vector_store.search(query_embedding, 2, apply_threshold=False, chunk_ids=[]) == []
+        assert rag.vector_store.search(query_embedding, 2, chunk_ids=[]) == []
 def test_startup_reconciles_indices_with_database(make_rag, session_factory):
     rag = make_rag()
     add_indexed_document(rag, session_factory, 1, "overtime.txt", OVERTIME)

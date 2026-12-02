@@ -2,7 +2,6 @@
 import os
 import csv
 import logging
-import hashlib
 import re
 import zipfile
 from typing import Callable, Optional
@@ -33,6 +32,9 @@ from app.services.structured_data import (
 )
 logger = logging.getLogger(__name__)
 MAX_TOC_LINE_CHARS = 300
+DOCX_TITLE_STYLE = "Title"
+DOCX_HEADING_STYLE_PATTERN = re.compile(r"^(?:Heading|標題)\s*(\d+)$")
+MAX_MARKDOWN_HEADING_LEVEL = 6
 OOXML_CONTENT_TYPES_PART = "[Content_Types].xml"
 OOXML_XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
 class DocumentRejected(ValueError):
@@ -130,14 +132,6 @@ class DocumentProcessor:
         except Exception as e:
             logger.error(f"驗證檔案標頭時發生錯誤: {e}")
             raise
-    
-    @staticmethod
-    def calculate_file_hash(file_path: str) -> str:
-        sha256_hash = hashlib.sha256()
-        with open(file_path, "rb") as f:
-            for byte_block in iter(lambda: f.read(4096), b""):
-                sha256_hash.update(byte_block)
-        return sha256_hash.hexdigest()
     
     @staticmethod
     def extract_text_from_file(
@@ -315,7 +309,8 @@ class DocumentProcessor:
                     if row_text:
                         text_content.append(" | ".join(row_text))
             elif block.text.strip():
-                text_content.append(block.text)
+                level = DocumentProcessor._docx_heading_level(block)
+                text_content.append(f"{'#' * level} {block.text.strip()}" if level else block.text)
         
         if not text_content:
             raise DocumentRejected("DOCX 文件中沒有可擷取的文字內容")
@@ -323,6 +318,13 @@ class DocumentProcessor:
         full_text = "\n".join(text_content)
         logger.info(f"成功從 DOCX 擷取 {len(doc.paragraphs)} 個段落和 {len(doc.tables)} 個表格，共 {len(full_text)} 字元")
         return full_text
+    @staticmethod
+    def _docx_heading_level(paragraph) -> int:
+        style = paragraph.style.name if paragraph.style is not None else ""
+        if style == DOCX_TITLE_STYLE:
+            return 1
+        match = DOCX_HEADING_STYLE_PATTERN.match(style or "")
+        return min(int(match.group(1)), MAX_MARKDOWN_HEADING_LEVEL) if match else 0
     @staticmethod
     def _extract_from_pptx(file_path: str) -> str:
         prs = Presentation(file_path)

@@ -2,7 +2,7 @@
 
 [繁體中文](llms.txt) | [English](llms_en.txt)
 
-> An enterprise knowledge-base chat system that checks its own sources and cites them (version 9.0.1). The FastAPI backend answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and a ReAct research agent, citing the chunks or web pages it used as `[n]`; the React frontend streams the research trace and citations over SSE.
+> An enterprise knowledge-base chat system that checks its own sources and cites them (version 9.1.0). The FastAPI backend answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and a ReAct research agent, citing the chunks or web pages it used as `[n]`; the React frontend streams the research trace and citations over SSE.
 
 This file is for AI agents: read "System constraints" before changing code, and run the checks under "Verification" afterwards.
 
@@ -15,6 +15,8 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [backend/app/rag/indices/vector_store.py](backend/app/rag/indices/vector_store.py): FAISS `IndexIDMap2` (ids are chunk_ids) and the `.legacy.bak` / `.mismatch.bak` renames of old indexes
 - [backend/app/rag/indices/bm25_store.py](backend/app/rag/indices/bm25_store.py): Whoosh BM25 (`doc_id` is the chunk_id) and the tokenizer signature
 - [backend/app/rag/tokenizers.py](backend/app/rag/tokenizers.py): jieba tokenization and `TOKENIZER_RULES_VERSION`
+- [backend/app/rag/dates.py](backend/app/rag/dates.py): date spellings (Gregorian, slashes, ROC years) and matching that never touches another digit, shared by `filter_and_count_records` and exact matching
+- [backend/app/services/sections.py](backend/app/services/sections.py): section heading detection and chunk section paths; `search_text()` in `rag/types.py` builds the search text used by vectors, BM25, and the reranker
 - [backend/app/rag/retrievers/hybrid.py](backend/app/rag/retrievers/hybrid.py): RRF fusion, exact matches, reranking, and the relevance threshold
 - [backend/app/rag/research_session.py](backend/app/rag/research_session.py): per-question citation numbers, `web_fetch` URL provenance, web tools disabled after knowledge-base reads, untrusted-data wrapping
 - [backend/app/prompts.py](backend/app/prompts.py): every piece of text sent to the model: the system prompt, tool and parameter descriptions, tool result and attachment wrapping, and the prompts for document summaries, OCR, and connection tests
@@ -121,7 +123,7 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [Deployment guide](docs/deployment_en.md): Docker Compose deployment, HTTPS, backups, and updates
 - [Troubleshooting](docs/troubleshooting_en.md): common errors at startup, sign-in, in the frontend, and with tools
 - [Upgrade guide](docs/upgrading_en.md): upgrade steps and rollback for every release from 8.0.0 on; 2.x to 7.0.0 is in [Upgrading from Older Releases](docs/upgrading-legacy_en.md)
-- [Architecture decision records](docs/adr/README_en.md): ADR-0001 to ADR-0008
+- [Architecture decision records](docs/adr/README_en.md): ADR-0001 to ADR-0009
 - [Changelog](CHANGELOG_en.md): changes in each release
 - [Contributing](.github/CONTRIBUTING_en.md): branches and commit messages, tests, dependencies, bilingual documentation, and intro site sync
 - [Security policy](.github/SECURITY_en.md): supported versions, private vulnerability reporting, and scope

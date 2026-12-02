@@ -4,7 +4,7 @@ import json
 import time
 import shutil
 import logging
-from ..types import Document
+from ..types import Document, search_text
 from ..tokenizers import get_chinese_analyzer, get_han_ngram_analyzer, tokenizer_signature, HAS_WHOOSH
 logger = logging.getLogger(__name__)
 SIGNATURE_FILENAME = "tokenizer_signature.json"
@@ -61,10 +61,7 @@ class BM25StoreManager:
         analyzer = get_chinese_analyzer()
         return fields.Schema(
             doc_id=fields.ID(stored=True, unique=True),
-            content=fields.TEXT(stored=True, analyzer=analyzer),
-            title=fields.TEXT(stored=True),
-            source=fields.TEXT(stored=True),
-            chunk_index=fields.NUMERIC(stored=True),
+            content=fields.TEXT(analyzer=analyzer),
             **{name: fields.TEXT(analyzer=get_han_ngram_analyzer(size)) for name, size in HAN_NGRAM_FIELDS.items()}
         )
     def load_index(self) -> None:
@@ -139,14 +136,8 @@ class BM25StoreManager:
             return
         def apply(writer):
             for chunk_id, chunk in chunks.items():
-                writer.add_document(
-                    doc_id=str(chunk_id),
-                    content=chunk.page_content,
-                    title=chunk.metadata.get("source", ""),
-                    source=chunk.metadata.get("source", ""),
-                    chunk_index=chunk.metadata.get("chunk_index", 0),
-                    **{name: chunk.page_content for name in HAN_NGRAM_FIELDS}
-                )
+                text = search_text(chunk)
+                writer.add_document(doc_id=str(chunk_id), content=text, **{name: text for name in HAN_NGRAM_FIELDS})
         self._write(apply, "add")
     def delete_ids(self, chunk_ids: List[int]) -> None:
         if not HAS_WHOOSH or not chunk_ids or self.bm25_index is None:
@@ -158,27 +149,17 @@ class BM25StoreManager:
     def search(
         self, query: str, chunks: Dict[int, Document], top_k: int = 50, chunk_ids: Optional[List[int]] = None
     ) -> List[Tuple[Document, float]]:
-        if not HAS_WHOOSH or not self.bm25_searcher or not self.bm25_index or chunk_ids == []:
+        if not HAS_WHOOSH or self.bm25_index is None or chunk_ids == []:
             return []
-        try:
-            terms = query_terms(self.bm25_index.schema, query, QUERY_FIELDS)
-            if not terms:
-                return []
-            query_obj = Or(terms)
-            id_filter = None if chunk_ids is None else Or([Term("doc_id", str(chunk_id)) for chunk_id in chunk_ids])
-            results = self.bm25_searcher.search(query_obj, limit=top_k, filter=id_filter)
-            bm25_results = []
-            for hit in results:
-                try:
-                    chunk = chunks.get(int(hit["doc_id"]))
-                except (KeyError, ValueError):
-                    continue
-                if chunk is not None:
-                    bm25_results.append((chunk, float(hit.score)))
-            return bm25_results
-        except Exception as e:
-            logger.error(f"BM25 search failed: {e}")
+        if self.bm25_searcher is None:
+            self.bm25_searcher = self.bm25_index.searcher(weighting=scoring.BM25F())
+        terms = query_terms(self.bm25_index.schema, query, QUERY_FIELDS)
+        if not terms:
             return []
+        id_filter = None if chunk_ids is None else Or([Term("doc_id", str(chunk_id)) for chunk_id in chunk_ids])
+        results = self.bm25_searcher.search(Or(terms), limit=top_k, filter=id_filter)
+        hits = ((chunks.get(int(hit["doc_id"])), float(hit.score)) for hit in results)
+        return [(chunk, score) for chunk, score in hits if chunk is not None]
     def indexed_ids(self) -> List[str]:
         if self.bm25_index is None:
             return []

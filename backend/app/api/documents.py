@@ -13,6 +13,7 @@ from app.services.conversation_files import ConversationFileError
 from app.services.document_processor import DocumentProcessor, DocumentRejected
 from app.services.file_builders import extraction_slots
 from app.services.file_preview import build_preview, render_pdf_page, text_preview
+from app.services.pdf_service import pdf_pages
 from app.services.structured_data import ExtractionResult, record_chunks
 from app.services.system_models import page_ocr, system_model_target
 from pydantic import BaseModel
@@ -29,6 +30,7 @@ router = APIRouter()
 MAX_FILE_SIZE_MB = settings.MAX_FILE_SIZE_MB
 UPLOAD_DIR = settings.UPLOAD_DIR
 ALLOWED_EXTENSIONS = DocumentProcessor.SUPPORTED_EXTENSIONS
+PDF_EXTENSION = ".pdf"
 Q_LINE_PATTERN = re.compile(r"\s*[QＱ]\s*[：:]\s*(.*)")
 A_LINE_PATTERN = re.compile(r"\s*[AＡ]\s*[：:]\s*(.*)")
 def validate_filename(filename: str) -> str:
@@ -108,6 +110,12 @@ def process_document_for_rag(
             ))
         logger.info(f"檢測到 {len(qa_pairs)} 個 Q&A 對，不超過切塊長度者作為完整塊處理")
         return langchain_docs, len(qa_pairs), 0
+    pages = pdf_pages(content) if metadata["source"].lower().endswith(PDF_EXTENSION) else []
+    if pages:
+        return [
+            LangChainDocument(page_content=body, metadata={**metadata, "page": page})
+            for page, body in pages
+        ], 0, 0
     langchain_docs = [LangChainDocument(
         page_content=content,
         metadata=metadata
@@ -240,8 +248,6 @@ async def upload_document(
                         break
             if bytes_written > max_size:
                 continue
-            file_hash = DocumentProcessor.calculate_file_hash(file_path)
-            logger.info(f"Uploaded file hash: {file_hash}")
             try:
                 extraction = await asyncio.to_thread(
                     DocumentProcessor.extract_document, file_path, up.content_type, ADMIN_UPLOAD_EXTRACTION_LIMITS, ocr

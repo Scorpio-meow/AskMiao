@@ -27,7 +27,6 @@ class VectorStoreManager:
         use_faiss_gpu: bool = False,
         faiss_gpu_device: int = 0,
         batch_size: Optional[int] = None,
-        similarity_threshold: Optional[float] = None,
         top_k: Optional[int] = None,
     ):
         from app.core.config import settings
@@ -35,7 +34,6 @@ class VectorStoreManager:
         self.faiss_index_path = faiss_index_path or settings.FAISS_INDEX_PATH
         self.metadata_path = metadata_path or settings.METADATA_PATH
         os.makedirs(self.data_dir, exist_ok=True)
-        self.similarity_threshold = similarity_threshold if similarity_threshold is not None else settings.SIMILARITY_THRESHOLD
         self.top_k = top_k if top_k is not None else settings.TOP_K
         self.chunks: Dict[int, Document] = {}
         self.lock = threading.RLock()
@@ -240,7 +238,6 @@ class VectorStoreManager:
         self,
         query_embedding: np.ndarray,
         top_k: Optional[int] = None,
-        apply_threshold: bool = True,
         chunk_ids: Optional[List[int]] = None,
     ) -> List[Tuple[Document, float]]:
         if self.index.ntotal == 0:
@@ -259,7 +256,7 @@ class VectorStoreManager:
         results = []
         for similarity, chunk_id in zip(similarities[0], found_ids[0]):
             chunk = self.chunks.get(int(chunk_id))
-            if chunk is not None and (not apply_threshold or similarity > self.similarity_threshold):
+            if chunk is not None:
                 results.append((chunk, float(similarity)))
         return results
     def reset_index(self) -> None:

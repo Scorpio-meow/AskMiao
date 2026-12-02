@@ -77,7 +77,6 @@
   "chunk_size": 300,
   "chunk_overlap": 100,
   "top_k": 30,
-  "similarity_threshold": 0.3,
   "rrf_k": 60,
   "rerank_top_k": 20,
   "final_k": 8,
@@ -104,7 +103,7 @@
 }
 ```
 
-`total_documents` 是片段數。`GET /api/admin/vector-store/statistics` 回傳 `total_documents`（同樣是片段數）、`total_vectors`、`embedding_dimension`、`bm25_status`（`Available` 或 `Not Available`）、`similarity_threshold`、`chunk_size`、`chunk_overlap` 與 `last_reindex`，沒有 `index_type`、`vector_index_exists`、`bm25_index_exists`。
+`total_documents` 是片段數。`GET /api/admin/vector-store/statistics` 回傳 `total_documents`（同樣是片段數）、`total_vectors`、`embedding_dimension`、`bm25_status`（`Available` 或 `Not Available`）、`chunk_size`、`chunk_overlap` 與 `last_reindex`，沒有 `index_type`、`vector_index_exists`、`bm25_index_exists`。
 
 `POST /api/admin/vector-store/reindex` 回傳 `{"message": "索引重建已觸發", "ok": true, "info": {...}}`；`DELETE /api/admin/vector-store/clear` 回傳 `{"message": "向量庫已清空"}`。
 

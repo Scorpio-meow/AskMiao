@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.core.error_response import format_ssrf_rejection, log_and_get_error_id
 from app.core.limits import (
+    KNOWLEDGE_SEARCH_DEFAULT_RESULTS,
     MAX_KB_CATALOG_CHARS,
     MAX_MCP_CATALOG_CHARS,
     MAX_SKILL_CATALOG_CHARS,
@@ -28,7 +29,8 @@ from app.core.limits import (
 )
 from app.core.security_logging import log_fields
 from app.rag.file_tools import FILE_TOOL_NAMES, execute_file_tool, file_tool_approval, file_tool_definitions
-from app.rag.retrievers.hybrid import matches_target_document
+from app.rag.dates import DateValue, date_alternation, forms_for
+from app.rag.retrievers.hybrid import is_text_chunk, matches_target_document
 from app.rag.web_pages import is_text, is_web_page, read_page, relevant_passages, split_passages
 from app.services import agent_skills
 from app.services.structured_data import merge_record_parts
@@ -80,7 +82,7 @@ def invalidate_knowledge_base_description() -> None:
     with _kb_description_lock:
         _kb_description_cache = None
 MAX_DATE_RANGE_CHARS = 200
-MAX_TARGET_DATES = 93
+MAX_TARGET_DATES = 31
 MAX_FILTER_RANGE_DAYS = 31
 MAX_FILTER_RECORDS = 50
 DATE_TOKEN_PATTERN = re.compile(
@@ -89,11 +91,6 @@ DATE_TOKEN_PATTERN = re.compile(
     r"|(\d{1,2})日"
 )
 DATE_RANGE_SEPARATOR = re.compile(r"\s*(?:到|至|~|～|－|–|—|-)\s*")
-DateValue = Tuple[int, int, Optional[int]]
-def _date_forms(year: int, month: int, day: Optional[int]) -> List[str]:
-    if day is None:
-        return [f"{year}-{month:02d}", f"{year}年{month}月", f"{year}年{month:02d}月"]
-    return [f"{year}-{month:02d}-{day:02d}", f"{year}年{month}月{day}日", f"{year}年{month:02d}月{day:02d}日"]
 def _date_tokens(date_range: str) -> List[Tuple[int, int, DateValue]]:
     tokens: List[Tuple[int, int, DateValue]] = []
     year: Optional[int] = None
@@ -127,7 +124,7 @@ def _date_span(start: DateValue, end: DateValue) -> List[DateValue]:
     if days > MAX_FILTER_RANGE_DAYS:
         raise ValueError(f"date_range 的區間超過 {MAX_FILTER_RANGE_DAYS} 天，請改用月份（例如 2026-08 到 2026-10）")
     return [(d.year, d.month, d.day) for d in (first_day + timedelta(days=offset) for offset in range(days))]
-def _expand_target_dates(date_range: str) -> List[str]:
+def _expand_target_dates(date_range: str) -> List[DateValue]:
     tokens = _date_tokens(date_range)
     values = [value for _, _, value in tokens]
     if (
@@ -136,13 +133,15 @@ def _expand_target_dates(date_range: str) -> List[str]:
         and DATE_RANGE_SEPARATOR.fullmatch(date_range[tokens[0][1]:tokens[1][0]])
     ):
         values = _date_span(values[0], values[1])
-    return list(dict.fromkeys(form for value in values for form in _date_forms(*value)))
+    return list(dict.fromkeys(values))
 class ResearchToolRegistry:
     def __init__(self, retriever=None):
         self.retriever = retriever
     def set_retriever(self, retriever):
         self.retriever = retriever
-    async def search_knowledge_base(self, query: str, top_k: int = 3, target_document: Optional[str] = None) -> Dict[str, Any]:
+    async def search_knowledge_base(
+        self, query: str, top_k: int = KNOWLEDGE_SEARCH_DEFAULT_RESULTS, target_document: Optional[str] = None
+    ) -> Dict[str, Any]:
         if not self.retriever:
             return {"error": "知識庫檢索器尚未初始化", "documents": []}
         try:
@@ -171,6 +170,9 @@ class ResearchToolRegistry:
                     "label": doc.metadata.get("label"),
                     "links": doc.metadata.get("links", []),
                 }
+                for field in ("page", "section"):
+                    if doc.metadata.get(field) is not None:
+                        info[field] = doc.metadata[field]
                 if before.strip():
                     info["context_before"] = before.strip()
                 info["content"] = doc.page_content.strip()
@@ -226,23 +228,38 @@ class ResearchToolRegistry:
         keywords = [k.strip() for k in re.split(r"[,，、]", (keyword or "").lower()) if k.strip()]
         if len(target_dates) > MAX_TARGET_DATES:
             return {"error": "date_range 包含的日期過多，請縮小範圍或改用月份", "total_count": 0, "records": []}
-        dates_alternation = "|".join(re.escape(td) for td in target_dates)
+        dates_alternation = date_alternation(forms_for(target_dates))
+        dates = re.compile(dates_alternation) if target_dates else None
         field_patterns: Dict[str, "re.Pattern[str]"] = {}
         matched_records = []
         record_parts: Dict[Tuple[Any, ...], List[Any]] = {}
+        skipped_passages = False
         for doc in docs:
             if target_document and not matches_target_document(doc, target_document):
                 continue
+            if is_text_chunk(doc):
+                skipped_passages = True
+                continue
             record_index = doc.metadata.get("record_index")
-            if record_index is None:
-                key = ("chunk", doc.metadata["chunk_id"])
-            else:
+            qa_index = doc.metadata.get("qa_index")
+            if record_index is not None:
                 key = ("record", doc.metadata.get("document_id"), record_index)
+            elif qa_index is not None:
+                key = ("qa", doc.metadata.get("document_id"), qa_index)
+            else:
+                key = ("chunk", doc.metadata["chunk_id"])
             record_parts.setdefault(key, []).append(doc)
-        for parts in record_parts.values():
-            parts.sort(key=lambda part: part.metadata.get("part", 1))
+        if not record_parts and skipped_passages:
+            message = prompts.FILTER_NOT_RECORDS.format(document=target_document) if target_document else prompts.FILTER_NO_RECORDS
+            return {"error": message, "total_count": 0, "records": []}
+        for key, parts in record_parts.items():
+            if key[0] == "record":
+                parts.sort(key=lambda part: part.metadata.get("part", 1))
+                content = parts[0].page_content if len(parts) == 1 else merge_record_parts([part.page_content for part in parts])
+            else:
+                parts.sort(key=lambda part: part.metadata.get("chunk_index", 0))
+                content = "\n".join(part.page_content for part in parts)
             first = parts[0]
-            content = first.page_content if len(parts) == 1 else merge_record_parts([part.page_content for part in parts])
             c_lower = content.lower()
             if target_dates:
                 date_fields = tuple(f for f in domain_profile.record_date_fields if f"{f}:" in content)
@@ -254,7 +271,7 @@ class ResearchToolRegistry:
                         field_patterns[date_fields] = pattern
                     has_date = pattern.search(content) is not None
                 else:
-                    has_date = any(td in content for td in target_dates)
+                    has_date = dates.search(content) is not None
                 if not has_date:
                     continue
             if author:
@@ -446,7 +463,7 @@ class ResearchToolRegistry:
                             "top_k": {
                                 "type": "integer",
                                 "description": prompts.SEARCH_TOP_K.format(max_k=settings.FINAL_K),
-                                "default": 3
+                                "default": KNOWLEDGE_SEARCH_DEFAULT_RESULTS
                             }
                         },
                         "required": ["query"]
@@ -879,7 +896,7 @@ class ResearchToolRegistry:
             query = arguments.get("query")
             if not isinstance(query, str) or not query.strip():
                 return {"error": prompts.SEARCH_QUERY_REQUIRED}
-            top_k = int(arguments.get("top_k", 3))
+            top_k = max(1, int(arguments.get("top_k", KNOWLEDGE_SEARCH_DEFAULT_RESULTS)))
             target_document = arguments.get("target_document")
             return await self.search_knowledge_base(query, top_k, target_document)
         elif name == "filter_and_count_records":

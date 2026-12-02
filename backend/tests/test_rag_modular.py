@@ -80,7 +80,7 @@ def test_rag_facade_lifecycle(session_factory):
     assert stats["total_vectors"] == rag.index.ntotal
     info = rag.get_vector_store_info()
     assert info["total_vectors"] == rag.index.ntotal
-    vec_results = rag.vector_search("加班申請與補休規定", top_k=2)
+    vec_results = rag.vector_store.search(rag.vector_store.embed_query("加班申請與補休規定"), top_k=2)
     assert len(vec_results) > 0
     top_doc, score = vec_results[0]
     assert isinstance(top_doc, Document)
@@ -88,7 +88,7 @@ def test_rag_facade_lifecycle(session_factory):
     smart_results = rag.smart_search("加班如何申請？")
     assert len(smart_results) > 0
     rag.remove_document_by_id(101)
-    remaining_ids = [d.metadata.get("original_doc_id") for d in rag.documents]
+    remaining_ids = [d.metadata.get("document_id") for d in rag.documents]
     assert 101 not in remaining_ids
     rag.clear_indices()
     assert len(rag.documents) == 0

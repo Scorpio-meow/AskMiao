@@ -7,7 +7,8 @@ import threading
 import time
 import logging
 import numpy as np
-from ..types import Document
+from ..types import Document, search_text
+from ..dates import date_pattern, forms_for, query_dates
 from ..indices.vector_store import VectorStoreManager
 from ..indices.bm25_store import BM25StoreManager
 logger = logging.getLogger(__name__)
@@ -15,9 +16,10 @@ CrossEncoder = None
 AutoTokenizer = None
 URL_MATCH_SCORE = 1.0
 POST_ID_MATCH_SCORE = 0.98
-DATE_MATCH_SCORE = 0.98
+DATE_MATCH_SCORE = 0.90
 USER_MATCH_SCORE = 0.90
 PINNED_MATCH_SCORE = 0.95
+USER_HANDLE_PATTERN = re.compile(r"(?<![A-Za-z0-9_.])@[A-Za-z0-9_.-]+")
 @dataclass(frozen=True)
 class RetrievedChunk:
     document: Document
@@ -53,25 +55,17 @@ def reciprocal_rank_fusion(
             entry = fused.setdefault(doc.metadata["chunk_id"], [doc, 0.0])
             entry[1] += 1.0 / (rrf_k + rank)
     return sorted(((doc, score) for doc, score in fused.values()), key=lambda x: x[1], reverse=True)
-def _query_dates(query: str) -> List[str]:
-    target_dates = []
-    for m in re.finditer(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})', query):
-        y, mth, d = m.group(1), int(m.group(2)), int(m.group(3))
-        target_dates.extend([f"{y}-{mth:02d}-{d:02d}", f"{y}年{mth}月{d}日", f"{y}年{mth:02d}月{d:02d}日"])
-    for m in re.finditer(r'(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日', query):
-        y, mth, d = m.group(1), int(m.group(2)), int(m.group(3))
-        target_dates.extend([f"{y}-{mth:02d}-{d:02d}", f"{y}年{mth}月{d}日", f"{y}年{mth:02d}月{d:02d}日"])
-    return list(set(target_dates))
 def find_exact_matches(query: str, documents: Iterable[Document]) -> List[Tuple[Document, float]]:
     url_match = re.search(r'https?://[^\s"\'<>]+', query)
     id_match = re.search(r'/post/([A-Za-z0-9_-]+)', query)
-    user_match = re.search(r'@[A-Za-z0-9_.-]+', query)
-    target_dates = _query_dates(query)
+    user_match = USER_HANDLE_PATTERN.search(query)
+    query_date_values = query_dates(query)
     target_url = url_match.group(0).rstrip('/>"\'') if url_match else None
     target_id = id_match.group(1) if id_match else None
     target_user = user_match.group(0) if user_match else None
-    if not (target_url or target_id or target_user or target_dates):
+    if not (target_url or target_id or target_user or query_date_values):
         return []
+    dates = date_pattern(forms_for(query_date_values)) if query_date_values else None
     matches: List[Tuple[Document, float]] = []
     for doc in documents:
         c = doc.page_content
@@ -80,7 +74,7 @@ def find_exact_matches(query: str, documents: Iterable[Document]) -> List[Tuple[
             matches.append((doc, URL_MATCH_SCORE))
         elif target_id and target_id in c:
             matches.append((doc, POST_ID_MATCH_SCORE))
-        elif target_dates and any(td in c for td in target_dates):
+        elif dates is not None and dates.search(c):
             matches.append((doc, DATE_MATCH_SCORE))
         elif target_user and target_user.lower() in c_lower:
             matches.append((doc, USER_MATCH_SCORE))
@@ -230,12 +224,12 @@ class HybridRetriever:
     def hybrid_search(
         self, query: str, query_embedding: np.ndarray, chunk_ids: Optional[List[int]] = None
     ) -> List[Tuple[Document, float]]:
-        vector_results = self.vector_store.search(query_embedding, self.top_k, apply_threshold=False, chunk_ids=chunk_ids)
+        vector_results = self.vector_store.search(query_embedding, self.top_k, chunk_ids=chunk_ids)
         bm25_results = self.bm25_store.search(query, self.vector_store.chunks, self.top_k, chunk_ids=chunk_ids)
         fused = reciprocal_rank_fusion([vector_results, bm25_results], self.rrf_k)
         return fused[: self.rerank_top_k]
     def _relevance(self, query: str, documents: List[Document]) -> List[float]:
-        pairs = [(query, doc.page_content) for doc in documents]
+        pairs = [(query, search_text(doc)) for doc in documents]
         with self._rerank_lock:
             if self.openvino_reranker is None:
                 predicted = self.cross_encoder.predict(pairs)

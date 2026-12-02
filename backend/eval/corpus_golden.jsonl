@@ -116,3 +116,58 @@
 {"query": "股票選擇權何時可以行使", "relevant_sources": []}
 {"query": "員工可以帶寵物來上班嗎", "relevant_sources": []}
 {"query": "ISO 27001 稽核什麼時候舉行", "relevant_sources": []}
+{"query": "採購金額 30 萬元要誰核准？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["未達 50 萬元：由處長核准"]}
+{"query": "買東西多少錢以上要找三家廠商報價？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["應取得三家以上廠商之書面報價"]}
+{"query": "獨家廠商可以不用比價嗎？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["得免比價"]}
+{"query": "採購的東西交貨後要在幾天內驗收？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["7 個工作日內完成驗收"]}
+{"query": "採購預付款最多可以付合約的幾成？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["預付款不得超過合約總價之 30%"]}
+{"query": "採購管理辦法什麼時候開始施行？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["自 2026 年 3 月 1 日起施行"]}
+{"query": "採購的付款條件是月結幾天？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["月結 60 天"]}
+{"query": "跟同一家廠商一年買超過多少要議價？", "relevant_sources": ["採購管理辦法.pdf"], "relevant_passages": ["年度採購累計金額超過新臺幣 300 萬元"]}
+{"query": "主管一年要上幾小時的訓練？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["主管職每年應完成至少 36 小時"]}
+{"query": "線上課程最多可以算幾小時的訓練時數？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["線上課程不得超過 12 小時"]}
+{"query": "個資保護課程要上幾小時？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["個人資料保護 | 2 小時"]}
+{"query": "上完課要在幾天內上傳結業證明？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["5 個工作日內在學習平台上傳結業證明"]}
+{"query": "訓練時數沒達標會影響考核嗎？", "relevant_sources": ["教育訓練辦法.docx"], "relevant_passages": ["當年度考核不得列為 A 等"]}
+{"query": "3 樓影印區印表機卡紙是哪一天報修的？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["連續卡紙"]}
+{"query": "喵星廳投影機畫面色偏處理好了嗎？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["畫面色偏"]}
+{"query": "茶水間冰箱不冷的報修現在是什麼狀態？", "relevant_sources": ["設備報修紀錄.csv"], "relevant_passages": ["冷藏不冷"]}
+{"query": "員工退休金公司每月提撥多少比例", "relevant_sources": []}
+{"query": "員工可以在外面兼職嗎", "relevant_sources": []}
+{"query": "出差的旅行平安險保額是多少", "relevant_sources": []}
+{"query": "公司的資料多久備份一次", "relevant_sources": []}
+{"query": "公司有健身房嗎，開放時間是幾點", "relevant_sources": []}
+{"query": "推薦人才進公司有獎金嗎", "relevant_sources": []}
+{"query": "員工申請專利有獎金嗎", "relevant_sources": []}
+{"query": "員工子女的獎學金怎麼申請", "relevant_sources": []}
+{"query": "被資遣時資遣費怎麼算", "relevant_sources": []}
+{"query": "公司的吸菸區在哪裡", "relevant_sources": []}
+{"query": "假日值班費一天多少", "relevant_sources": []}
+{"query": "加班的誤餐費補助多少", "relevant_sources": []}
+{"query": "公司有舉辦捐血活動嗎", "relevant_sources": []}
+{"query": "公司會補助員工手機門號月租費嗎", "relevant_sources": []}
+{"query": "部門聚餐的經費每人多少", "relevant_sources": []}
+{"query": "公司今年的營收目標是多少", "relevant_sources": []}
+{"query": "董事會多久開一次會", "relevant_sources": []}
+{"query": "公司有配眼鏡的補助嗎", "relevant_sources": []}
+{"query": "員工購屋貸款有補助嗎", "relevant_sources": []}
+{"query": "員工持股信託每月提撥多少", "relevant_sources": []}
+{"query": "對考核結果有疑問可以申請複核嗎", "relevant_sources": []}
+{"query": "今年的調薪幅度是多少", "relevant_sources": []}
+{"query": "員工名片要怎麼申請印製", "relevant_sources": []}
+{"query": "公司總機電話是幾號", "relevant_sources": []}
+{"query": "喵喵科技的創辦人是誰", "relevant_sources": []}
+{"query": "公司的股票代號是多少", "relevant_sources": []}
+{"query": "上班可以穿短褲嗎，有服裝規定嗎", "relevant_sources": []}
+{"query": "辦公室冷氣溫度設定幾度", "relevant_sources": []}
+{"query": "員工生日可以請生日假嗎", "relevant_sources": []}
+{"query": "公司有補助員工上下班的通勤交通費嗎", "relevant_sources": []}
+{"query": "公司的品牌識別色是什麼", "relevant_sources": []}
+{"query": "年度員工大會什麼時候舉行", "relevant_sources": []}
+{"query": "想調動到其他部門要怎麼申請", "relevant_sources": []}
+{"query": "公司有員工購車優惠嗎", "relevant_sources": []}
+{"query": "公司的永續報告書在哪裡下載", "relevant_sources": []}
+{"query": "公司有提供員工心理諮商嗎", "relevant_sources": []}
+{"query": "採購的供應商多久評鑑一次", "relevant_sources": []}
+{"query": "內部講師的鐘點費是多少", "relevant_sources": []}
+{"query": "設備報修的維修廠商電話是多少", "relevant_sources": []}

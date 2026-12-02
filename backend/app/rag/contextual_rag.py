@@ -1,11 +1,11 @@
-from typing import List, Dict, Any, Optional, Tuple, AsyncGenerator, Callable
+from typing import List, Dict, Any, Optional, AsyncGenerator, Callable
 import os
 import json
 import logging
 from datetime import datetime
 import numpy as np
 from sqlalchemy.orm import Session
-from .types import Document
+from .types import Document, search_text
 from .tokenizers import configure_tokenizer
 from .indices.chunk_store import ChunkStore
 from .indices.vector_store import VectorStoreManager
@@ -21,7 +21,6 @@ class HybridContextualRAG:
     def __init__(self, session_factory: Callable[[], Session], read_only: bool = False):
         self.chunk_size = settings.CHUNK_SIZE
         self.chunk_overlap = settings.CHUNK_OVERLAP
-        self.similarity_threshold = settings.SIMILARITY_THRESHOLD
         self.top_k = settings.TOP_K
         self.rrf_k = settings.RRF_K
         self.rerank_top_k = settings.RERANK_TOP_K
@@ -43,7 +42,6 @@ class HybridContextualRAG:
             use_fp16=self.use_fp16,
             use_faiss_gpu=self.use_faiss_gpu,
             faiss_gpu_device=self.faiss_gpu_device,
-            similarity_threshold=self.similarity_threshold,
             top_k=self.top_k,
         )
         self.bm25_store = BM25StoreManager(data_dir=self.data_dir)
@@ -83,7 +81,7 @@ class HybridContextualRAG:
                 self.vector_store.remove(stale_ids)
             self.vector_store.chunks = chunks
             if missing_ids:
-                embeddings = self.vector_store.embed([chunks[chunk_id].page_content for chunk_id in missing_ids])
+                embeddings = self.vector_store.embed([search_text(chunks[chunk_id]) for chunk_id in missing_ids])
                 self.vector_store.add(missing_ids, embeddings, [chunks[chunk_id] for chunk_id in missing_ids])
             if stale_ids or missing_ids:
                 logger.warning(
@@ -109,34 +107,15 @@ class HybridContextualRAG:
     def embedding_dimension(self) -> int:
         return self.vector_store.embedding_dimension
     @property
-    def local_embeddings(self):
-        return self.vector_store.local_embeddings
-    @property
-    def cross_encoder(self):
-        return self.retriever.cross_encoder
-    @property
     def device(self):
         return self.vector_store.device
-    @property
-    def bm25_index(self):
-        return self.bm25_store.bm25_index
-    @property
-    def bm25_searcher(self):
-        return self.bm25_store.bm25_searcher
-    def vector_search(self, query: str, top_k: int = None, apply_threshold: bool = True) -> List[Tuple[Document, float]]:
-        query_embedding = self.vector_store.embed_query(query)
-        with self.vector_store.lock:
-            return self.vector_store.search(query_embedding, top_k=top_k, apply_threshold=apply_threshold)
-    def bm25_search(self, query: str, top_k: int = None) -> List[Tuple[Document, float]]:
-        with self.vector_store.lock:
-            return self.bm25_store.search(query, self.vector_store.chunks, top_k=top_k or self.top_k)
     def smart_search(self, query: str, target_document: Optional[str] = None) -> List[RetrievedChunk]:
         return self.retriever.smart_search(query, target_document)
     def add_documents(self, documents: List[Document]) -> int:
         chunks = self.pipeline.split_documents(documents)
         if not chunks:
             return 0
-        embeddings = self.vector_store.embed([chunk.page_content for chunk in chunks])
+        embeddings = self.vector_store.embed([search_text(chunk) for chunk in chunks])
         with self.vector_store.lock:
             existing = self.chunk_store.existing_document_ids([chunk.metadata.get("document_id") for chunk in chunks])
             kept = [index for index, chunk in enumerate(chunks) if chunk.metadata.get("document_id") in existing]
@@ -213,7 +192,6 @@ class HybridContextualRAG:
             "total_vectors": self.vector_store.index.ntotal,
             "embedding_dimension": self.vector_store.embedding_dimension,
             "bm25_status": bm25_status,
-            "similarity_threshold": self.similarity_threshold,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
             "last_reindex": self._get_last_reindex_time()
@@ -243,12 +221,12 @@ class HybridContextualRAG:
         logger.info("Forcing reindex...")
         with self.vector_store.lock:
             snapshot = dict(self.vector_store.chunks)
-        vectors = dict(zip(snapshot, self.vector_store.embed([chunk.page_content for chunk in snapshot.values()]))) if snapshot else {}
+        vectors = dict(zip(snapshot, self.vector_store.embed([search_text(chunk) for chunk in snapshot.values()]))) if snapshot else {}
         with self.vector_store.lock:
             chunks = dict(self.vector_store.chunks)
             added = [chunk_id for chunk_id in chunks if chunk_id not in vectors]
             if added:
-                vectors.update(zip(added, self.vector_store.embed([chunks[chunk_id].page_content for chunk_id in added])))
+                vectors.update(zip(added, self.vector_store.embed([search_text(chunks[chunk_id]) for chunk_id in added])))
             chunk_ids = list(chunks)
             self.vector_store.reset_index()
             if chunk_ids:

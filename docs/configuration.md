@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.0.1**（從 9.0.0 升級見 [升級指南](upgrading.md#從-900-升級到-901)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.1.0**（從 9.0.1 升級見 [升級指南](upgrading.md#從-901-升級到-910)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -97,7 +97,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（9.0.1） |
+| 供應商 | 預先帶入的模型（9.1.0） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -199,13 +199,12 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `RERANKER_MODEL` | `BAAI/bge-reranker-base` | 同左 | Cross-Encoder 重排模型，必要元件，載入失敗時後端無法啟動；以文件為主的部署可評估 `BAAI/bge-reranker-v2-m3`（反例拒絕好得多，但重排慢約 3 倍、短貼文排序較差，門檻約 0.01），比較見 [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation.md#5-重排模型比較維持-bge-reranker-base) |
 | `TOP_K` | `30` | `30` | 向量與 BM25 各自取回的候選數 |
 | `RRF_K` | —（必填，≥ 1） | `60` | RRF 分數 = Σ 1 / (`RRF_K` + 名次)，名次從 1 起算 |
-| `RERANK_TOP_K` | `50` | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字） |
+| `RERANK_TOP_K` | `50` | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字）。範本值 20 是以正式機的 CPU 重排量測後選的，30 沒有讓答案變好，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
 | `RERANK_WEIGHT` | `0.85` | `0.85` | 排序用混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數；不影響門檻判斷 |
-| `RERANK_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.02` | 重排機率低於此值的片段視為無關；精確比對到網址、貼文 ID、日期者不受限制；全部被濾掉時回報「知識庫中查無相關資料」 |
+| `RERANK_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.02` | 重排機率低於此值的片段視為無關；精確比對到網址或貼文 ID 者不受限制；全部被濾掉時回報「知識庫中查無相關資料」 |
 | `FINAL_K` | `8` | `8` | 通過門檻後最多保留的片段數 |
-| `SIMILARITY_THRESHOLD` | `0.30` | `0.30` | 只用於單獨的向量搜尋（`vector_search`）；RRF 混合檢索的主流程不套用 |
 | `CHUNK_SIZE` | `800` | `300` | 切塊長度（字元）；修改後需重建索引才會套用到既有文件 |
-| `CHUNK_OVERLAP` | `150` | `100` | 相鄰片段的重疊字元數 |
+| `CHUNK_OVERLAP` | `150` | `100` | 相鄰片段的重疊字元數；量過 50，文件 hit@1 與候選召回都比 100 差，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
 | `DOMAIN_PROFILE_PATH` | —（必填） | `config/domain_profile.json` | 領域設定檔，格式見 [領域設定檔](#領域設定檔) |
 | `JIEBA_DICTIONARY` | 空 | 註解範例 | 替換 jieba 主詞典，例如繁體較友善的 [`dict.txt.big`](https://raw.githubusercontent.com/fxsjy/jieba/master/extra_dict/dict.txt.big)；檔案不存在時無法啟動，變更後 BM25 索引自動重建 |
 
@@ -508,7 +507,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `WEB_SEARCH_READ_PAGES`、`WEB_SEARCH_READ_DEADLINE_SECONDS`、`WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 頁、5 秒、1,000 字元 | `web_search` 同時讀取前 3 筆在白名單內的結果網頁；5 秒內沒讀完的頁面略過，照常回傳結果；每頁附上的相關段落合計不超過 1,000 字元 |
 | `WEB_PASSAGE_CHARS`、`MAX_WEB_PAGE_PASSAGE_CHARS` | 500 字元、30,000 字元 | 網頁內文切成段落的長度（相鄰的短區塊合併，過長的區塊切開），以及每頁最多拿前多少字元的內文來挑段落；斷詞與排名不受 `WEB_SEARCH_READ_DEADLINE_SECONDS` 限制，30,000 字元約 0.3 秒，100,000 字元約 1.1 秒 |
 | `WEB_FETCH_TIMEOUT_SECONDS`、`WEB_FETCH_MAX_REDIRECTS`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS` | 12 秒、5 次、5 MiB、3,500 字元 | 讀取網頁的逾時、轉址次數（每一跳都重新做 SSRF 檢查並比對 `WEB_FETCH_ALLOWED_DOMAINS`）與回應大小；`web_search` 自動讀取時只接受 `text/html`、`application/xhtml+xml`、`text/plain`，`web_fetch` 另外接受其他 `text/*`、JSON、XML 與沒有標示類型的回應，PDF 等二進位內容都回傳錯誤。`web_fetch` 回傳的內文最多 3,500 字元 |
-| `MAX_DATE_RANGE_CHARS`、`MAX_TARGET_DATES`、`MAX_FILTER_RANGE_DAYS`、`MAX_FILTER_RECORDS`（`rag/tools.py`） | 200 字元、93 種寫法、31 天、50 筆 | `filter_and_count_records` 的 `date_range` 長度、展開後的日期寫法數、日期區間最多逐日展開幾天（更長的區間請改用月份）與回傳筆數（`limit` 超過時夾到 50） |
+| `MAX_DATE_RANGE_CHARS`、`MAX_TARGET_DATES`、`MAX_FILTER_RANGE_DAYS`、`MAX_FILTER_RECORDS`（`rag/tools.py`） | 200 字元、31 個、31 天、50 筆 | `filter_and_count_records` 的 `date_range` 長度、展開後的日期或月份數（每個都比對西元與民國年的多種寫法）、日期區間最多逐日展開幾天（更長的區間請改用月份）與回傳筆數（`limit` 超過時夾到 50） |
 | `MAX_API_TOOL_RESPONSE_BYTES`（`api/api_tools.py`） | 1 MiB | 自訂 API 工具的回應本文上限，超過即中止讀取並回傳 `502` |
 | `MAX_API_TOOL_TEXT_CHARS`（`api/api_tools.py`） | 4,000 字元 | 自訂 API 工具的回應不是 JSON（`Content-Type` 不含 `application/json`，或內容無法解析）時，回傳給模型的文字長度 |
 | `MAX_API_TOOL_REDIRECTS`（`api/api_tools.py`）、`MAX_MCP_HTTP_REDIRECTS`（`services/mcp_service.py`） | 5 次、5 次 | 自訂 API 工具與 HTTP MCP 手動跟隨轉址的次數上限：轉址回應的本文不讀取，每一跳都重新做 SSRF 檢查；HTTP MCP 與自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 以外的方法只跟隨同一來源的轉址，自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 轉址到其他來源時不轉送憑證標頭。整個呼叫（含轉址）另以該工具或伺服器的 `timeout` 設定為總時限，自訂 API 工具逾時回傳 `504` |
@@ -546,6 +545,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 常數 | 值 | 說明 |
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 像素 | OCR 時單頁點陣化的像素上限，超過時降低解析度 |
+| `OCR_SPARSE_PAGE_MAX_CHARS`、`OCR_IMAGE_COVERAGE_RATIO` | 200 字元、0.5 | PDF 頁面的文字（不含空白）少於 200 字、圖片又蓋住至少一半版面時，視為蓋了文字章的掃描頁，送 OCR |
+| `MAX_SECTION_PATH_CHARS` | 120 字元 | 片段章節路徑（`section`）的長度，超過時只留後段 |
+| `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 筆 | `search_knowledge_base` 沒指定 `top_k` 時回傳的片段數（上限是 `FINAL_K`） |
 | `MAX_RECORD_LABEL_CHARS` | 80 字元 | 結構化記錄標頭中識別欄位值的長度，超過時截斷並加上「…」；欄位本身的值不截斷 |
 | `MAX_SUMMARY_FIELD_NAMES` | 8 個 | 結構化資料的摘要最多列出的欄位名稱數 |
 | `MAX_OOXML_COMPRESSION_RATIO` | 100 | 解壓後超過 10 MiB（`OOXML_RATIO_CHECK_MIN_BYTES`）的單一成員或整個檔案，壓縮比不可超過此值；兩組預算相同 |
@@ -592,6 +594,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 
 | 變數 | 移除版本 | 替代方式 |
 |---|---|---|
+| `SIMILARITY_THRESHOLD` | 9.1.0 | 只用於已刪除的單獨向量搜尋，正式的混合檢索從未套用；相關性一律看 `RERANK_RELEVANCE_THRESHOLD` |
 | `LLM_API_BASE`、`MODEL_NAME`、`AVAILABLE_MODELS`、`FOUNDRY_API_KEY`、`FOUNDRY_ENDPOINT`、`FOUNDRY_DEPLOYMENT`（含舊名稱 `AZURE_OPENAI_*`）、`OPENAI_API_KEY`、`OPENAI_API_BASE`、`OPENAI_VISION_MODEL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_API_BASE`、`ANTHROPIC_MAX_TOKENS`、`GEMINI_API_KEY`、`GEMINI_API_BASE`、`GEMINI_VISION_MODEL`、`EXTERNAL_TAGS_URL`、`ADD_NGROK_HEADER` | 8.0.0 | 文件摘要與掃描 PDF 的 OCR 改用管理員在「管理後台 → 系統模型」指定的共用連線，見 [系統模型](#系統模型)；`GET /api/tags` 一併移除 |
 | `ADMIN_API_KEY` | 6.0.0 | 沒有任何路由使用；管理端點一律依資料庫中該帳號的 `is_admin` 判斷 |
 | `ENABLE_BATCH_ACCUMULATION`、`BATCH_ACCUMULATOR_SIZE` | 6.0.0 | 嵌入批次累積器從未接上上傳流程，已刪除 |
@@ -660,7 +663,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 
 其他選項：`--min-mrr 0.6` 或 `--min-passage-ndcg 0.8` 在指標未達標時以結束碼 1 結束，適合放進 CI；`--output report.json` 輸出完整結果。
 
-**比較檢索設定或模型**：`--corpus` 以指定目錄的文件、依上傳時相同的流程在暫存 SQLite 與暫存索引上建立知識庫，不連線正式資料庫，結束後刪除；檢索參數與模型沿用 `.env`，可在命令前以環境變數覆寫來比較。內建基準有 12 份虛構企業文件與《大眾捷運法》，共 103 個正例、15 個反例：
+**比較檢索設定或模型**：`--corpus` 以指定目錄的文件、依上傳時相同的流程在暫存 SQLite 與暫存索引上建立知識庫，不連線正式資料庫，結束後刪除；檢索參數與模型沿用 `.env`，可在命令前以環境變數覆寫來比較。內建基準有 15 份虛構企業文件（含一份 PDF、一份 DOCX）與《大眾捷運法》，共 119 個正例、54 個反例：
 
 ```bash
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5

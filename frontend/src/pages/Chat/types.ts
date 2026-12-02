@@ -3,6 +3,7 @@ import type { FileCardInfo } from './ConversationFileCard';
 export interface SourceDetail {
   source: string;
   chunk?: number;
+  page?: number;
   score?: number | null;
   snippet?: string;
   url?: string;

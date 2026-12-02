@@ -39,8 +39,8 @@ flowchart TB
 
 | 格式 | 擷取方式 |
 |---|---|
-| PDF | PyMuPDF 擷取文字，擷取前先替內嵌 TrueType 字型中 ToUnicode 沒有對應（或對到 U+FFFD）的替代字形補上對應：依字型 GSUB 的單一替換反查原本的字元，例如 Illustrator 輸出的 Noto Sans TC 數字，否則會被擷取成「俸」這類字；空白或判定為亂碼的頁面，以 150 DPI 轉成圖片交給管理員指定的 PDF OCR 系統模型辨識（見 [設定參考：系統模型](configuration.md#系統模型)），未指定時不做 OCR。在文件的執行緒上逐頁點陣化，每頁最多 25 MP（超過時降低解析度），只有模型呼叫最多 4 頁平行，並交回主事件迴圈經共用的 LLM 用戶端送出；聊天附件最多 OCR 20 頁，管理員上傳不限。沒有任何一頁擷取到文字（例如 OCR 未設定或辨識失敗）或有密碼保護時拒絕。PyMuPDF 無法讀取時以 pypdf 備援 |
-| DOCX | 依文件中的順序輸出段落與表格（每列以 `\|` 串接），表格留在所屬標題下 |
+| PDF | PyMuPDF 擷取文字，擷取前先替內嵌 TrueType 字型中 ToUnicode 沒有對應（或對到 U+FFFD）的替代字形補上對應：依字型 GSUB 的單一替換反查原本的字元，例如 Illustrator 輸出的 Noto Sans TC 數字，否則會被擷取成「俸」這類字；空白或判定為亂碼的頁面，以 150 DPI 轉成圖片交給管理員指定的 PDF OCR 系統模型辨識（見 [設定參考：系統模型](configuration.md#系統模型)），未指定時不做 OCR。在文件的執行緒上逐頁點陣化，每頁最多 25 MP（超過時降低解析度），只有模型呼叫最多 4 頁平行，並交回主事件迴圈經共用的 LLM 用戶端送出；聊天附件最多 OCR 20 頁，管理員上傳不限。沒有任何一頁擷取到文字（例如 OCR 未設定或辨識失敗）或有密碼保護時拒絕。文字很少（去掉空白後少於 `OCR_SPARSE_PAGE_MAX_CHARS`，200 字）而且圖片蓋住至少 `OCR_IMAGE_COVERAGE_RATIO`（一半）版面的頁面，視為蓋了文字章或頁首的掃描頁，也送 OCR；OCR 未設定或辨識失敗時改用原本的文字層。有 OCR 頁數上限時（聊天附件），完全沒有文字的頁先用掉額度，再輪到這類頁面。PyMuPDF 無法讀取時以 pypdf 備援 |
+| DOCX | 依文件中的順序輸出段落與表格（每列以 `\|` 串接），表格留在所屬標題下；套用「標題 1」至「標題 6」（Heading 1 到 6）或「標題」（Title）樣式的段落輸出成 Markdown 標題（`#` 到 `######`），供切塊時判斷章節 |
 | PPTX | 逐頁投影片文字（含群組內的圖形與表格），以及每頁的備忘稿 |
 | XLSX | 以唯讀模式逐工作表讀取，每個工作表的第一個非空列為表頭，後面每列成為一筆結構化記錄；沒有資料列時逐列以 `\|` 串接 |
 | CSV | 第一個非空列為表頭，後面每列成為一筆結構化記錄；沒有資料列時逐列以 `\|` 串接 |
@@ -71,6 +71,10 @@ JSON、JSONL、YAML、JS 宣告、CSV 與 XLSX 由 `app/services/structured_data
 ### 切塊策略
 
 一般文件以 `RecursiveCharacterTextSplitter` 切塊，分隔符號依序為段落分隔線、空行、換行、中文句末與句中標點（`。！？；：，`）、英文標點與空白。Q&A（只在非結構化格式中偵測）一問一答一個片段；整組問答超過 `CHUNK_SIZE` 時改以上述切塊器切開，段落之間有 `CHUNK_OVERLAP` 的重疊。結構化記錄不超過 `CHUNK_SIZE` 時整筆一個片段；過長時以整行欄位為單位切成多段，單一欄位的值本身過長時再以上述切塊器切開，每段都重複標頭並加上 `（2/3）`，段落之間不重疊。不超過 `CHUNK_SIZE` 的 Q&A 與結構化記錄的每一段都標記為 `preserve_whole`，不再交給一般切塊。
+
+PDF 依擷取時加上的頁碼標記逐頁切塊，每個片段記下 `page`；只有佔位文字（例如「[本頁為圖檔或無可提取純文字]」）的頁面不建片段。`chunk_index` 在整份文件中連續編號（結構化記錄與 Q&A 也是），引用卡片的「段落 N」與答案評估都以它辨識片段。
+
+切塊時同時記下每個片段開頭所在的章節路徑 `section`。章節來自 Markdown 標題（`#` 到 `######`，DOCX 的標題樣式也會轉成這種寫法）與法規的「第 X 編／章／節」「第 X 條」（含「第 7-1 條」「第十條之一」）；PDF 的章節會跨頁延續；路徑超過 `MAX_SECTION_PATH_CHARS`（120 字）時只留後段。向量、BM25 與重排看到的是「檢索文字」：第一行是「檔名（不含副檔名） > 章節路徑」，例如「大眾捷運法 > 第 一 章 總則 > 第 4 條」，接著是片段內容；結構化記錄與 Q&A 只加檔名。這樣只寫著「違反前條規定者……」的片段也帶得到是哪部法規、哪一條。交給模型的內容、引用與精確比對仍用片段原文，`search_knowledge_base` 另回傳 `section` 與 `page`。依據與量測見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md)。
 
 重建索引時，原始檔還在 `UPLOAD_DIR` 的文件會重新擷取並覆寫 `documents.content`；原始檔已遺失的文件改以資料庫內容當一般文字切塊，並列在回應的 `missing_source_files`。既有摘要（含管理員手動修訂的）會保留，只替沒有摘要的文件生成；重建逐份處理，其他文件照常可查：每份文件完成擷取、摘要與切塊後，才移除舊片段並寫入新片段。在擷取、摘要或切塊時失敗的文件保留舊片段；在寫入索引時失敗的文件，舊片段已移除，會沒有任何片段，需要再執行一次重建。兩者都列在 `failed_documents`；重建進行中再次呼叫回傳 `409`。
 
@@ -131,20 +135,20 @@ flowchart LR
 
 1. **兩軌檢索**：向量（`BAAI/bge-small-zh-v1.5`，內積索引、向量經 L2 正規化）與 BM25（Whoosh BM25F）每次必跑，各取 `TOP_K` 筆。BM25 索引有三個欄位：jieba 詞、漢字單字與相鄰兩個漢字（只取漢字連續區段，不跨標點與英數字），查詢在三個欄位產生的詞項以 OR 組合、BM25F 合併計分；jieba 切錯詞（例如繁體的「大眾捷運系統」被切成「大眾捷／運系統」）時仍可由單字與雙字對上，雙字欄位讓字序相連的片段排在字散落的片段前面。詞欄位一律轉小寫（查 `mes` 對得到 `MES`），主詞典可用 `JIEBA_DICTIONARY` 替換，領域詞來自領域設定檔。依據與量測見 [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation.md)。
 2. **RRF 融合**：分數 = Σ 1 / (`RRF_K` + 名次)，名次從 1 起算，不加權，以 chunk_id 辨識同一片段，取前 `RERANK_TOP_K` 筆。只有單一軌道找到的片段也能進入候選。
-3. **精確比對**：查詢含網址、`/post/<ID>`、日期（`2025-10-22`、`2025年10月22日`）或 `@帳號` 時，另外掃描所有片段，比對結果依分數取前 `RERANK_TOP_K` 筆進入重排。網址、貼文 ID、日期的比對結果標記為 `pinned`：排在最前面，且不受相關性門檻限制；`@帳號` 的比對結果只加入候選，仍依分數排序並受門檻限制。
+3. **精確比對**：查詢含網址、`/post/<ID>`、日期（`2025-10-22`、`2025/10/22`、`2025年10月22日`、`民國114年10月22日`）或 `@帳號`（`@` 前面不能接英數字或點，所以 email 不算）時，另外掃描所有片段，比對結果依分數取前 `RERANK_TOP_K` 筆進入重排。日期與 `filter_and_count_records` 用同一套寫法比對（西元的連字號、斜線與年月日，補零與不補零，以及民國年），前後不能緊接數字。網址與貼文 ID 的比對結果標記為 `pinned`：排在最前面，且不受相關性門檻限制；日期與 `@帳號` 的比對結果只加入候選，仍依分數排序並受門檻限制。以前的版本連日期也釘選，同一天的片段多於候選數時，會把真正相關的片段擠出前 `FINAL_K` 名，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md)。
 4. **重排**：Cross-Encoder 為每個候選輸出相關機率（模型本身沒有 sigmoid 輸出層時才補上 sigmoid；設定 `RERANKER_OPENVINO_DEVICE` 改用 OpenVINO 編譯的模型時一律補上 sigmoid，且必須同時設定 `RERANKER_OPENVINO_MAX_LENGTH`，否則啟動失敗）。排序用的混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數，其中融合結果的原分數是 RRF 分數除以最高分，精確比對的原分數是比對分數。
 5. **相關性門檻**：`RERANK_RELEVANCE_THRESHOLD` 只看重排機率；通過者取前 `FINAL_K` 筆。全部未通過時，`search_knowledge_base` 回傳「知識庫中查無相關資料」。
 6. **限定文件**：指定 `target_document` 時，檢索前先找出 `source` 或 `original_filename` 包含該字串（不分大小寫）的片段，三種檢索都只在這些片段中進行：向量搜尋只對這些 chunk_id 計分（CPU 索引以 `IDSelectorBatch` 限定），BM25 以 `doc_id` 篩選，精確比對也只掃描這些片段，因此兩軌各在指定文件內取 `TOP_K` 筆。查不到時回報「指定文件《<target_document>》中查無相關資料」，不會改用全庫結果。
-7. **失敗處理**：重排失敗時直接拋出例外，工具回傳錯誤代碼，不會把未過濾的片段交給模型。
+7. **失敗處理**：重排或 BM25 失敗時直接拋出例外，工具回傳錯誤代碼，不會把未過濾、或只剩向量一軌的結果交給模型。寫入後 BM25 的 searcher 沒能重新開啟時，下一次查詢會再開一次，仍失敗就回報錯誤。
 
-**檢索評估**：`evaluator.py` 以與線上相同的流程（重排後套用門檻）計算文件層級的 hit@k、recall@k 與 MRR，反例（`"relevant_sources": []`）計算拒絕率；題目標註 `relevant_passages`（短原文片段）時，另計片段層級的 precision@k、nDCG@k、原文片段 recall@k、MRR 與候選召回（重排前的候選是否已包含正解，用來分辨召回與排序問題）。`scripts/evaluate_retrieval.py` 預設在索引副本上以唯讀模式執行，索引與資料庫不一致或斷詞簽章不符時拒絕執行；`--corpus` 改以指定目錄的文件在暫存 SQLite 與暫存索引上建立知識庫，不碰正式資料；`--relevance-thresholds` 對同一次重排結果比較多個門檻。內建基準為 `backend/eval/corpus/` 與 `backend/eval/corpus_golden.jsonl`。操作步驟見 [設定參考：校準相關性門檻](configuration.md#校準相關性門檻)。
+**檢索評估**：`evaluator.py` 以與線上相同的流程（重排後套用門檻）計算文件層級的 hit@k、recall@k 與 MRR，反例（`"relevant_sources": []`）計算拒絕率；題目標註 `relevant_passages`（短原文片段）時，另計片段層級的 precision@k、nDCG@k、原文片段 recall@k、MRR 與候選召回（重排前的候選是否已包含正解，用來分辨召回與排序問題）。`scripts/evaluate_retrieval.py` 預設在索引副本上以唯讀模式執行，索引與資料庫不一致或斷詞簽章不符時拒絕執行；`--corpus` 改以指定目錄的文件在暫存 SQLite 與暫存索引上建立知識庫，不碰正式資料；`--relevance-thresholds` 對同一次重排結果比較多個門檻。內建基準為 `backend/eval/corpus/` 與 `backend/eval/corpus_golden.jsonl`：語料有 Markdown、純文字、JSONL 與 CSV，另有一份每頁都有頁首頁尾的三頁 PDF（有一條條文跨頁）、一份有標題樣式與表格的 DOCX、一份日期寫成斜線的 CSV；題組 173 題，其中 54 題是反例。操作步驟見 [設定參考：校準相關性門檻](configuration.md#校準相關性門檻)。
 
 **答案評估**：檢索指標好，不代表最後的回答對。`scripts/evaluate_answers.py` 在暫存 SQLite 上以 `--corpus` 的文件建立知識庫，用指定的真實模型跑完整的研究迴圈，每題重跑 `--runs` 次，再由 `app/rag/answer_evaluator.py` 判分。是否上網由必填的 `--allow-web` 決定，`true` 時使用 `.env` 或環境變數的 `WEB_SEARCH_ENDPOINT`；`--block-web-after-kb` 明確指定 `BLOCK_WEB_TOOLS_AFTER_KB`，不沿用 `.env`：
 
 - **答案事實**：題組的 `facts` 每一組至少要出現一種寫法。比對前先正規化（NFKC、小寫、去空白、去千分位逗號、去 `[n]`、「台」改「臺」），數字前後不能接著其他數字，「500」不會命中「5,500」、「3日」不會命中「13日」。
-- **引用**：引用的來源要包含正解文件；另外統計引用的片段是否包含正解原文。
+- **引用**：引用的來源要包含正解文件；另外統計引用的片段是否包含正解原文。片段以（檔名, `chunk_index`）辨識；一般文字片段連同前後各一段算作引用的原文（模型看得到 `context_before`／`context_after`），結構化記錄與 Q&A 只算引用的那一筆。
 - **有沒有查**：至少呼叫一次知識庫工具。
-- **網路題**（`"needs_web": true`）：`relevant_sources` 與 `relevant_passages` 留空並列出 `facts`；改為要求至少搜尋一次網路、引用網頁來源，評分模型拿到的是正解事實與引用網頁的摘要。題組 `backend/eval/answer_web_golden.jsonl` 收錄穩定的公開事實與不可能有答案的未來事件（反例）。
+- **網路題**（`"needs_web": true`）：`relevant_sources` 與 `relevant_passages` 留空並列出 `facts`；改為要求至少搜尋一次網路、引用網頁來源，評分模型拿到的是正解事實與引用網頁的摘要。題組 `backend/eval/answer_web_golden.jsonl` 收錄穩定的公開事實、不可能有答案的未來事件（反例），以及和公司制度相近、但答案只在網路上的公開法規（`web_near_domain`，用來看 `BLOCK_WEB_TOOLS_AFTER_KB` 會不會因為知識庫回傳了不相關的片段而擋掉聯網）。
 - **評分模型**（`--judge-model`，必填，反例只能靠它判定）：交給它正解事實、包含正解的段落全文，以及回答實際引用的片段原文，判定 `correct`、`partial`、`wrong` 或 `refused`。回答中的細節能在引用片段中找到就不扣分，兩邊都找不到的具體數字或規定才算沒有根據。反例題只要明說查不到就判 `refused`，補充知識庫中相關、但不是使用者所問項目的規定也不扣分。
 
 正例要事實、引用、有查與評分都通過才算過；反例要判為 `refused`。報表列出各題型通過率、失敗原因，以及每題「全過、時過時不過、全不過」的穩定度，數字類的硬事實不用多數決。另外列出耗時與輪數的中位數和最大值、第一個字出現的中位數時間、每題網路搜尋次數、同一題重複的搜尋次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例（見 [ResearchSession](agent.md#researchsession單次提問的狀態)）。內建題組 `backend/eval/answer_golden.jsonl` 涵蓋 `corpus_golden.jsonl` 的全部題目，另加計算、比較、跨文件、錯誤前提、計數、縮寫與容易被一般知識補答的反例；量測結果見 [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards.md)。

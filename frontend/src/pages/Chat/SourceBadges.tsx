@@ -3,6 +3,10 @@ import { SourceBadgesProps, SourceDetail } from './types';
 import { Popover, Icon } from '../../components/ui';
 import styles from './SourceBadges.module.css';
 const isWebUrl = (value: string) => value.startsWith('http://') || value.startsWith('https://');
+const locationLabel = (detail: SourceDetail): string | undefined => {
+  if (detail.page !== undefined) return `第 ${detail.page} 頁`;
+  return detail.chunk !== undefined ? `段落 ${detail.chunk}` : undefined;
+};
 export const siteName = (url: string): string => {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -66,7 +70,7 @@ export const SourceBadges: React.FC<SourceBadgesProps> = ({
       <ul className={styles.sourceList} aria-labelledby={headingId}>
         {hasDetails
           ? normalizedDetails.map((detail, idx) => {
-            const chunkLabel = detail.chunk !== undefined ? `段落 ${detail.chunk}` : undefined;
+            const chunkLabel = locationLabel(detail);
             if (detail.url) {
               return (
                 <li key={idx} className={styles.sourceItem}>
@@ -145,9 +149,9 @@ export const SourcePopover: React.FC<{ detail: SourceDetail | null; anchorEl: HT
             <span className={styles.siteName}>{siteName(detail.url)}</span>
           </div>
         )}
-        {(detail.chunk !== undefined || (detail.score !== undefined && detail.score !== null)) && (
+        {(locationLabel(detail) !== undefined || (detail.score !== undefined && detail.score !== null)) && (
           <div className={styles.popoverMeta}>
-            {detail.chunk !== undefined && <span>段落 {detail.chunk}</span>}
+            {locationLabel(detail) !== undefined && <span>{locationLabel(detail)}</span>}
             {detail.score !== undefined && detail.score !== null && (
               <span className={styles.score}>
                 <span className={styles.scoreMeter} aria-hidden="true">

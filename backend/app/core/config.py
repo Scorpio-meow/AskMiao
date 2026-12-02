@@ -80,7 +80,6 @@ class Settings(BaseSettings):
     USE_FAISS_GPU: bool = False
     FAISS_GPU_DEVICE: int = 0
     FAISS_GPU_TEMP_MEMORY: int = 2147483648
-    SIMILARITY_THRESHOLD: float = 0.30
     TOP_K: int = 30
     RRF_K: int = Field(ge=1)
     RERANK_TOP_K: int = 50

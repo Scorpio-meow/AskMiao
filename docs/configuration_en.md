@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.0.1** (to upgrade from 9.0.0, see the [upgrade guide](upgrading_en.md#upgrading-from-900-to-901)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.1.0** (to upgrade from 9.0.1, see the [upgrade guide](upgrading_en.md#upgrading-from-901-to-910)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -97,7 +97,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (9.0.1) |
+| Provider | Prefilled models (9.1.0) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -199,13 +199,12 @@ Each search runs: `TOP_K` candidates from vector search and from BM25 → RRF fu
 | `RERANKER_MODEL` | `BAAI/bge-reranker-base` | same | Cross-Encoder reranker, a required component: the backend refuses to start if it cannot load; document-centric deployments can evaluate `BAAI/bge-reranker-v2-m3` (far better negative rejection, but about 3 times slower reranking and weaker ranking of short posts, threshold around 0.01); see the comparison in [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation_en.md#5-reranker-comparison-keep-bge-reranker-base) |
 | `TOP_K` | `30` | `30` | Candidates fetched by vector search and by BM25 each |
 | `RRF_K` | — (required, ≥ 1) | `60` | RRF score = Σ 1 / (`RRF_K` + rank), ranks starting at 1 |
-| `RERANK_TOP_K` | `50` | `20` | Fused candidates sent to the reranker; on CPU each pair costs about 0.2 s (300 characters) to 0.4 s (800 characters) |
+| `RERANK_TOP_K` | `50` | `20` | Fused candidates sent to the reranker; on CPU each pair costs about 0.2 s (300 characters) to 0.4 s (800 characters). The template value of 20 was chosen by measuring with production CPU reranking; 30 did not improve the answers, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
 | `RERANK_WEIGHT` | `0.85` | `0.85` | Sort score = `RERANK_WEIGHT` × reranker probability + (1 − `RERANK_WEIGHT`) × candidate base score; it does not affect the threshold |
-| `RERANK_RELEVANCE_THRESHOLD` | — (required, 0 to 1) | `0.02` | Chunks whose reranker probability falls below this are irrelevant; exact URL, post ID, and date matches are exempt; when everything is filtered out the tool reports that the knowledge base has nothing relevant |
+| `RERANK_RELEVANCE_THRESHOLD` | — (required, 0 to 1) | `0.02` | Chunks whose reranker probability falls below this are irrelevant; exact URL and post ID matches are exempt; when everything is filtered out the tool reports that the knowledge base has nothing relevant |
 | `FINAL_K` | `8` | `8` | Maximum chunks kept after the threshold |
-| `SIMILARITY_THRESHOLD` | `0.30` | `0.30` | Used only by standalone vector search (`vector_search`); the main RRF hybrid path does not apply it |
 | `CHUNK_SIZE` | `800` | `300` | Chunk length in characters; rebuild the index to apply a change to existing documents |
-| `CHUNK_OVERLAP` | `150` | `100` | Characters shared by neighboring chunks |
+| `CHUNK_OVERLAP` | `150` | `100` | Characters shared by neighboring chunks; 50 was measured and gave lower document hit@1 and candidate recall than 100, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
 | `DOMAIN_PROFILE_PATH` | — (required) | `config/domain_profile.json` | Domain profile; see [Domain profile](#domain-profile) |
 | `JIEBA_DICTIONARY` | empty | commented example | Replacement jieba main dictionary, such as the Traditional-Chinese-friendly [`dict.txt.big`](https://raw.githubusercontent.com/fxsjy/jieba/master/extra_dict/dict.txt.big); a missing file stops startup, and changing it rebuilds BM25 automatically |
 
@@ -508,7 +507,7 @@ The limits below protect a single backend process and the operator's paid usage.
 | `WEB_SEARCH_READ_PAGES`, `WEB_SEARCH_READ_DEADLINE_SECONDS`, `WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 pages, 5 seconds, 1,000 characters | `web_search` reads the pages of the first 3 results inside the allowlist at the same time; pages not read within 5 seconds are skipped and the results come back anyway; the relevant passages attached to each page total at most 1,000 characters |
 | `WEB_PASSAGE_CHARS`, `MAX_WEB_PAGE_PASSAGE_CHARS` | 500 characters, 30,000 characters | Length of the passages a page's text is cut into (short neighboring blocks are joined, long blocks are split), and how much of the start of each page's text is used to pick passages; tokenizing and ranking are not covered by `WEB_SEARCH_READ_DEADLINE_SECONDS`, and take about 0.3 seconds for 30,000 characters and 1.1 seconds for 100,000 |
 | `WEB_FETCH_TIMEOUT_SECONDS`, `WEB_FETCH_MAX_REDIRECTS`, `WEB_FETCH_MAX_BYTES`, `WEB_FETCH_MAX_CHARS` | 12 seconds, 5, 5 MiB, 3,500 characters | Timeout, redirect count (every hop passes SSRF validation again and is checked against `WEB_FETCH_ALLOWED_DOMAINS`), and response size for reading a page; pages that `web_search` reads on its own must be `text/html`, `application/xhtml+xml`, or `text/plain`, while `web_fetch` also accepts other `text/*`, JSON, XML, and responses without a content type; PDFs and other binary content return an error. `web_fetch` returns at most 3,500 characters of text |
-| `MAX_DATE_RANGE_CHARS`, `MAX_TARGET_DATES`, `MAX_FILTER_RANGE_DAYS`, `MAX_FILTER_RECORDS` (`rag/tools.py`) | 200 characters, 93 spellings, 31 days, 50 records | Length of `filter_and_count_records`' `date_range`, the number of date spellings it may expand to, the most days a date range is expanded to one by one (use months for longer ranges), and the records returned (a larger `limit` is clamped to 50) |
+| `MAX_DATE_RANGE_CHARS`, `MAX_TARGET_DATES`, `MAX_FILTER_RANGE_DAYS`, `MAX_FILTER_RECORDS` (`rag/tools.py`) | 200 characters, 31, 31 days, 50 records | Length of `filter_and_count_records`' `date_range`, the number of dates or months it may expand to (each matched in several Gregorian and ROC-year spellings), the most days a date range is expanded to one by one (use months for longer ranges), and the records returned (a larger `limit` is clamped to 50) |
 | `MAX_API_TOOL_RESPONSE_BYTES` (`api/api_tools.py`) | 1 MiB | Response body limit of custom API tools; reading stops and the call returns `502` |
 | `MAX_API_TOOL_TEXT_CHARS` (`api/api_tools.py`) | 4,000 characters | Text returned to the model when a custom API tool's response is not JSON (its `Content-Type` lacks `application/json`, or the content does not parse) |
 | `MAX_API_TOOL_REDIRECTS` (`api/api_tools.py`), `MAX_MCP_HTTP_REDIRECTS` (`services/mcp_service.py`) | 5, 5 | Redirects that custom API tools and HTTP MCP follow, manually: redirect response bodies are never read, and every hop passes SSRF validation again; HTTP MCP, and custom API tools with methods other than `GET`, `HEAD`, and `OPTIONS`, follow only same-origin redirects, while custom API tools with `GET`, `HEAD`, or `OPTIONS` drop credential headers on cross-origin redirects. The whole call, redirects included, is also bounded by the tool's or server's `timeout` setting; a custom API tool that runs out of time returns `504` |
@@ -546,6 +545,9 @@ Admin uploads to the knowledge base and chat attachments each use their own `Ext
 | Constant | Value | Description |
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 pixels | Pixel budget for rasterizing one page for OCR; larger pages are rendered at a lower resolution |
+| `OCR_SPARSE_PAGE_MAX_CHARS`, `OCR_IMAGE_COVERAGE_RATIO` | 200 characters, 0.5 | A PDF page with under 200 characters of text (not counting whitespace) whose images cover at least half the page is treated as a scan with a text stamp and sent to OCR |
+| `MAX_SECTION_PATH_CHARS` | 120 characters | Length of a chunk's section path (`section`); longer paths keep only their tail |
+| `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 | Chunks `search_knowledge_base` returns when no `top_k` is given (capped at `FINAL_K`) |
 | `MAX_RECORD_LABEL_CHARS` | 80 characters | Length of the label value in a structured record header; longer values are cut and get "…", while the field value itself is never cut |
 | `MAX_SUMMARY_FIELD_NAMES` | 8 | Most field names listed in the summary of structured data |
 | `MAX_OOXML_COMPRESSION_RATIO` | 100 | Maximum compression ratio for a single member, or the whole file, larger than 10 MiB uncompressed (`OOXML_RATIO_CHECK_MIN_BYTES`); the same in both budgets |
@@ -592,6 +594,7 @@ Ignored if left in `.env`; safe to delete:
 
 | Variable | Removed in | Replacement |
 |---|---|---|
+| `SIMILARITY_THRESHOLD` | 9.1.0 | Used only by the removed standalone vector search; the hybrid retrieval path never applied it, and relevance is always judged by `RERANK_RELEVANCE_THRESHOLD` |
 | `LLM_API_BASE`, `MODEL_NAME`, `AVAILABLE_MODELS`, `FOUNDRY_API_KEY`, `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` (and the old `AZURE_OPENAI_*` names), `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_VISION_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_API_BASE`, `ANTHROPIC_MAX_TOKENS`, `GEMINI_API_KEY`, `GEMINI_API_BASE`, `GEMINI_VISION_MODEL`, `EXTERNAL_TAGS_URL`, `ADD_NGROK_HEADER` | 8.0.0 | Document summaries and OCR of scanned PDFs use the shared connections an admin chooses under "Admin → System models"; see [system models](#system-models). `GET /api/tags` is removed as well |
 | `ADMIN_API_KEY` | 6.0.0 | No route ever used it; admin endpoints rely on the account's `is_admin` flag in the database |
 | `ENABLE_BATCH_ACCUMULATION`, `BATCH_ACCUMULATOR_SIZE` | 6.0.0 | The embedding batch accumulator was never wired into the upload flow and has been deleted |
@@ -660,7 +663,7 @@ The template's `RERANK_RELEVANCE_THRESHOLD=0.02` was calibrated on short social 
 
 Other options: `--min-mrr 0.6` or `--min-passage-ndcg 0.8` exits with code 1 when the metric falls short, which suits CI; `--output report.json` writes the full results.
 
-**Comparing retrieval settings or models**: `--corpus` builds a knowledge base from the files in a directory the same way uploads do, on a temporary SQLite database and temporary indexes that are deleted afterwards, without connecting to the production database; retrieval parameters and models come from `.env`, and environment variables set before the command override them for comparison. The built-in benchmark has 12 fictional company documents and Taiwan's Mass Rapid Transit Act, with 103 positive and 15 negative cases:
+**Comparing retrieval settings or models**: `--corpus` builds a knowledge base from the files in a directory the same way uploads do, on a temporary SQLite database and temporary indexes that are deleted afterwards, without connecting to the production database; retrieval parameters and models come from `.env`, and environment variables set before the command override them for comparison. The built-in benchmark has 15 fictional company documents (one of them a PDF and one a DOCX) and Taiwan's Mass Rapid Transit Act, with 119 positive and 54 negative cases:
 
 ```bash
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5

@@ -29,10 +29,10 @@ def case(**overrides):
     fields.update(overrides)
     return AnswerCase(**fields)
 LOOKUP = chunk_lookup([
-    Document(page_content="| 日本 | 新臺幣 5,500 元 |", metadata={"source": "差旅.md", "chunk_index": 2}),
-    Document(page_content="國內出差每日 600 元", metadata={"source": "差旅.md", "chunk_index": 3}),
-    Document(page_content="[記錄 1] 忘記密碼", metadata={"source": "faq.jsonl", "chunk_index": 0}),
-    Document(page_content="[記錄 2] 筆電遺失", metadata={"source": "faq.jsonl", "chunk_index": 0}),
+    Document(page_content="| 日本 | 新臺幣 5,500 元 |", metadata={"source": "差旅.md", "document_id": 1, "chunk_index": 2}),
+    Document(page_content="國內出差每日 600 元", metadata={"source": "差旅.md", "document_id": 1, "chunk_index": 3}),
+    Document(page_content="[記錄 1] 忘記密碼", metadata={"source": "faq.jsonl", "document_id": 2, "chunk_index": 0, "record_index": 1, "preserve_whole": True}),
+    Document(page_content="[記錄 2] 筆電遺失", metadata={"source": "faq.jsonl", "document_id": 2, "chunk_index": 1, "record_index": 2, "preserve_whole": True}),
 ])
 def run(answer, details, tools=("search_knowledge_base",), error=None):
     return {"answer": answer, "sources_detail": details, "steps": [{"tool": t} for t in tools], "error": error}
@@ -56,7 +56,8 @@ def test_positive_passes_only_with_facts_relevant_citation_and_search():
     wrong_chunk = grade(case(), run("上限 5,500 元[1]", [{"source": "差旅.md", "chunk": 3}]), LOOKUP, None)
     assert wrong_chunk["passed"] and wrong_chunk["cite_passage"] is False
     record = case(relevant_sources=["faq.jsonl"], relevant_passages=["筆電遺失"], facts=[["通報"]])
-    assert grade(record, run("請通報[1]", [{"source": "faq.jsonl", "chunk": 0}]), LOOKUP, None)["cite_passage"] is True
+    assert grade(record, run("請通報[1]", [{"source": "faq.jsonl", "chunk": 1}]), LOOKUP, None)["cite_passage"] is True
+    assert grade(record, run("請通報[1]", [{"source": "faq.jsonl", "chunk": 0}]), LOOKUP, None)["cite_passage"] is False
     assert missing_passages(record, LOOKUP) == []
 def test_judge_verdict_decides_positive_and_negative_cases():
     cited = [{"source": "差旅.md", "chunk": 2}]
@@ -74,7 +75,7 @@ def test_judge_prompt_carries_reference_and_strips_citations():
     assert content.count("| 日本 | 新臺幣 5,500 元 |") == 1
     assert content.index("回答引用的片段原文") < content.index("國內出差每日 600 元")
     record = judge_messages(case(), "請通報[1]", [{"source": "faq.jsonl", "chunk": 0}], LOOKUP)[1]["content"]
-    assert "[記錄 1] 忘記密碼" in record and "[記錄 2] 筆電遺失" in record
+    assert "[記錄 1] 忘記密碼" in record and "[記錄 2] 筆電遺失" not in record
     counted = judge_messages(case(), "共 1 題[1]", [{"source": "faq.jsonl", "snippet": "[記錄 2]"}], LOOKUP)[1]["content"]
     assert "[記錄 2] 筆電遺失" in counted and "[記錄 1] 忘記密碼" not in counted
     assert "[1]" not in messages[1]["content"]
