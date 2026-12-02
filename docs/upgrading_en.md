@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 9.1.0 to 9.1.1](#upgrading-from-910-to-911)
 - [Upgrading from 9.0.1 to 9.1.0](#upgrading-from-901-to-910)
   - [Steps](#steps)
   - [Behavior changes after upgrading](#behavior-changes-after-upgrading)
@@ -43,6 +44,13 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 9.1.0 to 9.1.1
+
+For upgrading from 9.1.0 to 9.1.1 (2026-12-02); see the [CHANGELOG](../CHANGELOG_en.md#911---2026-12-02) for the full list of changes. This release gives the OCR and document summary model calls an overall deadline and changes the rebuild-index confirmation; `.env`, the database schema, and the API are unchanged.
+
+- If a 9.1.0 index rebuild hit an OCR page that kept repeating itself, the repeated text is in the index (one document on the knowledge base page has far more chunks than it should). After upgrading, run `POST /api/documents/rebuild-index` once as an admin ("重建索引" on the knowledge base page) so those documents are extracted again; a stuck page now waits at most `OCR_PAGE_TIMEOUT_SECONDS` (120 seconds) before keeping its text layer.
+- To roll back to 9.1.0, switch back to the old code; the index and the database need nothing.
 
 ## Upgrading from 9.0.1 to 9.1.0
 

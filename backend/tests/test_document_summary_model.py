@@ -1,5 +1,7 @@
+import asyncio
 import pytest
 import app.core.llm_client as llm_client
+import app.services.document_processor as document_processor
 from app.core.llm_client import LlmEndpoint
 from app.services.document_processor import DocumentProcessor
 from app.services.system_models import SystemModelTarget
@@ -29,3 +31,17 @@ async def test_summary_falls_back_to_rules_when_the_system_model_fails(monkeypat
     monkeypatch.setattr(llm_client, "call_llm", failing_call)
     summary = await DocumentProcessor.generate_document_summary_async("spec.txt", CONTENT, "txt", None, SUMMARY_MODEL)
     assert summary == DocumentProcessor._generate_fallback_summary("spec.txt", CONTENT, "txt", None)
+@pytest.mark.asyncio
+async def test_summary_gives_up_on_a_model_that_never_finishes_and_uses_rules(monkeypatch):
+    cancelled = []
+    async def endless_call(*args, **kwargs):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+    monkeypatch.setattr(llm_client, "call_llm", endless_call)
+    monkeypatch.setattr(document_processor, "DOCUMENT_SUMMARY_TIMEOUT_SECONDS", 0.2)
+    summary = await DocumentProcessor.generate_document_summary_async("spec.txt", CONTENT, "txt", None, SUMMARY_MODEL)
+    assert summary == DocumentProcessor._generate_fallback_summary("spec.txt", CONTENT, "txt", None)
+    assert cancelled == [True]

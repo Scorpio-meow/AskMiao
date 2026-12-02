@@ -351,25 +351,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dialogIconBadge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-surface-secondary);
-  color: var(--text-primary);
-}
-
-.dialogIconBadgeWarning {
-  border-color: color-mix(in oklab, var(--color-warning) 40%, transparent);
-  background-color: var(--color-warning-bg);
-  color: var(--color-warning-text);
-}
-
 .dropZone {
   display: flex;
   flex-direction: column;
@@ -652,33 +633,34 @@
   gap: var(--space-2);
 }
 
-.rebuildText {
-  margin-bottom: var(--space-3);
-  color: var(--text-primary);
-  font-size: var(--font-size-sm);
+.rebuildConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(320px, calc(100vw - 32px));
+  padding: var(--space-4);
 }
 
-.rebuildNotes {
+.rebuildConfirmTitle {
   margin: 0;
-  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-8);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-surface-secondary);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.rebuildConfirmText {
+  margin: 0;
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
   line-height: var(--line-height-relaxed);
+  text-wrap: pretty;
 }
 
-.rebuildProgress {
-  margin-top: var(--space-4);
-  padding: var(--space-3);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-  text-align: center;
-}
-
-.rebuildProgress svg {
-  margin: 0 auto var(--space-2);
+.rebuildConfirmActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 @media (max-width: 599px) {

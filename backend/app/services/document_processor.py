@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import asyncio
 import os
 import csv
 import logging
@@ -15,7 +16,14 @@ from app import prompts
 from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.core.html_text import extract_text_and_title
-from app.core.limits import MAX_OCR_PIXELS, MAX_OOXML_COMPRESSION_RATIO, MAX_SUMMARY_FIELD_NAMES, OOXML_RATIO_CHECK_MIN_BYTES, ExtractionLimits
+from app.core.limits import (
+    DOCUMENT_SUMMARY_TIMEOUT_SECONDS,
+    MAX_OCR_PIXELS,
+    MAX_OOXML_COMPRESSION_RATIO,
+    MAX_SUMMARY_FIELD_NAMES,
+    OOXML_RATIO_CHECK_MIN_BYTES,
+    ExtractionLimits,
+)
 from app.services.image_files import IMAGE_CONTENT_TYPES, IMAGE_SIGNATURES, ImageFileError, png_bytes, within_pixels
 from app.services.system_models import SystemModelTarget
 from app.services.structured_data import (
@@ -428,11 +436,14 @@ class DocumentProcessor:
         prompt = prompts.document_summary(filename, file_type, overview, sample_content)
         try:
             from app.core.llm_client import call_llm
-            response = await call_llm(
-                messages=[{"role": "user", "content": prompt}],
-                endpoint=model.endpoint,
-                model_name=model.model_name,
-                reasoning_effort=model.reasoning_effort
+            response = await asyncio.wait_for(
+                call_llm(
+                    messages=[{"role": "user", "content": prompt}],
+                    endpoint=model.endpoint,
+                    model_name=model.model_name,
+                    reasoning_effort=model.reasoning_effort
+                ),
+                DOCUMENT_SUMMARY_TIMEOUT_SECONDS,
             )
             cleaned = response.strip()
             for prefix in ("好的，", "這是該文件的摘要：", "這是一份", "文件摘要：", "摘要：", "以下是"):

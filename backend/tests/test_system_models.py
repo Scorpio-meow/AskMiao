@@ -164,6 +164,22 @@ async def test_page_ocr_sends_the_image_to_the_system_model_through_the_event_lo
     assert seen["content"][0] == {"type": "text", "text": prompts.PDF_OCR}
     assert seen["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw=="}}
     assert system_models.page_ocr(None) is None
+@pytest.mark.asyncio
+async def test_page_ocr_gives_up_on_a_page_that_runs_too_long_and_cancels_the_call(monkeypatch):
+    cancelled = threading.Event()
+    async def endless_call_llm(messages, *, endpoint, model_name, timeout=None, reasoning_effort=None):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+    monkeypatch.setattr(system_models, "call_llm", endless_call_llm)
+    monkeypatch.setattr(system_models, "OCR_PAGE_TIMEOUT_SECONDS", 0.2)
+    target = system_models.SystemModelTarget(LlmEndpoint("vllm", "http://v.example", "k", None, False), "vision", "none")
+    recognize = system_models.page_ocr(target)
+    with pytest.raises(TimeoutError):
+        await asyncio.to_thread(recognize, b"\x89PNG")
+    assert await asyncio.to_thread(cancelled.wait, 5)
 def scanned_pdf(tmp_path, pages):
     path = tmp_path / "scan.pdf"
     doc = fitz.open()

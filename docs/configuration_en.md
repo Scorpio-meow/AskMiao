@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.1.0** (to upgrade from 9.0.1, see the [upgrade guide](upgrading_en.md#upgrading-from-901-to-910)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.1.1** (to upgrade from 9.1.0, see the [upgrade guide](upgrading_en.md#upgrading-from-910-to-911)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -97,7 +97,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (9.1.0) |
+| Provider | Prefilled models (9.1.1) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -545,6 +545,8 @@ Admin uploads to the knowledge base and chat attachments each use their own `Ext
 | Constant | Value | Description |
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 pixels | Pixel budget for rasterizing one page for OCR; larger pages are rendered at a lower resolution |
+| `OCR_PAGE_TIMEOUT_SECONDS` | 120 seconds | How long OCR waits for one page; past it the model call is cancelled and the page counts as failed. `LLM_TIMEOUT` only counts time without new data, so it never fires while a model keeps generating |
+| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 seconds | How long the document summary (AI outline) model call may take; past it the call is cancelled and the rule-based summary is used |
 | `OCR_SPARSE_PAGE_MAX_CHARS`, `OCR_IMAGE_COVERAGE_RATIO` | 200 characters, 0.5 | A PDF page with under 200 characters of text (not counting whitespace) whose images cover at least half the page is treated as a scan with a text stamp and sent to OCR |
 | `MAX_SECTION_PATH_CHARS` | 120 characters | Length of a chunk's section path (`section`); longer paths keep only their tail |
 | `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 | Chunks `search_knowledge_base` returns when no `top_k` is given (capped at `FINAL_K`) |

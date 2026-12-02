@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.1.0**（從 9.0.1 升級見 [升級指南](upgrading.md#從-901-升級到-910)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.1.1**（從 9.1.0 升級見 [升級指南](upgrading.md#從-910-升級到-911)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -97,7 +97,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（9.1.0） |
+| 供應商 | 預先帶入的模型（9.1.1） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -545,6 +545,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 常數 | 值 | 說明 |
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 像素 | OCR 時單頁點陣化的像素上限，超過時降低解析度 |
+| `OCR_PAGE_TIMEOUT_SECONDS` | 120 秒 | 每頁 OCR 最多等多久；超過時取消這次模型呼叫，當作辨識失敗。`LLM_TIMEOUT` 只算多久沒收到資料，模型不停輸出時不會觸發 |
+| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 秒 | 文件摘要（AI 智慧大綱）的模型呼叫最多等多久；超過時取消呼叫，改用規則產生的摘要 |
 | `OCR_SPARSE_PAGE_MAX_CHARS`、`OCR_IMAGE_COVERAGE_RATIO` | 200 字元、0.5 | PDF 頁面的文字（不含空白）少於 200 字、圖片又蓋住至少一半版面時，視為蓋了文字章的掃描頁，送 OCR |
 | `MAX_SECTION_PATH_CHARS` | 120 字元 | 片段章節路徑（`section`）的長度，超過時只留後段 |
 | `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 筆 | `search_knowledge_base` 沒指定 `top_k` 時回傳的片段數（上限是 `FINAL_K`） |

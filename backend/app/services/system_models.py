@@ -1,11 +1,13 @@
 import asyncio
 import base64
+import concurrent.futures
 import logging
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional
 from sqlalchemy.orm import Session
 from app import prompts
 from app.core.error_response import SafeClientError
+from app.core.limits import OCR_PAGE_TIMEOUT_SECONDS
 from app.core.llm_client import LlmEndpoint, call_llm
 from app.models import SYSTEM_MODEL_PURPOSES, LlmConnection, SystemModel, SystemModelAssignment
 from app.services.llm_connections import endpoint_of, models_of
@@ -86,5 +88,10 @@ def page_ocr(target: Optional[SystemModelTarget]) -> Optional[Callable[[bytes], 
         request = call_llm(
             messages, endpoint=target.endpoint, model_name=target.model_name, reasoning_effort=target.reasoning_effort
         )
-        return asyncio.run_coroutine_threadsafe(request, loop).result()
+        future = asyncio.run_coroutine_threadsafe(request, loop)
+        try:
+            return future.result(timeout=OCR_PAGE_TIMEOUT_SECONDS)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise TimeoutError(f"OCR 超過 {OCR_PAGE_TIMEOUT_SECONDS} 秒仍未完成，已取消") from None
     return recognize

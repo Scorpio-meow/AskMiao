@@ -10,11 +10,8 @@ import { parseServerDate } from '../utils/serverDate';
 import {
   Button,
   IconButton,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
   ConfirmDialog,
+  Popover,
   Spinner,
   Alert,
   Chip,
@@ -62,9 +59,11 @@ function Documents() {
   const [savingDesc, setSavingDesc] = useState(false);
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   const [rebuildLoading, setRebuildLoading] = useState(false);
-  const [rebuildDialog, setRebuildDialog] = useState(false);
+  const [rebuildConfirmOpen, setRebuildConfirmOpen] = useState(false);
+  const [rebuildNotice, setRebuildNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const isMountedRef = useRef(true);
+  const rebuildButtonRef = useRef(null);
   const fileInputRef = useRef(null);
   const uploadButtonRef = useRef(null);
   const dropZoneRef = useRef(null);
@@ -403,9 +402,11 @@ function Documents() {
     return 'TXT';
   };
   const handleRebuildIndex = async () => {
+    setRebuildConfirmOpen(false);
     setRebuildLoading(true);
     setLocalError('');
     setSuccess('');
+    setRebuildNotice('');
     try {
       const response = await api.post('/documents/rebuild-index');
       const data = response.data;
@@ -437,12 +438,17 @@ function Documents() {
       if (warnings.length > 0) {
         setLocalError(warnings.join('；'));
       }
-      setRebuildDialog(false);
       fetchDocuments();
     } catch (err) {
       console.error('重建索引錯誤:', describeRequestError(err));
-      setRebuildDialog(false);
-      setLocalError('重建索引失敗：' + getApiErrorMessage(err, '請稍後再試'));
+      const status = err?.response?.status;
+      if (status === 504) {
+        setRebuildNotice('重建仍在伺服器上進行，只是等太久沒有回應。完成後重新整理這頁，就會看到新的結果。');
+      } else if (status === 409) {
+        setRebuildNotice(getApiErrorMessage(err, '索引重建正在進行中'));
+      } else {
+        setLocalError('重建索引失敗：' + getApiErrorMessage(err, '請稍後再試'));
+      }
     } finally {
       setRebuildLoading(false);
     }
@@ -514,10 +520,13 @@ function Documents() {
         </div>
         <div className={styles.actions}>
           <Button
+            ref={rebuildButtonRef}
             variant="outline"
             startIcon={<Icon name="tune" size={16} />}
-            onClick={() => setRebuildDialog(true)}
-            disabled={rebuildLoading}
+            onClick={() => setRebuildConfirmOpen(true)}
+            loading={rebuildLoading}
+            aria-haspopup="dialog"
+            aria-expanded={rebuildConfirmOpen}
           >
             {rebuildLoading ? '重建中...' : '重建索引'}
           </Button>
@@ -555,6 +564,11 @@ function Documents() {
       {success && (
         <Alert severity="success" className={styles.pageAlert} onClose={() => setSuccess('')}>
           {success}
+        </Alert>
+      )}
+      {rebuildNotice && (
+        <Alert severity="info" className={styles.pageAlert} onClose={() => setRebuildNotice('')}>
+          {rebuildNotice}
         </Alert>
       )}
       {uploadOpen && (
@@ -913,52 +927,28 @@ function Documents() {
         onConfirm={() => handleRegenerateSummary(pendingRegenerate.id, pendingRegenerate.filename)}
         onCancel={() => setPendingRegenerate(null)}
       />
-      <Dialog
-        open={rebuildDialog}
-        onClose={rebuildLoading ? undefined : () => setRebuildDialog(false)}
-        maxWidth="sm"
-        fullWidth
+      <Popover
+        open={rebuildConfirmOpen}
+        anchorEl={rebuildButtonRef.current}
+        onClose={() => setRebuildConfirmOpen(false)}
+        placement="bottom-end"
+        aria-label="重建知識庫索引"
       >
-        <DialogTitle
-          icon={
-            <div className={`${styles.dialogIconBadge} ${styles.dialogIconBadgeWarning}`}>
-              <Icon name="tune" size={18} />
-            </div>
-          }
-        >
-          確認重建知識庫索引？
-        </DialogTitle>
-        <DialogContent>
-          <p className={styles.rebuildText}>
-            此操作會依目前的切塊設定，重新建立所有文件的 FAISS 向量索引與 BM25 關鍵字索引。
+        <div className={styles.rebuildConfirm}>
+          <p className={styles.rebuildConfirmTitle}>重建知識庫索引？</p>
+          <p className={styles.rebuildConfirmText}>
+            每份文件會重新擷取、切塊並計算向量，文件越多越久。重建時可以繼續使用這一頁，其他文件照常可查，已有的摘要會保留。
           </p>
-          <ul className={styles.rebuildNotes}>
-            <li>適用於調整切塊參數、索引毀損或檢索結果異常時</li>
-            <li>文件越多，重建所需時間越長；完成前請勿關閉此視窗</li>
-            <li>每份文件在換上新片段的瞬間會短暫查不到，其他文件照常可查</li>
-            <li>已有的摘要（含手動修訂）會保留，只替缺少摘要的文件生成</li>
-          </ul>
-          {rebuildLoading && (
-            <div className={styles.rebuildProgress} role="status">
-              <Spinner size={28} color="var(--color-primary)" aria-hidden="true" />
-              <p>正在重建向量庫與全文檢索索引，請稍候...</p>
-            </div>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button variant="secondary" onClick={() => setRebuildDialog(false)} disabled={rebuildLoading}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            onClick={handleRebuildIndex}
-            loading={rebuildLoading}
-            startIcon={<Icon name="refresh" size={16} />}
-          >
-            確認重建
-          </Button>
-        </DialogActions>
-      </Dialog>
+          <div className={styles.rebuildConfirmActions}>
+            <Button size="sm" variant="secondary" onClick={() => setRebuildConfirmOpen(false)}>
+              取消
+            </Button>
+            <Button size="sm" variant="primary" onClick={handleRebuildIndex} startIcon={<Icon name="refresh" size={14} />}>
+              開始重建
+            </Button>
+          </div>
+        </div>
+      </Popover>
     </div>
   );
 }

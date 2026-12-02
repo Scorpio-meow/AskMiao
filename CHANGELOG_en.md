@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [9.1.1](#911---2026-12-02) | 2026-12-02 | OCR and document summary calls get an overall deadline, so they no longer hang for minutes or store repeated text; the rebuild-index confirmation sits next to its button, and a long wait no longer shows as a failure |
 | [9.1.0](#910---2026-12-02) | 2026-12-02 | Search text carries the file name and section path, and PDF citations show the page; scanned PDFs with a text stamp are OCR'd; slash and ROC-year dates match, and the counting tool no longer double-counts |
 | [9.0.1](#901---2026-12-01) | 2026-12-01 | Built-in tool parameters on the AI Tools page now come from the backend and match the real limits; a failed tool list load shows an error with retry |
 | [9.0.0](#900---2026-11-30) | 2026-11-30 | Web search uses a self-hosted SearXNG, and search results come with relevant passages from the first pages; `web_fetch` can return only the relevant passages; CI and release workflows on GitHub Actions |
@@ -61,6 +62,20 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [9.1.1] - 2026-12-02
+
+> [!IMPORTANT]
+> If a 9.1.0 index rebuild stored repeated OCR output, run `POST /api/documents/rebuild-index` once after upgrading; see the [upgrade guide](docs/upgrading_en.md#upgrading-from-910-to-911).
+
+### Changed
+
+- **The rebuild-index confirmation sits next to its button**: no more centered dialog that dims the page; after "開始重建" only the button shows progress, and the knowledge base page stays usable during the rebuild.
+
+### Fixed
+
+- **A rebuild still running was reported as failed**: the rebuild-index request answers only when everything is done, so past nginx's 900-second limit it got a 504 and the page said the rebuild failed while the backend kept going (after deploying 9.1.0 on 114, the page showed a failure at 10:40 and the rebuild finished successfully at 11:07); pressing the button again then said a rebuild was already running. A 504 or a 409 now shows a notice that the rebuild is still running and that reloading the page after it finishes shows the result.
+- **One page of OCR could hang for over ten minutes and store repeated text as content**: the OCR model call had no overall deadline, and `LLM_TIMEOUT` only counts time without new data, so a model stuck repeating itself kept writing up to its context limit. In the index rebuild after deploying 9.1.0, one page ran for 18 minutes and produced 65,214 tokens, and about 110,000 characters of repeated text were stored, leaving that document with 623 chunks. Each page now waits at most `OCR_PAGE_TIMEOUT_SECONDS` (120 seconds); past that the call is cancelled and the page keeps its text layer, or is marked as failed when it has none. The document summary (AI outline) call had the same problem and now waits at most `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` (120 seconds) before falling back to the rule-based summary.
+
 ## [9.1.0] - 2026-12-02
 
 > [!IMPORTANT]
@@ -88,7 +103,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 - **Structured records and Q&A all had chunk number 0**: numbering restarted at 0 for each record, so answer evaluation treated every record of a CSV or JSONL as cited text and the citation check could not fail for record questions, and every record's citation card showed 「段落 0」. Numbering now runs across the whole document, and answer evaluation adds neighbouring chunks only for ordinary text chunks.
 - **The counting tool double-counted**: passages of ordinary documents were counted as records, and the 100-character overlap between them counted one sentence twice; 「罰鍰」 in the Mass Rapid Transit Act was reported 7 times while the text has it 5 times.
 - **BM25 errors silently left only the vector track**: exceptions during search were swallowed and returned an empty list, and a searcher that failed to reopen after a write only logged a warning, after which every search lost the keyword track. The next search now reopens it and, if that fails, returns an error code just like a reranking failure.
-- **Email addresses in the query counted as @accounts**: `it-support@example.com` added every chunk with an address on that domain to the rerank candidates, roughly doubling reranking time; an `@` that follows a letter, digit, or dot is no longer an account.
+- **Email addresses in the query counted as `@account` handles**: `it-support@example.com` added every chunk with an address on that domain to the rerank candidates, roughly doubling reranking time; an `@` that follows a letter, digit, or dot is no longer an account.
 
 ### Removed
 
