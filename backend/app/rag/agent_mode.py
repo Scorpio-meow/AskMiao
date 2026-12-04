@@ -12,6 +12,7 @@ from app.core.limits import (
     MAX_SUBAGENT_TASK_CHARS,
     MAX_SUBAGENT_TASKS,
     MAX_SUBAGENT_TITLE_CHARS,
+    MAX_SUBAGENT_TURNS,
 )
 from app.rag.research_session import strip_citations, strip_tool_result_blocks
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
@@ -28,7 +29,7 @@ DELEGATE_TOOL = {
     "type": "function",
     "function": {
         "name": DELEGATE_TOOL_NAME,
-        "description": prompts.DELEGATE_RESEARCH,
+        "description": prompts.DELEGATE_RESEARCH.format(max_tasks=MAX_SUBAGENT_TASKS, max_turns=MAX_SUBAGENT_TURNS),
         "parameters": {
             "type": "object",
             "properties": {

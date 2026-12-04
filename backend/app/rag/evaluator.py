@@ -5,6 +5,25 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 from .retrievers.hybrid import HybridRetriever, RetrievedChunk
 from .types import Document
+RETRIEVAL_SETTING_NAMES = (
+    "EMBEDDING_MODEL",
+    "RERANKER_MODEL",
+    "RERANKER_OPENVINO_DEVICE",
+    "RERANKER_OPENVINO_MAX_LENGTH",
+    "CHUNK_SIZE",
+    "CHUNK_OVERLAP",
+    "TOP_K",
+    "RRF_K",
+    "RERANK_TOP_K",
+    "RERANK_WEIGHT",
+    "FINAL_K",
+    "RERANK_RELEVANCE_THRESHOLD",
+    "RERANK_BEST_RELEVANCE_THRESHOLD",
+)
+def retrieval_settings(config: Any) -> Dict[str, Any]:
+    return {name: getattr(config, name) for name in RETRIEVAL_SETTING_NAMES}
+def format_retrieval_settings(values: Dict[str, Any]) -> str:
+    return "、".join(f"{name}={value}" for name, value in values.items())
 @dataclass
 class RetrievalCase:
     query: str
@@ -67,10 +86,13 @@ class RAGEvaluator:
         relevant_ids = self._passage_relevant_ids(cases)
         rankings = [self.retriever.rank(case.query) for case in cases]
         return [
-            self._report(
-                cases, rankings, [self.retriever.select(ranked, threshold) for ranked in rankings],
-                relevant_ids, k_values, threshold,
-            )
+            {
+                **self._report(
+                    cases, rankings, [self.retriever.select(ranked, threshold) for ranked in rankings],
+                    relevant_ids, k_values, threshold,
+                ),
+                "best_relevance_threshold": self.retriever.best_relevance_threshold,
+            }
             for threshold in thresholds
         ]
     def _passage_relevant_ids(self, cases: Sequence[RetrievalCase]) -> List[Optional[Set[int]]]:

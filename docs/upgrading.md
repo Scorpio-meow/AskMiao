@@ -6,6 +6,11 @@
 
 ## 目錄
 
+- [從 9.1.1 升級到 10.0.0](#從-911-升級到-1000)
+  - [新增的必填設定與預設值](#新增的必填設定與預設值)
+  - [Claude 連線的 API 版本](#claude-連線的-api-版本)
+  - [映像版本（`deploy/`）](#映像版本deploy)
+  - [回退到 9.1.1](#回退到-911)
 - [從 9.1.0 升級到 9.1.1](#從-910-升級到-911)
 - [從 9.0.1 升級到 9.1.0](#從-901-升級到-910)
   - [升級步驟](#升級步驟)
@@ -44,6 +49,47 @@
 - [從 8.0.x 升級到 8.1.0](#從-80x-升級到-810)
 - [從 7.0.0 升級到 8.0.0](#從-700-升級到-800)
   - [`.env` 的新必填設定](#env-的新必填設定)
+
+## 從 9.1.1 升級到 10.0.0
+
+適用於從 9.1.1 升級到 10.0.0（2026-12-04），完整變更見 [CHANGELOG](../CHANGELOG.md#1000---2026-12-04)。這一版新增 7 個必填設定，`.env` 沒有補齊時後端無法啟動；資料庫結構沒有變更。
+
+### 新增的必填設定與預設值
+
+1. 加上查無下限 `RERANK_BEST_RELEVANCE_THRESHOLD=0.065`。設成與 `RERANK_RELEVANCE_THRESHOLD` 相同就等於關閉，依據與代價見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限)。
+2. 下列六個檢索設定改為必填。以 `backend/.env.example` 或 `deploy/gen-env.sh` 產生的 `.env` 都已經有這幾行，缺少時補上範本值：
+
+   ```
+   TOP_K=30
+   RERANK_TOP_K=20
+   FINAL_K=8
+   RERANK_WEIGHT=0.85
+   CHUNK_SIZE=300
+   CHUNK_OVERLAP=100
+   ```
+
+   之前沒寫 `CHUNK_SIZE`、`CHUNK_OVERLAP` 的部署，用的是程式預設值 800 與 150。補上範本值後，以管理員身分執行一次 `POST /api/documents/rebuild-index`，既有文件才會照新的長度切塊；想維持原本的切塊，就明確寫上 800 與 150。之前沒寫 `RERANK_TOP_K` 的部署每次重排 50 筆，改成 20 筆後查詢快很多。量測見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續檢索參數改為必填)。
+3. 下列程式預設值改成和範本一致，只影響 `.env` 沒寫這些設定的部署；要維持原本的行為，請在 `.env` 明確寫上舊值：
+   - `RATE_LIMIT_PER_MINUTE`：60 → 300。
+   - `MAX_FILE_SIZE_MB`：50 → 10，超過 10 MB 的上傳會被拒絕。
+   - `CPU_BATCH_SIZE`：64 → 32，只影響建索引的速度。
+   - `ALLOWED_ORIGINS`：不再包含 `http://127.0.0.1:3001` 與 `https://127.0.0.1:3001`。
+4. `RATE_LIMIT_PER_MINUTE` 的範本值改為 300。`.env` 已寫 60 的部署不會變；每頁載入會呼叫 6～10 個 API，正常瀏覽常收到 `429` 時改為 300。
+5. 9.1.0 起不再使用的 `SIMILARITY_THRESHOLD` 可以刪掉，留著會被忽略。
+
+### Claude 連線的 API 版本
+
+`anthropic` 套件升到 2.17.0，Claude 連線送出的 API 版本由 2023-06-01 改為 2026-10-21。AskMiao 送出的請求不受這個版本的不相容變更影響；API 金鑰照舊放在 `X-Api-Key`，連到 Foundry 或自架閘道的連線不用改設定。
+
+### 映像版本（`deploy/`）
+
+- 前端映像改用 `nginx:1.30-alpine`（1.27 已停止支援），重新建置 `web` 即可。
+- SearXNG 映像改為 `2026.12.3-44427d4a8`，重建時會一起換新，設定檔不變。
+- 資料庫映像改為 `postgres:17.12`。同一主版本的小版本更新不用匯出匯入資料，沿用原本的 volume。平常只重建 `searxng backend web` 時資料庫容器不會換新，要套用新映像時另外執行 `docker compose -p askmiao up -d --no-deps postgres`，資料庫會短暫重新啟動。
+
+### 回退到 9.1.1
+
+換回 9.1.1 的程式即可，`.env` 多出的設定會被舊版忽略。如果升級時因為補上範本值而重建了索引，回退後片段維持新的長度，不需要再處理。資料庫映像可以留在 17.12，或換回 17.9，同一主版本的小版本之間可以直接切換。
 
 ## 從 9.1.0 升級到 9.1.1
 

@@ -128,7 +128,9 @@ flowchart LR
     BM25 --> RRF
     RRF --> Rerank["Cross-Encoder 重排<br/>RERANKER_MODEL（必要元件）"]
     Exact --> Rerank
-    Rerank --> Gate{"重排機率 ≥ RERANK_RELEVANCE_THRESHOLD？<br/>網址、貼文 ID、日期精確比對者免檢"}
+    Rerank --> Floor{"最高的重排機率 ≥ RERANK_BEST_RELEVANCE_THRESHOLD？"}
+    Floor -->|是| Gate{"重排機率 ≥ RERANK_RELEVANCE_THRESHOLD？<br/>網址、貼文 ID 精確比對者免檢"}
+    Floor -->|否，也沒有網址或貼文 ID 比對結果| None
     Gate -->|通過| Top["取前 FINAL_K 筆"]
     Gate -->|全部未通過| None["回報「知識庫中查無相關資料」"]
 ```
@@ -137,7 +139,7 @@ flowchart LR
 2. **RRF 融合**：分數 = Σ 1 / (`RRF_K` + 名次)，名次從 1 起算，不加權，以 chunk_id 辨識同一片段，取前 `RERANK_TOP_K` 筆。只有單一軌道找到的片段也能進入候選。
 3. **精確比對**：查詢含網址、`/post/<ID>`、日期（`2025-10-22`、`2025/10/22`、`2025年10月22日`、`民國114年10月22日`）或 `@帳號`（`@` 前面不能接英數字或點，所以 email 不算）時，另外掃描所有片段，比對結果依分數取前 `RERANK_TOP_K` 筆進入重排。日期與 `filter_and_count_records` 用同一套寫法比對（西元的連字號、斜線與年月日，補零與不補零，以及民國年），前後不能緊接數字。網址與貼文 ID 的比對結果標記為 `pinned`：排在最前面，且不受相關性門檻限制；日期與 `@帳號` 的比對結果只加入候選，仍依分數排序並受門檻限制。以前的版本連日期也釘選，同一天的片段多於候選數時，會把真正相關的片段擠出前 `FINAL_K` 名，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md)。
 4. **重排**：Cross-Encoder 為每個候選輸出相關機率（模型本身沒有 sigmoid 輸出層時才補上 sigmoid；設定 `RERANKER_OPENVINO_DEVICE` 改用 OpenVINO 編譯的模型時一律補上 sigmoid，且必須同時設定 `RERANKER_OPENVINO_MAX_LENGTH`，否則啟動失敗）。排序用的混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數，其中融合結果的原分數是 RRF 分數除以最高分，精確比對的原分數是比對分數。
-5. **相關性門檻**：`RERANK_RELEVANCE_THRESHOLD` 只看重排機率；通過者取前 `FINAL_K` 筆。全部未通過時，`search_knowledge_base` 回傳「知識庫中查無相關資料」。
+5. **查無下限與相關性門檻**：先看這次檢索最高的重排機率，低於 `RERANK_BEST_RELEVANCE_THRESHOLD` 時整次視為查無資料，只留網址與貼文 ID 的比對結果；達到下限時，`RERANK_RELEVANCE_THRESHOLD` 再逐片段只看重排機率，通過者取前 `FINAL_K` 筆。沒有任何片段留下時，`search_knowledge_base` 回傳「知識庫中查無相關資料」。兩者分開是因為調高門檻雖然也能讓明顯沒有的問題查無資料，卻會一併截掉相關但分數低的片段；下限只在最高分也很低時才作用。範本值 0.065 的依據見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限)。
 6. **限定文件**：指定 `target_document` 時，檢索前先找出 `source` 或 `original_filename` 包含該字串（不分大小寫）的片段，三種檢索都只在這些片段中進行：向量搜尋只對這些 chunk_id 計分（CPU 索引以 `IDSelectorBatch` 限定），BM25 以 `doc_id` 篩選，精確比對也只掃描這些片段，因此兩軌各在指定文件內取 `TOP_K` 筆。查不到時回報「指定文件《<target_document>》中查無相關資料」，不會改用全庫結果。
 7. **失敗處理**：重排或 BM25 失敗時直接拋出例外，工具回傳錯誤代碼，不會把未過濾、或只剩向量一軌的結果交給模型。寫入後 BM25 的 searcher 沒能重新開啟時，下一次查詢會再開一次，仍失敗就回報錯誤。
 

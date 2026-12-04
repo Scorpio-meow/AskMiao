@@ -29,8 +29,15 @@ jobs:
       CONVERSATION_HISTORY_MESSAGES: "6"
       LOG_DIR: logs
       SKILLS_DIR: data/skills
+      TOP_K: "30"
       RRF_K: "60"
+      RERANK_TOP_K: "20"
+      FINAL_K: "8"
+      RERANK_WEIGHT: "0.85"
+      CHUNK_SIZE: "300"
+      CHUNK_OVERLAP: "100"
       RERANK_RELEVANCE_THRESHOLD: "0.2"
+      RERANK_BEST_RELEVANCE_THRESHOLD: "0.2"
       WEB_FETCH_ALLOWED_DOMAINS: "*"
       BLOCK_WEB_TOOLS_AFTER_KB: "true"
       DOMAIN_PROFILE_PATH: config/domain_profile.json
@@ -98,7 +105,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

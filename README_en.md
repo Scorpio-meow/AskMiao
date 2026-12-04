@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-9.1.1-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-10.0.0-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -110,7 +110,7 @@ flowchart LR
 - **Both tracks always run**: chunks found by only one track still reach the reranker, so proper nouns and codes are no longer drowned out.
 - **The threshold reads the reranker probability**: exact URL, post ID, and date matches are exempt and ranked first.
 - **The database is the source of truth**: chunks live in the `rag_chunks` table, and FAISS (`IndexIDMap2`) and BM25 are keyed by chunk_id; startup reconciles both indexes automatically, and deleting a document removes only its vectors.
-- **Measurable**: `scripts/evaluate_retrieval.py` measures retrieval quality against a golden set and compares relevance thresholds, and `scripts/evaluate_answers.py` evaluates the final answers with a real model; see [maintenance scripts](docs/architecture_en.md#maintenance-scripts).
+- **Measurable**: `scripts/evaluate_retrieval.py` measures retrieval quality against a golden set and compares relevance thresholds, `scripts/evaluate_answers.py` evaluates the final answers with a real model, and `scripts/evaluate_agent.py` evaluates agent mode on multi-step tasks, multi-turn conversations, and long-term instructions; see [maintenance scripts](docs/architecture_en.md#maintenance-scripts).
 
 ### Multi-provider LLM
 
@@ -397,7 +397,7 @@ To deploy AskMiao on a host (for example a VM) for a team, `deploy/` provides a 
 
 ## Configuration
 
-Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 20 settings have no default and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings) for the list. Model providers are not configured in `.env` but as API connections in the UI.
+Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 27 settings have no default and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings) for the list. Model providers are not configured in `.env` but as API connections in the UI.
 
 Every setting's default, template value, and effect, along with provider routing, resource limits, and frontend variables, is in the **[configuration reference](docs/configuration_en.md)**.
 
@@ -425,7 +425,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 9.1.1 (2026-12-02); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 10.0.0 (2026-12-04); see the [changelog](CHANGELOG_en.md).
 - **Policy**: [Semantic Versioning](https://semver.org/). Incompatible changes, such as new required settings or changes to API permissions or the index format, bump the major version.
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

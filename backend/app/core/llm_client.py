@@ -91,6 +91,7 @@ OPENAI_OUTPUT_KEY = "_openai_output"
 DEFAULT_OPENAI_MODELS = ["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.4", "gpt-5.4-mini"]
 DEFAULT_CLAUDE_MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-haiku-4-5"]
 ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
+BEARER_PREFIX = "Bearer "
 ANTHROPIC_EFFORT_BY_REASONING = {"none": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}
 ANTHROPIC_MODELS_WITHOUT_EFFORT = ("claude-haiku-4-5",)
 ANTHROPIC_MODELS_WITH_OPT_IN_THINKING = ("claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6")
@@ -398,11 +399,15 @@ async def _openai_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
     model: str,
+    tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str]
 ) -> AsyncIterator[Union[str, LlmStreamStats]]:
     provider = endpoint.provider
     max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
-    payload = _openai_payload(provider, messages, model, None, reasoning_effort, max_output_tokens)
+    kept_tools = tools if provider == "vllm" else None
+    payload = _openai_payload(provider, messages, model, kept_tools, reasoning_effort, max_output_tokens)
+    if kept_tools:
+        payload["tool_choice"] = "none"
     async for event in _openai_events(endpoint, payload, settings.LLM_TIMEOUT):
         if event.get("usage"):
             yield LlmStreamStats(_chat_completions_stats(event))
@@ -714,12 +719,19 @@ async def _ollama_stream(
             yield LlmStreamStats(_ollama_stats(chunk))
 def _uses_anthropic_api(endpoint: LlmEndpoint, model: str) -> bool:
     return endpoint.provider == "anthropic" or (endpoint.provider == "foundry" and model.startswith("claude-"))
+def _send_api_key_header(request):
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith(BEARER_PREFIX) and "X-Api-Key" not in request.headers:
+        del request.headers["Authorization"]
+        request.headers["X-Api-Key"] = authorization[len(BEARER_PREFIX):]
+    return request
 def _anthropic_http_client(public_only: bool):
     client = _anthropic_http_clients.get(public_only)
     if client is None or client.is_closed:
         import anthropic
         transport = SSRFSafeHttpx2Transport(DnsPool.USER_URL) if public_only else None
-        client = anthropic.DefaultAsyncHttpxClient(transport=transport) if transport else anthropic.DefaultAsyncHttpxClient()
+        options = {"auth": _send_api_key_header, **({"transport": transport} if transport else {})}
+        client = anthropic.DefaultAsyncHttpxClient(**options)
         _anthropic_http_clients[public_only] = client
     return client
 def _anthropic_base_url(endpoint: LlmEndpoint) -> str:
@@ -733,6 +745,8 @@ def _anthropic_base_url(endpoint: LlmEndpoint) -> str:
         )
     return f"{endpoint.api_base.rstrip('/')}/anthropic"
 def _anthropic_client(endpoint: LlmEndpoint):
+    if not endpoint.api_key:
+        raise ValueError("Claude 連線需要 API 金鑰")
     import anthropic
     return anthropic.AsyncAnthropic(
         api_key=endpoint.api_key,
@@ -967,7 +981,7 @@ async def stream_completion(
     elif provider == "ollama":
         stream = _ollama_stream(endpoint, messages, model_name, reasoning_effort)
     else:
-        stream = _openai_stream(endpoint, messages, model_name, reasoning_effort)
+        stream = _openai_stream(endpoint, messages, model_name, tools, reasoning_effort)
     try:
         async for chunk in stream:
             if isinstance(chunk, LlmStreamStats):

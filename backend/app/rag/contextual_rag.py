@@ -27,6 +27,7 @@ class HybridContextualRAG:
         self.final_k = settings.FINAL_K
         self.rerank_weight = settings.RERANK_WEIGHT
         self.relevance_threshold = settings.RERANK_RELEVANCE_THRESHOLD
+        self.best_relevance_threshold = settings.RERANK_BEST_RELEVANCE_THRESHOLD
         self.data_dir = settings.DATA_DIR
         self.use_fp16 = settings.USE_FP16_QUANTIZATION
         self.force_cpu = settings.FORCE_CPU
@@ -55,6 +56,7 @@ class HybridContextualRAG:
             final_k=self.final_k,
             rerank_weight=self.rerank_weight,
             relevance_threshold=self.relevance_threshold,
+            best_relevance_threshold=self.best_relevance_threshold,
             use_fp16=self.use_fp16,
             openvino_device=settings.RERANKER_OPENVINO_DEVICE,
             openvino_max_length=settings.RERANKER_OPENVINO_MAX_LENGTH,

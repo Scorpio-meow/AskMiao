@@ -165,7 +165,9 @@ def main() -> int:
     from app.core.llm_client import LlmEndpoint
     from app.models.database import engine
     from app.rag.answer_evaluator import chunk_lookup, load_answer_cases, missing_passages, summarize
+    from app.rag.evaluator import format_retrieval_settings, retrieval_settings
     from evaluate_retrieval import build_corpus_knowledge_base
+    print(f"檢索設定：{format_retrieval_settings(retrieval_settings(settings))}")
     print(f"聯網：{'開啟，' + settings.WEB_SEARCH_ENDPOINT if settings.ENABLE_WEB_SEARCH else '關閉'}；讀過內部資料後停用聯網：{settings.BLOCK_WEB_TOOLS_AFTER_KB}")
     cases = load_answer_cases(args.golden)
     if args.only:
@@ -205,6 +207,7 @@ def main() -> int:
     if args.output:
         report = {
             "config": {k: v for k, v in vars(args).items() if k not in ("output", "api_key_env")},
+            "retrieval_settings": retrieval_settings(settings),
             "summary": summary,
             "cases": [{"query": c.query, "kind": c.kind, "runs": runs} for c, runs in zip(cases, results)],
         }

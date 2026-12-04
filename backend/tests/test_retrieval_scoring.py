@@ -39,6 +39,7 @@ def reranker():
         final_k=10,
         rerank_weight=0.85,
         relevance_threshold=0.15,
+        best_relevance_threshold=0.0,
         use_fp16=False,
         openvino_device=None,
         openvino_max_length=None,

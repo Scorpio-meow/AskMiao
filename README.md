@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-9.1.1-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-10.0.0-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -110,7 +110,7 @@ flowchart LR
 - **兩軌必跑**：只有單一軌道找到的片段也能進入重排候選，專有名詞與代碼查詢不再被淹沒。
 - **相關性門檻看重排機率**：精確比對到網址、貼文 ID、日期的片段不受門檻限制，並排在最前面。
 - **以資料庫為準**：片段存放在 `rag_chunks` 資料表，FAISS（`IndexIDMap2`）與 BM25 都以 chunk_id 對應；後端啟動時自動校正兩份索引，刪除文件只移除該文件的向量。
-- **可量測**：`scripts/evaluate_retrieval.py` 以問答集評估檢索品質並比較相關性門檻，`scripts/evaluate_answers.py` 用真實模型評估最後的回答，見 [維運腳本](docs/architecture.md#維運腳本)。
+- **可量測**：`scripts/evaluate_retrieval.py` 以問答集評估檢索品質並比較相關性門檻，`scripts/evaluate_answers.py` 用真實模型評估最後的回答，`scripts/evaluate_agent.py` 評估代理模式的多步任務、多輪對話與長期指示，見 [維運腳本](docs/architecture.md#維運腳本)。
 
 ### 多供應商 LLM
 
@@ -397,7 +397,7 @@ docker compose up -d
 
 ## 設定
 
-後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 20 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
+後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 27 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
 
 每個設定的預設值、範本值與作用，以及供應商路由、資源上限與前端環境變數，見 **[設定參考](docs/configuration.md)**。
 
@@ -425,7 +425,7 @@ docker compose up -d
 
 ## 版本資訊
 
-- **目前版本**：9.1.1（2026-12-02），變更內容見 [CHANGELOG](CHANGELOG.md)。
+- **目前版本**：10.0.0（2026-12-04），變更內容見 [CHANGELOG](CHANGELOG.md)。
 - **版本規則**：遵循 [語意化版本](https://semver.org/lang/zh-TW/)。不相容的變更（例如新增必填設定、改變 API 權限或索引格式）升主版號。
 - **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__`（OpenAPI 文件與 MCP 交握都引用它）、前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 

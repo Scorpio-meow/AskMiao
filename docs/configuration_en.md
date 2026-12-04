@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **9.1.1** (to upgrade from 9.1.0, see the [upgrade guide](upgrading_en.md#upgrading-from-910-to-911)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **10.0.0** (to upgrade from 9.1.1, see the [upgrade guide](upgrading_en.md#upgrading-from-911-to-1000)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -29,14 +29,14 @@
 
 - **Source**: the backend reads `backend/.env` regardless of the startup directory, and process environment variables take precedence over `.env`. Unknown keys are ignored, so removed settings left in `.env` cause no errors.
 - **Required settings have no defaults**: if any is missing, the backend stops at startup with a `Field required` error that names the missing fields.
-- **Value ranges and formats**: `CONVERSATION_HISTORY_MESSAGES ≥ 0`, `RRF_K ≥ 1`, and `0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`; `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, and `LOGIN_LOCKOUT_SECONDS` must all be ≥ 1, `OLLAMA_NUM_CTX` and `RERANKER_OPENVINO_MAX_LENGTH` must also be ≥ 1 when set, and `TOOL_SECRETS_KEY` must be a valid Fernet key; out-of-range or malformed values also stop startup.
+- **Value ranges and formats**: `CONVERSATION_HISTORY_MESSAGES ≥ 0`, `RRF_K ≥ 1`, `TOP_K`, `RERANK_TOP_K`, `FINAL_K`, and `CHUNK_SIZE` ≥ 1, `CHUNK_OVERLAP ≥ 0`, `0 ≤ RERANK_WEIGHT ≤ 1`, `0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`, and `0 ≤ RERANK_BEST_RELEVANCE_THRESHOLD ≤ 1`; `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, and `LOGIN_LOCKOUT_SECONDS` must all be ≥ 1, `OLLAMA_NUM_CTX` and `RERANKER_OPENVINO_MAX_LENGTH` must also be ≥ 1 when set, and `TOOL_SECRETS_KEY` must be a valid Fernet key; out-of-range or malformed values also stop startup.
 - **Booleans**: `true` / `false`, `1` / `0`, and `yes` / `no` all work.
 - **Relative paths**: relative values of `DATA_DIR`, `UPLOAD_DIR`, `FAISS_INDEX_PATH`, `BM25_INDEX_DIR`, `METADATA_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `SENTENCE_TRANSFORMERS_HOME`, `DOMAIN_PROFILE_PATH`, `JIEBA_DICTIONARY`, `SKILLS_DIR`, and `LOG_DIR` always resolve against `backend/`. `DATABASE_URL` is not one of them: a relative SQLite path depends on the startup directory.
 - **Code default versus template value**: in the tables below, "Code default" applies when `.env` does not set the key, and "Template" is the value suggested by `backend/.env.example`; your `.env` wins whenever they differ.
 
 ## Required settings
 
-These 20 settings have no default; the backend does not start if any is missing. `ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`.
+These 27 settings have no default; the backend does not start if any is missing. `ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`.
 
 | Variable | Template | Description |
 |---|---|---|
@@ -59,6 +59,13 @@ These 20 settings have no default; the backend does not start if any is missing.
 | `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | Disable web tools after knowledge-base content was read |
 | `RRF_K` | `60` | RRF fusion constant |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | Reranker probability threshold |
+| `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | No-data floor |
+| `TOP_K` | `30` | Candidates fetched by vector search and by BM25 each |
+| `RERANK_TOP_K` | `20` | Candidates sent to the reranker |
+| `RERANK_WEIGHT` | `0.85` | Weight of the reranker probability when sorting |
+| `FINAL_K` | `8` | Maximum chunks kept after the threshold |
+| `CHUNK_SIZE` | `300` | Chunk length in characters |
+| `CHUNK_OVERLAP` | `100` | Characters shared by neighboring chunks |
 | `DOMAIN_PROFILE_PATH` | `config/domain_profile.json` | Domain profile path |
 | `SKILLS_DIR` | `data/skills` | Agent Skills file directory; see [Storage paths and uploads](#storage-paths-and-uploads) |
 
@@ -97,7 +104,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (9.1.1) |
+| Provider | Prefilled models (10.0.0) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -184,27 +191,28 @@ Format rules for `WEB_FETCH_ALLOWED_DOMAINS`:
 With the `deploy/` setup, compose starts a `searxng` container on the internal network only; `deploy/gen-env.sh` generates `SEARXNG_SECRET` and sets `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`. For development without Docker, start SearXNG locally with the same settings file (the image version matches `deploy/docker-compose.yml`):
 
 ```powershell
-docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<a value from openssl rand -hex 32> searxng/searxng:2026.11.30-ac80ddb03
+docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<a value from openssl rand -hex 32> searxng/searxng:2026.12.3-44427d4a8
 ```
 
 If you do not need web access, set `ENABLE_WEB_SEARCH=false` and SearXNG is not needed.
 
 ## Retrieval, reranking, and chunking
 
-Each search runs: `TOP_K` candidates from vector search and from BM25 → RRF fusion keeps the top `RERANK_TOP_K` (plus exact matches on URLs, post IDs, dates, and @accounts) → Cross-Encoder reranking → `RERANK_RELEVANCE_THRESHOLD` → the top `FINAL_K`.
+Each search runs: `TOP_K` candidates from vector search and from BM25 → RRF fusion keeps the top `RERANK_TOP_K` (plus exact matches on URLs, post IDs, dates, and @accounts) → Cross-Encoder reranking → no data at all when the highest reranker probability is below `RERANK_BEST_RELEVANCE_THRESHOLD`, otherwise `RERANK_RELEVANCE_THRESHOLD` → the top `FINAL_K`.
 
 | Variable | Code default | Template | Description |
 |---|---|---|---|
 | `EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | same | Embedding model; when a new model changes the vector dimension, the old index is renamed to `*.mismatch.bak` and vectors are recomputed from the database chunks |
 | `RERANKER_MODEL` | `BAAI/bge-reranker-base` | same | Cross-Encoder reranker, a required component: the backend refuses to start if it cannot load; document-centric deployments can evaluate `BAAI/bge-reranker-v2-m3` (far better negative rejection, but about 3 times slower reranking and weaker ranking of short posts, threshold around 0.01); see the comparison in [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation_en.md#5-reranker-comparison-keep-bge-reranker-base) |
-| `TOP_K` | `30` | `30` | Candidates fetched by vector search and by BM25 each |
+| `TOP_K` | — (required, ≥ 1) | `30` | Candidates fetched by vector search and by BM25 each |
 | `RRF_K` | — (required, ≥ 1) | `60` | RRF score = Σ 1 / (`RRF_K` + rank), ranks starting at 1 |
-| `RERANK_TOP_K` | `50` | `20` | Fused candidates sent to the reranker; on CPU each pair costs about 0.2 s (300 characters) to 0.4 s (800 characters). The template value of 20 was chosen by measuring with production CPU reranking; 30 did not improve the answers, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
-| `RERANK_WEIGHT` | `0.85` | `0.85` | Sort score = `RERANK_WEIGHT` × reranker probability + (1 − `RERANK_WEIGHT`) × candidate base score; it does not affect the threshold |
+| `RERANK_TOP_K` | — (required, ≥ 1) | `20` | Fused candidates sent to the reranker; on CPU each pair costs about 0.2 s (300 characters) to 0.4 s (800 characters). The template value of 20 was chosen by measuring with production CPU reranking; 30 did not improve the answers, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
+| `RERANK_WEIGHT` | — (required, 0 to 1) | `0.85` | Sort score = `RERANK_WEIGHT` × reranker probability + (1 − `RERANK_WEIGHT`) × candidate base score; it does not affect the threshold |
 | `RERANK_RELEVANCE_THRESHOLD` | — (required, 0 to 1) | `0.02` | Chunks whose reranker probability falls below this are irrelevant; exact URL and post ID matches are exempt; when everything is filtered out the tool reports that the knowledge base has nothing relevant |
-| `FINAL_K` | `8` | `8` | Maximum chunks kept after the threshold |
-| `CHUNK_SIZE` | `800` | `300` | Chunk length in characters; rebuild the index to apply a change to existing documents |
-| `CHUNK_OVERLAP` | `150` | `100` | Characters shared by neighboring chunks; 50 was measured and gave lower document hit@1 and candidate recall than 100, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
+| `RERANK_BEST_RELEVANCE_THRESHOLD` | — (required, 0 to 1) | `0.065` | No-data floor: when the highest reranker probability of a search is below this, the whole search reports that the knowledge base has nothing relevant, keeping only exact URL and post ID matches; once the best chunk reaches the floor, the other chunks are filtered by `RERANK_RELEVANCE_THRESHOLD` as usual. It stops searches for something the knowledge base clearly lacks (such as an outside company) from handing unrelated chunks to the model, so with `BLOCK_WEB_TOOLS_AFTER_KB=true` such a search does not block the web afterwards; setting it equal to `RERANK_RELEVANCE_THRESHOLD` turns it off. Any floor above the threshold hides some correct chunks that rank first; the template value 0.065 hid about 1.5% of the positive searches the model actually sent in the evaluations. The template value and its cost are explained in [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md#follow-up-the-no-data-floor) |
+| `FINAL_K` | — (required, ≥ 1) | `8` | Maximum chunks kept after the threshold; `search_knowledge_base` returns 5 by default, and this caps how many the model can ask for |
+| `CHUNK_SIZE` | — (required, ≥ 1) | `300` | Chunk length in characters; rebuild the index to apply a change to existing documents. Lengths from 200 to 800 were measured: 300 scored best on retrieval, and at 800 some chunks exceed the reranker's length limit, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md#follow-up-retrieval-settings-become-required) |
+| `CHUNK_OVERLAP` | — (required, ≥ 0) | `100` | Characters shared by neighboring chunks; 50 was measured and gave lower document hit@1 and candidate recall than 100, see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md) |
 | `DOMAIN_PROFILE_PATH` | — (required) | `config/domain_profile.json` | Domain profile; see [Domain profile](#domain-profile) |
 | `JIEBA_DICTIONARY` | empty | commented example | Replacement jieba main dictionary, such as the Traditional-Chinese-friendly [`dict.txt.big`](https://raw.githubusercontent.com/fxsjy/jieba/master/extra_dict/dict.txt.big); a missing file stops startup, and changing it rebuilds BM25 automatically |
 
@@ -218,9 +226,9 @@ Each search runs: `TOP_K` candidates from vector search and from BM25 → RRF fu
 | `FORCE_CPU` | `true` | `true` | Use the CPU even when CUDA is available; in CPU mode PyTorch uses min(16, CPU cores) threads |
 | `USE_FP16_QUANTIZATION` | `false` | `false` | CUDA only: run the embedding and reranker models in FP16 |
 | `RERANKER_OPENVINO_DEVICE` | empty | commented example | Device for running the reranker through OpenVINO (`GPU`, `CPU`; use `GPU` for Intel integrated graphics); empty uses PyTorch. `NPU` is not supported: compilation fails and the server does not start. When set, only the reranker's tokenizer is loaded, not the PyTorch model. The first start converts the model to an OpenVINO IR in `DATA_DIR/openvino_cache`, which takes about 10–30 seconds, or several minutes on a busy machine. The IR file name includes a fingerprint of the model files, so an updated model is converted again automatically. Each call sends 1–`RERANK_TOP_K` pairs, depending on the actual number of candidates. The GPU runs in FP16; probabilities are within 0.01 of PyTorch and the ranking is the same. Measured on an Intel Core Ultra 7 155U, 50 pairs take about 1.5–2.8 s on the GPU (depending on temperature and load), 7.6 s on the CPU, and about 13 s with PyTorch on the CPU; these were measured with every pair padded to 256, and padding each batch to its longest pair makes the same machine about 20% faster on the CPU and about 15% faster on the GPU. The first time the GPU sees a new number of candidates it spends about 0.3 s more compiling; the compiled kernels are cached in the same folder, so later starts are faster. Before converting and compiling, OpenVINO usage reporting is turned off by writing a declined consent file in the user's home directory (`~/intel/openvino_telemetry` on Linux), which also turns it off for other OpenVINO tools under the same account; if the file cannot be written, a warning is logged and startup continues |
-| `RERANKER_OPENVINO_MAX_LENGTH` | empty | commented example | Required when `RERANKER_OPENVINO_DEVICE` is set (≥ 1): the maximum token length of each query + chunk pair. Each batch is padded to its longest pair, and longer pairs are truncated. It must not exceed the reranker's limit (512 for `bge-reranker-base`), or startup fails |
+| `RERANKER_OPENVINO_MAX_LENGTH` | empty | commented example | Required when `RERANKER_OPENVINO_DEVICE` is set (≥ 1): the maximum token length of each query + chunk pair. Each batch is padded to its longest pair, and longer pairs are truncated. It must not exceed the reranker's limit (512 for `bge-reranker-base`), or startup fails. The commented template example is 512: a 300-character chunk with its file name and section path reaches about 255 tokens, so adding the query goes past 256 |
 | `GPU_BATCH_SIZE` | `128` | `128` | Embedding batch size on GPU |
-| `CPU_BATCH_SIZE` | `64` | `32` | Embedding batch size on CPU |
+| `CPU_BATCH_SIZE` | `32` | `32` | Embedding batch size on CPU |
 | `USE_FAISS_GPU` | `false` | `false` | Run FAISS on GPU (requires `faiss-gpu`; falls back to CPU if initialization fails) |
 | `FAISS_GPU_DEVICE` | `0` | `0` | GPU index for FAISS |
 | `FAISS_GPU_TEMP_MEMORY` | `2147483648` | same | FAISS GPU scratch memory in bytes (2 GiB by default) |
@@ -247,7 +255,7 @@ These settings are exported to the environment before any model loads (booleans 
 | `FAISS_INDEX_PATH` | `data/faiss_index.bin` | same | FAISS vector index (`IndexIDMap2`, ids are chunk_ids) |
 | `BM25_INDEX_DIR` | `data/bm25_index` | same | Whoosh BM25 index directory (including `tokenizer_signature.json`) |
 | `METADATA_PATH` | `data/index_metadata.json` | same | Index metadata (JSON) such as the last rebuild time |
-| `MAX_FILE_SIZE_MB` | `50` | `10` | Per-file upload limit for the knowledge base (MB); also sets the upload request body limit, see [Resource limits](#resource-limits). With the Docker Compose deployment in `deploy/`, nginx accepts request bodies up to 120 MiB only, so above 11 any upload larger than 120 MiB is rejected by nginx with `413` first; see [Docker Compose deployment (deploy/.env)](#docker-compose-deployment-deployenv) |
+| `MAX_FILE_SIZE_MB` | `10` | `10` | Per-file upload limit for the knowledge base (MB); also sets the upload request body limit, see [Resource limits](#resource-limits). With the Docker Compose deployment in `deploy/`, nginx accepts request bodies up to 120 MiB only, so above 11 any upload larger than 120 MiB is rejected by nginx with `413` first; see [Docker Compose deployment (deploy/.env)](#docker-compose-deployment-deployenv) |
 | `UPLOADS_WATCHER_INTERVAL` | `30` | `30` | Seconds between checks for missing uploads; a missing file is logged once and nothing is deleted |
 
 ## Database
@@ -364,10 +372,10 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 | Variable | Code default | Template | Description |
 |---|---|---|---|
-| `ALLOWED_ORIGINS` | `http://localhost:3001,https://localhost:3001,http://127.0.0.1:3001,https://127.0.0.1:3001` | `http://localhost:3001,https://localhost:3001` | Allowed CORS origins (comma-separated, credentials allowed) |
+| `ALLOWED_ORIGINS` | `http://localhost:3001,https://localhost:3001` | same | Allowed CORS origins (comma-separated, credentials allowed) |
 | `DEVTUNNEL_URL` | empty | empty | One extra origin added to the CORS allowlist, such as a Dev Tunnels URL |
 | `RATE_LIMIT_ENABLED` | `true` | `true` | Enable rate limiting |
-| `RATE_LIMIT_PER_MINUTE` | `60` | `60` | Requests allowed per client IP in 60 seconds; beyond that the backend returns `429` with `Retry-After` |
+| `RATE_LIMIT_PER_MINUTE` | `300` | `300` | Requests allowed per client IP in 60 seconds; beyond that the backend returns `429` with `Retry-After`. Each page load calls 6 to 10 APIs, so a low value returns `429` during normal browsing |
 | `FORWARDED_ALLOW_IPS` | empty | commented example `127.0.0.1` | Reverse proxy addresses whose `X-Forwarded-For` is trusted (passed to uvicorn's `forwarded_allow_ips`); when unset, uvicorn ignores proxy headers |
 
 > [!NOTE]
@@ -474,6 +482,7 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_TOOL_RESULT_CHARS` | 20,000 characters | Each tool call's result is truncated to this length before it enters the model context |
 | `MAX_AGENT_TURNS` | 30 | Model calls allowed in agent mode before the model is asked to report its progress |
 | `MAX_RESEARCH_KNOWLEDGE_SEARCHES`, `MAX_RESEARCH_WEB_SEARCHES`, `MAX_RESEARCH_TURNS` | 6 searches, 4 searches, 12 calls | Knowledge-base searches, web searches, and model calls allowed per question in research mode; once any of them is used up, the model is asked to answer from what it has. A repeated web search returns the earlier results but still counts |
+| `MAX_AGENT_KNOWLEDGE_SEARCHES`, `MAX_AGENT_KNOWLEDGE_MISSES` | 12 calls, 8 misses | In agent mode, per question (the main agent and each subagent count separately): the most knowledge-base tool calls allowed, and after how many empty `search_knowledge_base` results the knowledge base is closed. Only knowledge-base searches stop; other tools keep working. See [Agent and tools](agent_en.md) |
 | `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 characters | Combined tool results allowed in agent mode; above it the oldest are replaced with a one-line note |
 | `MAX_PLAN_STEPS` | 12 | Steps allowed in an agent mode plan |
 | `MAX_PLAN_STEP_CHARS` | 120 characters | Length of each plan step |
@@ -662,6 +671,7 @@ The template's `RERANK_RELEVANCE_THRESHOLD=0.02` was calibrated on short social 
 
 3. **Read the report**: it lists MRR, hit@k, recall@k, and the negative rejection rate for the current threshold, then compares every candidate threshold over the same rerank pass; with labelled snippets it also lists chunk-level precision@k, nDCG@k, recall@k, MRR, and candidate recall. Higher thresholds reject more negatives but may miss positives; pick the value that balances the two. Low candidate recall means the answer never reached the reranker (check BM25 tokenization or raise `TOP_K`); high candidate recall with poor ranks is a reranker judgement problem.
 4. **Apply it**: set the chosen value as `RERANK_RELEVANCE_THRESHOLD` in `.env` and restart the backend.
+5. **No-data floor**: `RERANK_BEST_RELEVANCE_THRESHOLD` only acts when even the best chunk of a search scores low, so it costs positives less than raising the threshold does. To compare floors, override it with an environment variable in front of the command (process environment variables take precedence over `.env`), for example `RERANK_BEST_RELEVANCE_THRESHOLD=0.1 python scripts/evaluate_retrieval.py --golden eval/retrieval_golden.jsonl --k 1 3 5`, and compare the negative rejection rate and hit@k; the report prints the floor it used at the top.
 
 Other options: `--min-mrr 0.6` or `--min-passage-ndcg 0.8` exits with code 1 when the metric falls short, which suits CI; `--output report.json` writes the full results.
 
@@ -684,6 +694,33 @@ python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_gol
 To evaluate web behavior, `.env` or the environment must have `WEB_SEARCH_ENDPOINT` (the SearXNG `/search` URL); use the web question set `eval/answer_web_golden.jsonl`, and pass `--allow-web true`; to have the model search the knowledge base first and go to the web only when nothing is found, set `--block-web-after-kb` to `false`. Web question results shift as the search engines change, so compare before and after a change within the same run.
 
 `--only` runs just the questions containing the given text, which is handy for checking a few questions after a change; `--min-pass-rate 0.95` exits with code 1 when the overall pass rate falls short. The report also lists the maximum time and rounds, the time to the first character, web searches and repeated searches, the share of knowledge-base questions that also went to the web, and the share of answers with numbers not found in the cited text; for the last it also lists the sentences, including sentences that use a calculation, so check them by hand. "Sometimes passes" in the report means the same question gave different results across runs; for hard facts such as numbers and deadlines, run 10 times or more before drawing conclusions.
+
+**Evaluating agent mode**: `scripts/evaluate_agent.py` builds the knowledge base the same way and runs the agent question set `eval/agent_golden.jsonl`. It covers:
+- multi-step tasks that need a plan and a file, comparisons suited to subagents, and requests that lack information and call for a question;
+- questions and small talk that should be answered directly, and tasks the knowledge base cannot support;
+- multi-turn conversations where the second question builds on the first, and questions paired with organization or personal instructions.
+
+Each case gets its own conversation in the temporary database, so the conversation file tools can be tested. When the model calls `ask_user`, it is answered with the case's `answers` in order, or with 「沒有其他補充，請依你的判斷繼續。」 ("nothing to add, use your judgment") when none is left; every tool that needs approval is approved.
+
+A case passes only when:
+- every check listed in its `expect` holds: facts in the answer or the files, the file format, no tools, no file, whether the instructions were followed, and whether the answer cites its sources;
+- the judge model, reading the `rubric`, decides the task was done (for tasks the knowledge base cannot support, the judge must decide the answer says nothing was found). The judge also sees the text the assistant cited, and details outside the rubric that can be found there are not penalized.
+
+The report also shows:
+- whether planning and asking matched the expectation, and whether delegation cases delegated;
+- whether the instructions handed to subagents stand on their own, judged one by one by the judge model;
+- whether the second question of a multi-turn case searched the knowledge base and cited it, and the share of answers that end with their own list of sources;
+- turns, tool calls, and repeated knowledge-base queries.
+
+The arguments are the same as for `evaluate_answers.py`; `--mode` is usually `agent`, and `--only` matches case names:
+
+```bash
+python scripts/evaluate_agent.py --corpus eval/corpus --golden eval/agent_golden.jsonl \
+  --provider vllm --api-base http://<vLLM host>:8000/v1 --model <model name> \
+  --mode agent --reasoning-effort medium --runs 3 --concurrency 2 \
+  --allow-web true --block-web-after-kb false \
+  --judge-model <model name> --judge-reasoning-effort low --output agent.json
+```
 
 ## Frontend environment variables
 

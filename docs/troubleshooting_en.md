@@ -60,7 +60,7 @@ Once one login identifier (user name or email, case-insensitive) fails `LOGIN_MA
 
 <details><summary><b>The API returns <code>429 Too Many Requests</code></b></summary>
 
-- Rate limiting counts requests per connecting IP, 60 per 60 seconds by default. Behind the Vite dev proxy or a reverse proxy every user shares one IP, so raise `RATE_LIMIT_PER_MINUTE` if needed; if the reverse proxy in front overwrites `X-Forwarded-For`, set its address as `FORWARDED_ALLOW_IPS` to count real client IPs instead.
+- Rate limiting counts requests per connecting IP, 300 per 60 seconds by default. Behind the Vite dev proxy or a reverse proxy every user shares one IP, so raise `RATE_LIMIT_PER_MINUTE` if needed; if the reverse proxy in front overwrites `X-Forwarded-For`, set its address as `FORWARDED_ALLOW_IPS` to count real client IPs instead.
 - A 429 from `POST /api/chat/send` means the same user already has 2 answers streaming; wait for one to finish.
 
 </details>

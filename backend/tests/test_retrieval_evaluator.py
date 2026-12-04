@@ -3,7 +3,15 @@ import threading
 from pathlib import Path
 import pytest
 from app.core.config import settings
-from app.rag.evaluator import RAGEvaluator, RetrievalCase, load_golden_set, passage_relevant_chunk_ids
+from app.rag.evaluator import (
+    RETRIEVAL_SETTING_NAMES,
+    RAGEvaluator,
+    RetrievalCase,
+    format_retrieval_settings,
+    load_golden_set,
+    passage_relevant_chunk_ids,
+    retrieval_settings,
+)
 from app.rag.retrievers.hybrid import HybridRetriever, RetrievedChunk
 from app.rag.types import Document
 EVAL_DIR = Path(__file__).resolve().parent.parent / "eval"
@@ -13,6 +21,7 @@ class ChunkStoreStub:
         self.lock = threading.RLock()
 class RankingRetriever:
     final_k = 10
+    best_relevance_threshold = 0.0
     def __init__(self, rankings, relevance_threshold, chunks=None):
         self.rankings = rankings
         self.relevance_threshold = relevance_threshold
@@ -151,3 +160,9 @@ def test_builtin_corpus_golden_set_matches_chunks_from_the_upload_pipeline():
         if case.relevant_passages:
             relevant = passage_relevant_chunk_ids(case, chunks)
             assert {chunks[chunk_id].metadata["source"] for chunk_id in relevant} == set(case.relevant_sources), case.query
+def test_retrieval_settings_record_every_retrieval_setting():
+    values = retrieval_settings(settings)
+    assert list(values) == list(RETRIEVAL_SETTING_NAMES)
+    assert values["RERANK_TOP_K"] == settings.RERANK_TOP_K
+    assert values["RERANKER_OPENVINO_MAX_LENGTH"] == settings.RERANKER_OPENVINO_MAX_LENGTH
+    assert f"CHUNK_SIZE={settings.CHUNK_SIZE}" in format_retrieval_settings(values)

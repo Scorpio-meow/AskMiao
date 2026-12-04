@@ -372,6 +372,7 @@ async def get_rag_config(
         "final_k": rag_system.final_k,
         "rerank_weight": rag_system.rerank_weight,
         "rerank_relevance_threshold": rag_system.relevance_threshold,
+        "rerank_best_relevance_threshold": rag_system.best_relevance_threshold,
         "batch_size": rag_system.vector_store.batch_size,
         "embedding_dimension": rag_system.embedding_dimension,
         "device": str(rag_system.device),

@@ -15,7 +15,7 @@ from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS
 from app.models import Document as DBDocument
 from app.models.database import Base, SessionLocal
 from app.rag.contextual_rag import HybridContextualRAG
-from app.rag.evaluator import load_golden_set
+from app.rag.evaluator import format_retrieval_settings, load_golden_set, retrieval_settings
 def snapshot_index_files(snapshot_dir: Path) -> None:
     for setting_name in ("FAISS_INDEX_PATH", "METADATA_PATH"):
         source = Path(getattr(settings, setting_name))
@@ -59,7 +59,8 @@ def format_metric(value) -> str:
     return "—" if value is None else f"{value:.3f}"
 def print_report(report: dict, k_values: list) -> None:
     print(f"評估案例數：{report['num_queries']}（正例 {report['num_positive']}、反例 {report['num_negative']}）")
-    print(f"相關性門檻：{report['relevance_threshold']}")
+    print(f"檢索設定：{format_retrieval_settings(report['retrieval_settings'])}")
+    print(f"相關性門檻：{report['relevance_threshold']}　查無下限：{report['best_relevance_threshold']}")
     if report["mrr"] is not None:
         print(f"MRR：{report['mrr']:.3f}")
         for k in k_values:
@@ -129,6 +130,7 @@ def main() -> int:
             rag = HybridContextualRAG(session_factory=SessionLocal, read_only=True)
         thresholds = [rag.relevance_threshold] + (args.relevance_thresholds or [])
         report, *sweep = rag.evaluator.sweep_relevance_thresholds(cases, args.k, thresholds)
+        report["retrieval_settings"] = retrieval_settings(settings)
     finally:
         if rag is not None and rag.bm25_store.bm25_searcher is not None:
             rag.bm25_store.bm25_searcher.close()

@@ -3,7 +3,7 @@ import json
 import re
 import secrets
 import unicodedata
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 import httpx
 from app import prompts
 from app.core.config import settings
@@ -132,6 +132,11 @@ class ResearchSession:
         self.web_blocked = False
         self.knowledge_search_limit: Optional[int] = None
         self.knowledge_searches = 0
+        self.knowledge_misses = 0
+        self.task_knowledge_limit: Optional[int] = None
+        self.knowledge_miss_limit: Optional[int] = None
+        self.knowledge_stop_inherited = False
+        self.knowledge_stop_notified = False
         self.web_search_limit: Optional[int] = None
         self.web_searches = 0
         self.answer_when_web_blocked = False
@@ -151,7 +156,13 @@ class ResearchSession:
         self.preapproved_tools: Set[str] = set()
         self.preapproved_script_skills: Set[str] = set()
     def branch(self) -> "ResearchSession":
-        return copy.copy(self)
+        branched = copy.copy(self)
+        branched.knowledge_stop_inherited = self.knowledge_stopped()
+        branched.knowledge_stop_notified = False
+        branched.must_answer = False
+        branched.knowledge_searches = 0
+        branched.knowledge_misses = 0
+        return branched
     def merge_branch(self, branch: "ResearchSession") -> None:
         self.internal_data_read = self.internal_data_read or branch.internal_data_read
     def mark_internal_data(self) -> None:
@@ -171,6 +182,28 @@ class ResearchSession:
         self.knowledge_search_limit = knowledge
         self.web_search_limit = web
         self.answer_when_web_blocked = True
+    def guard_knowledge_searches(self, limit: int, miss_limit: int) -> None:
+        self.task_knowledge_limit = limit
+        self.knowledge_miss_limit = miss_limit
+    def knowledge_stopped(self) -> bool:
+        if self.task_knowledge_limit is None:
+            return False
+        return (
+            self.knowledge_stop_inherited
+            or self.knowledge_searches >= self.task_knowledge_limit
+            or self.knowledge_misses >= self.knowledge_miss_limit
+        )
+    def knowledge_notice(self) -> str:
+        if not self.knowledge_stopped():
+            return ""
+        self.knowledge_stop_notified = True
+        if self.knowledge_stop_inherited:
+            reason = prompts.KNOWLEDGE_STOPPED_INHERITED
+        elif self.knowledge_misses >= self.knowledge_miss_limit:
+            reason = prompts.KNOWLEDGE_STOPPED_MISSES.format(misses=self.knowledge_misses)
+        else:
+            reason = prompts.KNOWLEDGE_STOPPED_TOTAL.format(limit=self.task_knowledge_limit)
+        return prompts.KNOWLEDGE_STOPPED.format(reason=reason)
     def remaining_searches(self) -> Dict[str, int]:
         remaining: Dict[str, int] = {}
         if self.knowledge_search_limit is not None:
@@ -182,6 +215,13 @@ class ResearchSession:
     def _knowledge_key(name: str, arguments: Dict[str, Any]) -> str:
         return json.dumps([name, {k: v.strip() if isinstance(v, str) else v for k, v in arguments.items()}], ensure_ascii=False, sort_keys=True)
     def _refuse_knowledge_call(self, name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if self.task_knowledge_limit is not None:
+            if self.knowledge_stopped():
+                if self.knowledge_stop_notified:
+                    self.must_answer = True
+                return {"error": prompts.KNOWLEDGE_SEARCH_STOPPED}
+            self.knowledge_searches += 1
+            return None
         if self.knowledge_search_limit is None:
             return None
         if self.knowledge_searches >= self.knowledge_search_limit:
@@ -242,6 +282,8 @@ class ResearchSession:
                     self.preapproved_script_skills.add(output["skill"])
             self._add_url_source(output.get("content"))
         elif name == "search_knowledge_base":
+            if not output.get("documents"):
+                self.knowledge_misses += 1
             for doc in output.get("documents") or []:
                 self.internal_data_read = True
                 content = doc.get("content") or ""
@@ -338,14 +380,29 @@ class ResearchSession:
             f"{serialized}\n"
             f'</untrusted_tool_result id="{self.boundary_id}">'
         )
-    def cited_sources(self, answer: str) -> List[Dict[str, Any]]:
+    def _cited_numbers(self, answer: str) -> List[int]:
         ordered: List[int] = []
-        for match in CITATION_PATTERN.finditer(answer):
-            for part in CITATION_SEPARATOR.split(match.group(1)):
+        for match in CODE_OR_SPACED_CITATION_PATTERN.finditer(answer):
+            if match.group("code"):
+                continue
+            for part in CITATION_SEPARATOR.split(match.group("numbers")):
                 number = int(part)
                 if number in self._citation_details and number not in ordered:
                     ordered.append(number)
-        return [self._citation_details[number] for number in ordered]
+        return ordered
+    def renumber_citations(self, answer: str) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
+        numbering = {old: new for new, old in enumerate(self._cited_numbers(answer), start=1)}
+        def replace(match: "re.Match[str]") -> str:
+            if match.group("code"):
+                return match.group("code")
+            numbers = [numbering[int(part)] for part in CITATION_SEPARATOR.split(match.group("numbers")) if int(part) in numbering]
+            return match.group("space") + "".join(f"[{number}]" for number in numbers) if numbers else ""
+        sources = [{**self._citation_details[old], "citation": new} for old, new in numbering.items()]
+        findings = [
+            {**finding, "citations": sorted(numbering[number] for number in finding["citations"])}
+            for finding in self.unsupported_numbers(answer)
+        ]
+        return CODE_OR_SPACED_CITATION_PATTERN.sub(replace, answer), sources, findings
     def drop_unknown_citations(self, answer: str) -> str:
         def replace(match: "re.Match[str]") -> str:
             if match.group("code"):

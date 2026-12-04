@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **9.1.1** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **10.0.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -144,6 +144,7 @@ AskMiao/
 │   │   │   ├── tokenizers.py           # jieba 斷詞與斷詞簽章
 │   │   │   ├── evaluator.py            # 檢索評估（hit@k、MRR、反例拒絕率）
 │   │   │   ├── answer_evaluator.py     # 答案層級評估
+│   │   │   ├── agent_evaluator.py      # 代理模式評估：題組、檢查與評分
 │   │   │   ├── indices/                # chunk_store（rag_chunks）、vector_store（FAISS）、bm25_store
 │   │   │   └── retrievers/hybrid.py    # RRF 融合、精確比對、重排與相關性門檻
 │   │   ├── services/
@@ -164,7 +165,7 @@ AskMiao/
 │   │   │   └── llm_connections.py、system_models.py  # API 連線與系統模型
 │   │   └── tasks/uploads_watcher.py    # 上傳檔遺失監看（只記警告）
 │   ├── config/domain_profile.json      # 領域設定檔
-│   ├── eval/                           # 檢索與答案評估的問答集、內建基準語料（corpus/）
+│   ├── eval/                           # 檢索、答案與代理評估的題組、內建基準語料（corpus/）
 │   ├── scripts/                        # 維運腳本，見下方「維運腳本」
 │   ├── tests/                          # pytest 測試
 │   ├── docker-compose.yml              # 選用的 PostgreSQL 17（本機 127.0.0.1:7690）
@@ -477,6 +478,7 @@ erDiagram
 | `create_user.py` | 建立帳號（含第一位管理員）：`--username`、`--email` 必填，`--admin` 建立管理員，密碼以互動方式輸入；見 [建立第一位管理員](../README.md#4-建立第一位管理員) |
 | `evaluate_retrieval.py` | 以問答集評估檢索品質並比較相關性門檻（唯讀，可與後端同時執行；`--corpus` 改在暫存環境以指定文件建立知識庫），見 [校準相關性門檻](configuration.md#校準相關性門檻) |
 | `evaluate_answers.py` | 用指定的模型跑完整的研究迴圈，評估最後的回答（答案事實、引用、有沒有查知識庫、評分模型），每題可重跑多次看穩定度；在暫存環境以 `--corpus` 的文件建立知識庫，見 [評估最後的回答](configuration.md#校準相關性門檻) |
+| `evaluate_agent.py` | 用指定的模型跑代理題組：多步任務與建檔、子代理、追問、多輪對話與長期指示，評估任務完成度與代理行為（計畫、提問、委派、子任務說明是否自足）；在暫存環境建立知識庫與對話，見 [評估代理模式](configuration.md#校準相關性門檻) |
 | `reprocess_existing_docs.py` | 離線執行與「重建索引」相同的重建：重新擷取文字、替沒有摘要的文件生成摘要（既有摘要保留）、切塊並寫入索引。請先停止後端 |
 | `reset_faiss.py` | 刪除 `FAISS_INDEX_PATH`、`METADATA_PATH` 與 `BM25_INDEX_DIR` 指向的索引檔，再依 `rag_chunks` 重新計算（會先詢問確認） |
 | `docx_to_txt.py` | 把上傳目錄中的 `.docx` 轉成 `.txt` |

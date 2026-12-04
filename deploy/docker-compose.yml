@@ -1,7 +1,7 @@
 name: askmiao
 services:
   postgres:
-    image: postgres:17.9
+    image: postgres:17.12
     restart: unless-stopped
     environment:
       POSTGRES_DB: chatbot
@@ -48,7 +48,7 @@ services:
     networks:
       - askmiao-net
   searxng:
-    image: searxng/searxng:2026.11.30-ac80ddb03
+    image: searxng/searxng:2026.12.3-44427d4a8
     restart: unless-stopped
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET is required}

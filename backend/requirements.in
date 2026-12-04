@@ -17,7 +17,7 @@ jieba
 filelock
 langchain-core
 langchain-text-splitters
-anthropic<2
+anthropic
 httpx
 pypdf
 pymupdf

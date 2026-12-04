@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **9.1.1**（從 9.1.0 升級見 [升級指南](upgrading.md#從-910-升級到-911)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **10.0.0**（從 9.1.1 升級見 [升級指南](upgrading.md#從-911-升級到-1000)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -29,14 +29,14 @@
 
 - **來源**：後端從 `backend/.env` 讀取設定（與啟動目錄無關），行程環境變數優先於 `.env`。不認得的鍵會被忽略，所以已移除的舊設定留在 `.env` 中不會出錯。
 - **必填設定沒有預設值**：缺少任一項時，後端在啟動時就以 `Field required` 錯誤結束，並列出缺少的欄位。
-- **數值範圍與格式**：`CONVERSATION_HISTORY_MESSAGES ≥ 0`、`RRF_K ≥ 1`、`0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`，`LOGIN_MAX_FAILURES_PER_ACCOUNT`、`LOGIN_MAX_FAILURES_PER_ADDRESS`、`LOGIN_FAILURE_WINDOW_SECONDS`、`LOGIN_LOCKOUT_SECONDS` 都須 ≥ 1，`OLLAMA_NUM_CTX` 與 `RERANKER_OPENVINO_MAX_LENGTH` 有設定時也須 ≥ 1，`TOOL_SECRETS_KEY` 必須是有效的 Fernet 金鑰；超出範圍或格式不符同樣無法啟動。
+- **數值範圍與格式**：`CONVERSATION_HISTORY_MESSAGES ≥ 0`、`RRF_K ≥ 1`、`TOP_K`、`RERANK_TOP_K`、`FINAL_K`、`CHUNK_SIZE` 都須 ≥ 1、`CHUNK_OVERLAP ≥ 0`、`0 ≤ RERANK_WEIGHT ≤ 1`、`0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`、`0 ≤ RERANK_BEST_RELEVANCE_THRESHOLD ≤ 1`，`LOGIN_MAX_FAILURES_PER_ACCOUNT`、`LOGIN_MAX_FAILURES_PER_ADDRESS`、`LOGIN_FAILURE_WINDOW_SECONDS`、`LOGIN_LOCKOUT_SECONDS` 都須 ≥ 1，`OLLAMA_NUM_CTX` 與 `RERANKER_OPENVINO_MAX_LENGTH` 有設定時也須 ≥ 1，`TOOL_SECRETS_KEY` 必須是有效的 Fernet 金鑰；超出範圍或格式不符同樣無法啟動。
 - **布林值**：`true` / `false`、`1` / `0`、`yes` / `no` 都可以。
 - **相對路徑**：`DATA_DIR`、`UPLOAD_DIR`、`FAISS_INDEX_PATH`、`BM25_INDEX_DIR`、`METADATA_PATH`、`HF_HOME`、`HF_HUB_CACHE`、`SENTENCE_TRANSFORMERS_HOME`、`DOMAIN_PROFILE_PATH`、`JIEBA_DICTIONARY`、`SKILLS_DIR`、`LOG_DIR` 的相對路徑一律以 `backend/` 為基準。`DATABASE_URL` 不在此列，SQLite 的相對路徑依啟動目錄而定。
 - **程式預設值與範本值**：下表的「程式預設值」是 `.env` 未設定時的值；「範本值」是 `backend/.env.example` 建議的值，兩者不同時以你的 `.env` 為準。
 
 ## 必填設定
 
-下列 20 個設定沒有預設值，缺少任一項後端就無法啟動；`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`。
+下列 27 個設定沒有預設值，缺少任一項後端就無法啟動；`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`。
 
 | 變數 | 範本值 | 說明 |
 |---|---|---|
@@ -59,6 +59,13 @@
 | `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | 讀過知識庫後停用聯網工具 |
 | `RRF_K` | `60` | RRF 融合常數 |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | 重排機率門檻 |
+| `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | 查無下限 |
+| `TOP_K` | `30` | 向量與 BM25 各自取回的候選數 |
+| `RERANK_TOP_K` | `20` | 送進重排的候選數 |
+| `RERANK_WEIGHT` | `0.85` | 排序時重排機率的權重 |
+| `FINAL_K` | `8` | 通過門檻後最多保留的片段數 |
+| `CHUNK_SIZE` | `300` | 切塊長度（字元） |
+| `CHUNK_OVERLAP` | `100` | 相鄰片段的重疊字元數 |
 | `DOMAIN_PROFILE_PATH` | `config/domain_profile.json` | 領域設定檔路徑 |
 | `SKILLS_DIR` | `data/skills` | Agent Skills 的技能檔案目錄，見 [儲存路徑與上傳](#儲存路徑與上傳) |
 
@@ -97,7 +104,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（9.1.1） |
+| 供應商 | 預先帶入的模型（10.0.0） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -184,27 +191,28 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 以 `deploy/` 部署時，compose 會一起啟動 `searxng` 容器，只接在內部網路；`deploy/gen-env.sh` 會產生 `SEARXNG_SECRET` 並設定 `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`。不用 Docker 開發時，用同一份設定檔在本機啟動 SearXNG（映像版本與 `deploy/docker-compose.yml` 相同）：
 
 ```powershell
-docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<openssl rand -hex 32 產生的值> searxng/searxng:2026.11.30-ac80ddb03
+docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<openssl rand -hex 32 產生的值> searxng/searxng:2026.12.3-44427d4a8
 ```
 
 不需要聯網時改設 `ENABLE_WEB_SEARCH=false`，就不必啟動 SearXNG。
 
 ## 檢索、重排與切塊
 
-每次檢索的流程：向量與 BM25 各取 `TOP_K` 筆 → RRF 融合取前 `RERANK_TOP_K` 筆（加上網址、貼文 ID、日期與 @帳號的精確比對結果）→ Cross-Encoder 重排 → 套用 `RERANK_RELEVANCE_THRESHOLD` → 取前 `FINAL_K` 筆。
+每次檢索的流程：向量與 BM25 各取 `TOP_K` 筆 → RRF 融合取前 `RERANK_TOP_K` 筆（加上網址、貼文 ID、日期與 @帳號的精確比對結果）→ Cross-Encoder 重排 → 最高的重排機率低於 `RERANK_BEST_RELEVANCE_THRESHOLD` 時整次查無資料，否則套用 `RERANK_RELEVANCE_THRESHOLD` → 取前 `FINAL_K` 筆。
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
 | `EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 同左 | 嵌入模型；更換後向量維度不同時，舊索引改名為 `*.mismatch.bak` 並依資料庫片段重新計算 |
 | `RERANKER_MODEL` | `BAAI/bge-reranker-base` | 同左 | Cross-Encoder 重排模型，必要元件，載入失敗時後端無法啟動；以文件為主的部署可評估 `BAAI/bge-reranker-v2-m3`（反例拒絕好得多，但重排慢約 3 倍、短貼文排序較差，門檻約 0.01），比較見 [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation.md#5-重排模型比較維持-bge-reranker-base) |
-| `TOP_K` | `30` | `30` | 向量與 BM25 各自取回的候選數 |
+| `TOP_K` | —（必填，≥ 1） | `30` | 向量與 BM25 各自取回的候選數 |
 | `RRF_K` | —（必填，≥ 1） | `60` | RRF 分數 = Σ 1 / (`RRF_K` + 名次)，名次從 1 起算 |
-| `RERANK_TOP_K` | `50` | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字）。範本值 20 是以正式機的 CPU 重排量測後選的，30 沒有讓答案變好，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
-| `RERANK_WEIGHT` | `0.85` | `0.85` | 排序用混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數；不影響門檻判斷 |
+| `RERANK_TOP_K` | —（必填，≥ 1） | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字）。範本值 20 是以正式機的 CPU 重排量測後選的，30 沒有讓答案變好，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
+| `RERANK_WEIGHT` | —（必填，0~1） | `0.85` | 排序用混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數；不影響門檻判斷 |
 | `RERANK_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.02` | 重排機率低於此值的片段視為無關；精確比對到網址或貼文 ID 者不受限制；全部被濾掉時回報「知識庫中查無相關資料」 |
-| `FINAL_K` | `8` | `8` | 通過門檻後最多保留的片段數 |
-| `CHUNK_SIZE` | `800` | `300` | 切塊長度（字元）；修改後需重建索引才會套用到既有文件 |
-| `CHUNK_OVERLAP` | `150` | `100` | 相鄰片段的重疊字元數；量過 50，文件 hit@1 與候選召回都比 100 差，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
+| `RERANK_BEST_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.065` | 查無下限：一次檢索中最高的重排機率低於此值時，整次回報「知識庫中查無相關資料」，只留精確比對到網址或貼文 ID 的片段；最高分達到下限時，其餘片段照常依 `RERANK_RELEVANCE_THRESHOLD` 篩選。用來攔下知識庫明顯沒有的查詢（例如一家外部公司），不把不相關的片段交給模型，`BLOCK_WEB_TOOLS_AFTER_KB=true` 時這次搜尋也不會擋掉後續的聯網；設成與 `RERANK_RELEVANCE_THRESHOLD` 相同就等於關閉。任何高於門檻的下限都會擋掉一些排第 1 的正解，範本值 0.065 在評估中模型實際送出的正例查詢裡擋掉約 1.5%。範本值的依據與代價見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限) |
+| `FINAL_K` | —（必填，≥ 1） | `8` | 通過門檻後最多保留的片段數；`search_knowledge_base` 預設回傳 5 筆，模型指定更多時以此為上限 |
+| `CHUNK_SIZE` | —（必填，≥ 1） | `300` | 切塊長度（字元）；修改後需重建索引才會套用到既有文件。量過 200 到 800 字，300 字的檢索指標最好，800 字時有些片段超過重排長度上限，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續檢索參數改為必填) |
+| `CHUNK_OVERLAP` | —（必填，≥ 0） | `100` | 相鄰片段的重疊字元數；量過 50，文件 hit@1 與候選召回都比 100 差，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
 | `DOMAIN_PROFILE_PATH` | —（必填） | `config/domain_profile.json` | 領域設定檔，格式見 [領域設定檔](#領域設定檔) |
 | `JIEBA_DICTIONARY` | 空 | 註解範例 | 替換 jieba 主詞典，例如繁體較友善的 [`dict.txt.big`](https://raw.githubusercontent.com/fxsjy/jieba/master/extra_dict/dict.txt.big)；檔案不存在時無法啟動，變更後 BM25 索引自動重建 |
 
@@ -218,9 +226,9 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `FORCE_CPU` | `true` | `true` | 即使有 CUDA 也使用 CPU；CPU 模式的 PyTorch 執行緒數為 min(16, CPU 核心數) |
 | `USE_FP16_QUANTIZATION` | `false` | `false` | 只在 CUDA 上生效：嵌入與重排模型改用 FP16 |
 | `RERANKER_OPENVINO_DEVICE` | 空 | 註解範例 | 重排改用 OpenVINO 執行的裝置（`GPU`、`CPU`，Intel 內顯填 `GPU`）；留空使用 PyTorch。不支援 `NPU`（編譯失敗、無法啟動）。啟用後只載入重排模型的 tokenizer，不載入 PyTorch 模型。首次啟動會把模型轉成 OpenVINO IR，存在 `DATA_DIR/openvino_cache`，約需 10～30 秒，機器忙碌時可能要數分鐘。IR 檔名含模型檔案的指紋，模型更新後會自動重新轉換。每次依實際候選數送出 1～`RERANK_TOP_K` 組。GPU 以 FP16 推論，機率與 PyTorch 相差 0.01 以內、排名相同。Intel Core Ultra 7 155U 實測每 50 組：GPU 約 1.5～2.8 秒（視機器溫度與負載），CPU 約 7.6 秒，PyTorch CPU 約 13 秒；這些是每組都補到 256 時量的，改成每批補齊到最長的一組後，同一台的 CPU 約快兩成、GPU 約快一成五。GPU 每遇到一種新的候選數，第一次要多花約 0.3 秒編譯；編譯結果會快取在同一個資料夾，重新啟動後會比較快。轉換與編譯前會關閉 OpenVINO 的用量回報：在使用者家目錄寫入拒絕的同意檔（Linux 為 `~/intel/openvino_telemetry`），同一帳號下其他 OpenVINO 工具的回報也會一起關掉；寫不進去時記警告、照常啟動 |
-| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度上限。每批補齊到該批最長的一組，超過上限截斷；不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗 |
+| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度上限。每批補齊到該批最長的一組，超過上限截斷；不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗。範本的註解範例是 512：300 字的片段加上檔名與章節路徑，檢索文字最長約 255 個 token，加上查詢就會超過 256 |
 | `GPU_BATCH_SIZE` | `128` | `128` | GPU 嵌入批次大小 |
-| `CPU_BATCH_SIZE` | `64` | `32` | CPU 嵌入批次大小 |
+| `CPU_BATCH_SIZE` | `32` | `32` | CPU 嵌入批次大小 |
 | `USE_FAISS_GPU` | `false` | `false` | FAISS 使用 GPU（需安裝 `faiss-gpu`，初始化失敗時退回 CPU） |
 | `FAISS_GPU_DEVICE` | `0` | `0` | FAISS 使用的 GPU 編號 |
 | `FAISS_GPU_TEMP_MEMORY` | `2147483648` | 同左 | FAISS GPU 暫存記憶體（位元組，預設 2 GiB） |
@@ -247,7 +255,7 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `FAISS_INDEX_PATH` | `data/faiss_index.bin` | 同左 | FAISS 向量索引（`IndexIDMap2`，以 chunk_id 為 id） |
 | `BM25_INDEX_DIR` | `data/bm25_index` | 同左 | Whoosh BM25 索引目錄（含 `tokenizer_signature.json`） |
 | `METADATA_PATH` | `data/index_metadata.json` | 同左 | 索引中繼資料（JSON），例如最後重建時間 |
-| `MAX_FILE_SIZE_MB` | `50` | `10` | 知識庫單一上傳檔大小上限（MB）；也決定上傳請求的本文上限，見 [資源上限](#資源上限)。以 `deploy/` 的 Docker Compose 部署時，nginx 只接受 120 MiB 以內的請求本文，此值大於 11 時超過 120 MiB 的上傳會先被 nginx 以 `413` 拒絕，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv) |
+| `MAX_FILE_SIZE_MB` | `10` | `10` | 知識庫單一上傳檔大小上限（MB）；也決定上傳請求的本文上限，見 [資源上限](#資源上限)。以 `deploy/` 的 Docker Compose 部署時，nginx 只接受 120 MiB 以內的請求本文，此值大於 11 時超過 120 MiB 的上傳會先被 nginx 以 `413` 拒絕，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv) |
 | `UPLOADS_WATCHER_INTERVAL` | `30` | `30` | 背景檢查上傳檔是否遺失的間隔秒數；檔案遺失只記一次警告，不會刪除任何資料 |
 
 ## 資料庫
@@ -364,10 +372,10 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `ALLOWED_ORIGINS` | `http://localhost:3001,https://localhost:3001,http://127.0.0.1:3001,https://127.0.0.1:3001` | `http://localhost:3001,https://localhost:3001` | CORS 允許的來源（逗號分隔，允許攜帶 Cookie） |
+| `ALLOWED_ORIGINS` | `http://localhost:3001,https://localhost:3001` | 同左 | CORS 允許的來源（逗號分隔，允許攜帶 Cookie） |
 | `DEVTUNNEL_URL` | 空 | 空 | 額外加入 CORS 白名單的一個來源，例如 Dev Tunnels 網址 |
 | `RATE_LIMIT_ENABLED` | `true` | `true` | 是否啟用速率限制 |
-| `RATE_LIMIT_PER_MINUTE` | `60` | `60` | 每個來源 IP 在 60 秒內的請求上限，超過回傳 `429` 與 `Retry-After` |
+| `RATE_LIMIT_PER_MINUTE` | `300` | `300` | 每個來源 IP 在 60 秒內的請求上限，超過回傳 `429` 與 `Retry-After`；每頁載入會呼叫 6～10 個 API，設得太低時正常瀏覽也會收到 `429` |
 | `FORWARDED_ALLOW_IPS` | 空 | 註解範例 `127.0.0.1` | 反向代理的位址，後端信任這些位址送來的 `X-Forwarded-For`（交給 uvicorn 的 `forwarded_allow_ips`）；未設定時 uvicorn 不處理代理標頭 |
 
 > [!NOTE]
@@ -474,6 +482,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_TOOL_RESULT_CHARS` | 20,000 字元 | 每次工具呼叫的結果放進模型脈絡前的上限，超過的部分截斷 |
 | `MAX_AGENT_TURNS` | 30 | 代理模式最多呼叫模型幾輪，用完後請模型回報進度 |
 | `MAX_RESEARCH_KNOWLEDGE_SEARCHES`、`MAX_RESEARCH_WEB_SEARCHES`、`MAX_RESEARCH_TURNS` | 6 次、4 次、12 輪 | 查證模式每次提問最多查幾次知識庫、搜尋幾次網路、呼叫模型幾輪；任一項用完就請模型以已取得的資料作答。重複的網路搜尋回傳先前的結果，但仍計入次數 |
+| `MAX_AGENT_KNOWLEDGE_SEARCHES`、`MAX_AGENT_KNOWLEDGE_MISSES` | 12 次、8 次 | 代理模式每次提問（主代理與每個子代理各自計算）最多呼叫知識庫工具幾次，以及 `search_knowledge_base` 累計幾次查無資料後停止查知識庫。停止只停知識庫，其他工具照常，見 [Agent 與工具](agent.md) |
 | `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 字元 | 代理模式中所有工具結果合計的上限，超過時從最舊的換成一行說明 |
 | `MAX_PLAN_STEPS` | 12 | 代理模式計畫最多幾步 |
 | `MAX_PLAN_STEP_CHARS` | 120 字元 | 計畫每一步的長度上限 |
@@ -662,6 +671,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 
 3. **判讀結果**：報表列出目前門檻的 MRR、hit@k、recall@k 與反例拒絕率，並以同一次重排結果比較每個候選門檻；有標註原文片段時另列片段層級的 precision@k、nDCG@k、recall@k、MRR 與候選召回。門檻越高，反例拒絕率越高，但正例命中率可能下降；選擇在兩者間取得平衡的值。候選召回低代表正解沒有進入重排（檢查 BM25 斷詞或調高 `TOP_K`），候選召回高但排名差則是重排模型的判斷問題。
 4. **套用**：把選定的值寫進 `.env` 的 `RERANK_RELEVANCE_THRESHOLD`，重新啟動後端。
+5. **查無下限**：`RERANK_BEST_RELEVANCE_THRESHOLD` 只在一次檢索的最高分也很低時才作用，所以正例受到的影響比調高門檻小。要比較不同的下限，在命令前以環境變數覆寫（行程環境變數優先於 `.env`），例如 `RERANK_BEST_RELEVANCE_THRESHOLD=0.1 python scripts/evaluate_retrieval.py --golden eval/retrieval_golden.jsonl --k 1 3 5`，比較反例拒絕率與 hit@k；報表開頭會列出這次用的下限。
 
 其他選項：`--min-mrr 0.6` 或 `--min-passage-ndcg 0.8` 在指標未達標時以結束碼 1 結束，適合放進 CI；`--output report.json` 輸出完整結果。
 
@@ -684,6 +694,33 @@ python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_gol
 評估上網的行為時，`.env` 或環境變數要有 `WEB_SEARCH_ENDPOINT`（SearXNG 的 `/search` 網址），改用網路題組 `eval/answer_web_golden.jsonl` 並設 `--allow-web true`；要讓模型先查知識庫、查不到再上網，`--block-web-after-kb` 設為 `false`。網路題的結果會隨搜尋引擎變動，請在同一次執行中比較改動前後。
 
 `--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。報表另外列出耗時與輪數的最大值、第一個字出現的時間、網路搜尋與重複搜尋的次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例；後者也會列出句子，用到計算的句子同樣會被列出，請人工判斷。報表的「時過時不過」代表同一題重跑結果不一致，數字、期限這類硬事實建議跑 10 次以上再下結論。
+
+**評估代理模式**：`scripts/evaluate_agent.py` 用同樣的方式建立知識庫，跑 `eval/agent_golden.jsonl` 的代理題組。題型有：
+- 需要計畫與建檔的多步任務、適合交給子代理的比較、資訊不足要追問的請求；
+- 應該直接回答的問題與閒聊、知識庫沒有的任務；
+- 多輪對話（第二問接著第一問），以及搭配組織或個人指示的題目。
+
+每題在暫存資料庫建立一個對話，所以能測對話檔案工具。模型呼叫 `ask_user` 時，依題目的 `answers` 依序回答，沒有寫就回答「沒有其他補充，請依你的判斷繼續。」；需要核准的工具一律核准。
+
+一題要通過，必須：
+- 題目 `expect` 列出的檢查都符合：答案或檔案中的事實、檔案格式、不該用工具、不該建檔、指示有沒有照做、有沒有引用；
+- 評分模型依 `rubric` 判定完成任務（知識庫沒有的任務要判定為查不到）。評分模型也看得到助理引用的原文，評分重點以外的細節能在其中找到就不扣分。
+
+報表另外列出：
+- 計畫與提問是否符合預期、委派題有沒有委派；
+- 交給子代理的任務說明是否自足，由評分模型逐一判斷；
+- 多輪第二問有沒有查知識庫與引用、回答結尾自列參考來源的比例；
+- 輪數、工具呼叫與重複的知識庫查詢。
+
+參數與 `evaluate_answers.py` 相同，`--mode` 通常用 `agent`，`--only` 比對題目的名稱：
+
+```bash
+python scripts/evaluate_agent.py --corpus eval/corpus --golden eval/agent_golden.jsonl \
+  --provider vllm --api-base http://<vLLM 主機>:8000/v1 --model <模型名稱> \
+  --mode agent --reasoning-effort medium --runs 3 --concurrency 2 \
+  --allow-web true --block-web-after-kb false \
+  --judge-model <模型名稱> --judge-reasoning-effort low --output agent.json
+```
 
 ## 前端環境變數
 

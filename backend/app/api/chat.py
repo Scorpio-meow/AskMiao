@@ -172,7 +172,7 @@ async def send_message(
                         collected_tokens += data.get("content", "")
                         yield f"event: token\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
                     elif ev == "answer_reset":
-                        collected_tokens = ""
+                        collected_tokens = data.get("content", "")
                         yield f"event: answer_reset\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
                     elif ev == "sources":
                         collected_sources = data.get("sources", [])

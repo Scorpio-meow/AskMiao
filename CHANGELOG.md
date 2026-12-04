@@ -6,6 +6,7 @@
 
 | 版本 | 發行日期 | 重點 |
 |---|---|---|
+| [10.0.0](#1000---2026-12-04) | 2026-12-04 | 新增查無下限，知識庫明顯沒有的查詢直接回報查無；代理模式查不到時不再一直查；引用編號從 [1] 起連續；六個檢索設定改為必填；前後端套件全部更新，Claude 連線改用 API 版本 2026-10-21 |
 | [9.1.1](#911---2026-12-02) | 2026-12-02 | OCR 與文件摘要的模型呼叫加上總時限，不再卡住十幾分鐘或存下重複文字；重建索引的確認改在按鈕旁，等太久時不再顯示失敗 |
 | [9.1.0](#910---2026-12-02) | 2026-12-02 | 檢索文字帶上檔名與章節路徑，PDF 引用顯示頁碼；蓋了文字章的掃描 PDF 也做 OCR；斜線與民國年日期比對得到，統計工具不再重複計算 |
 | [9.0.1](#901---2026-12-01) | 2026-12-01 | AI 工具頁的內建工具參數改取自後端，與實際上限一致；工具清單載入失敗時顯示錯誤與重試 |
@@ -61,6 +62,47 @@
 ---
 
 ## [Unreleased]
+
+## [10.0.0] - 2026-12-04
+
+> [!IMPORTANT]
+> 新增 7 個必填設定，`.env` 必須調整，否則後端無法啟動。請依 [升級指南](docs/upgrading.md#從-911-升級到-1000) 處理：
+>
+> 1. 加上查無下限 `RERANK_BEST_RELEVANCE_THRESHOLD=0.065`。
+> 2. 確認 `.env` 有 `TOP_K`、`RERANK_TOP_K`、`FINAL_K`、`RERANK_WEIGHT`、`CHUNK_SIZE`、`CHUNK_OVERLAP`，以範本或 `deploy/gen-env.sh` 產生的 `.env` 都已經有。之前沒寫 `CHUNK_SIZE`、`CHUNK_OVERLAP` 的部署，補上範本值後要重建一次索引。
+> 3. `RATE_LIMIT_PER_MINUTE`、`MAX_FILE_SIZE_MB`、`CPU_BATCH_SIZE`、`ALLOWED_ORIGINS` 的程式預設值改變，沒寫在 `.env` 又想維持原本行為的部署，請明確寫上舊值。
+
+### Added
+
+- **查無下限 `RERANK_BEST_RELEVANCE_THRESHOLD`（必填）**：一次知識庫檢索中最高的重排機率低於此值時，整次回報「知識庫中查無相關資料」，不把分數很低的片段交給模型。開啟 `BLOCK_WEB_TOOLS_AFTER_KB` 時，查詢知識庫明顯沒有的內容（例如一家外部公司）就不會擋掉後續的聯網；模型換個說法再查、而最高分達到下限時，仍會觸發阻擋。精確比對到網址或貼文 ID 的片段不受影響；最高分達到下限時，其餘片段照常依 `RERANK_RELEVANCE_THRESHOLD` 篩選。範本值 0.065。任何高於門檻的下限都會擋掉一些排第 1 的正解：以評估中模型實際送出的查詢量測，0.065 擋掉約 1.5% 的正例查詢，依據見 [ADR-0009](docs/adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限)。領域相近、答案在網路上的問題（例如勞動法規）仍會被擋，這個下限不處理。升級時須在 `.env` 加上這一行，否則後端無法啟動；設成與 `RERANK_RELEVANCE_THRESHOLD` 相同就等於關閉。
+- `GET /api/admin/rag-config` 多回傳 `rerank_best_relevance_threshold`；`scripts/evaluate_retrieval.py` 的報表列出這次用的查無下限。
+- **代理模式評估**：`scripts/evaluate_agent.py` 與 28 題的 `eval/agent_golden.jsonl`，涵蓋需要計畫與建檔的多步任務、子代理、追問、多輪對話與組織或個人指示。每題在暫存資料庫建立對話，模擬使用者回答 `ask_user`，評估任務完成度與代理的行為（計畫、提問、委派、交給子代理的說明是否自足、輪數）。用法見 [設定說明](docs/configuration.md#校準相關性門檻)。
+- 評估腳本（`evaluate_retrieval.py`、`evaluate_answers.py`、`evaluate_agent.py`）開始時印出實際生效的檢索設定，並寫進輸出檔的 `retrieval_settings`。評估讀的是本機 `.env`，之前從輸出檔看不出用了幾筆重排候選與多長的重排長度上限。
+
+### Changed
+
+- **查證、代理與子代理的提示詞改寫**：規則各寫一處，三種模式共用「根據與查不到時」「引用」「資料安全」；網路規則併進查詢步驟；查不到時第一句就明說；代理模式加上什麼時候停、什麼時候問使用者、怎麼交給子代理；子代理知道自己看不到對話、最多幾輪。剩餘額度與強制作答的系統訊息尾端加上引用提醒。查證模式回答中查無出處的數字減少（384 次中由 16 次降到 7 到 11 次），代理模式回答知識庫問題的通過題數由 178 升到 188（192 題，各跑 1 次）。依據與量測見 [ADR-0010](docs/adr/0010-prompt-rewrite-citation-renumbering-and-agent-evaluation.md)。
+- **引用編號從 [1] 起連續**：回答完成後，依第一次出現的順序把 [n] 重新編號，回答文字、`sources_detail` 的 `citation` 與儲存的回答一致；不再出現沒有 [1]、從 [6] 開始的回答。編號有變時，`answer_reset` 帶著整段改號後的答案（`content`），前端一次換掉已顯示的文字。
+- **代理模式的計畫會收尾**：`update_plan` 的說明寫明一步就能完成的請求不要列計畫、最後一步做完先標成完成再回報；計畫還沒做完時，每輪剩餘額度後面附上「計畫目前完成 x/y 步」。任務結束後畫面不再常停在「0/3、第一步進行中」。
+- **代理模式查不到時不再一直查**：知識庫累計 8 次查無資料，或知識庫工具合計呼叫 12 次之後，就不能再查知識庫（`MAX_AGENT_KNOWLEDGE_MISSES`、`MAX_AGENT_KNOWLEDGE_SEARCHES`）。停止只停知識庫查詢，任務照常可以建檔與回報；已被告知停止還要查，才請模型直接回報。子代理各自計算，主代理停止後交出去的子代理也不能查知識庫。停止之前送給模型的內容不變；以改動前的評估模擬，有答案的題目沒有一次走到門檻。以 7 次門檻的版本實測，代理題組的「查無的辦法」跑 10 次，最多輪數由 19 降到 13；採用版實測「發票抬頭要打哪個統編」10 次都沒走到門檻、10/10 通過，見 [ADR-0011](docs/adr/0011-agent-knowledge-search-guard.md)。
+- 子代理每輪工具結果後面也附上還能呼叫幾輪。
+- 走 vLLM 時，額度用完後的強制作答保留工具宣告並送 `tool_choice: "none"`，提示前綴和前幾輪相同，可以沿用前綴快取。
+- **六個檢索設定改為必填**：`TOP_K`、`RERANK_TOP_K`、`FINAL_K`、`RERANK_WEIGHT`、`CHUNK_SIZE`、`CHUNK_OVERLAP` 不再有程式預設值，並檢查數值範圍。原本有三個程式預設值和範本不同（`CHUNK_SIZE` 800、`CHUNK_OVERLAP` 150、`RERANK_TOP_K` 50），`.env` 漏寫時會靜靜套用：在評估語料上，800 字切塊的 MRR 是 0.898，300 字是 0.950。範本值不變，量測見 [ADR-0009](docs/adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續檢索參數改為必填)。升級時須確認 `.env` 有這六行，否則後端無法啟動。
+- 其他程式預設值改成和範本一致：`CPU_BATCH_SIZE` 32、`MAX_FILE_SIZE_MB` 10、`ALLOWED_ORIGINS` 只含 `localhost` 的兩個來源。`RATE_LIMIT_PER_MINUTE` 的範本與程式預設都由 60 改為 300：每頁載入會呼叫 6～10 個 API，60 次會讓管理員正常瀏覽也收到 `429`。
+- `.env.example` 中 OpenVINO 重排的註解範例改為 `CPU` 與長度 512：檢索文字加上檔名與章節路徑後，300 字的片段最長約 255 個 token，加上查詢就超過 256。
+- 前端映像改用 `nginx:1.30-alpine`（1.27 已於 2025-06 停止支援），資料庫映像改為 `postgres:17.12`，CI 的 Bun 改為 1.4.5。
+- 相依套件更新：後端套件全部升到最新的穩定版，例如 fastapi 0.165.1、starlette 1.10.0、cryptography 51.0.1、pypdf 7.2.0、sqlalchemy 2.1.9、langchain-core 1.9.0，以及 torch 2.15.0、transformers 5.26.0、sentence-transformers 6.3.0、OpenVINO 2026.5.0、faiss-cpu 1.16.0、PyMuPDF 2.2。升級前後以評估語料比對：片段與查詢的向量、173 題的重排機率與排序都相同（OpenVINO 用既有與重新轉換的模型各比一次，PyTorch 重排比 60 題），兩個門檻的判斷沒有改變；PyMuPDF 2.2 與 pypdf 7.2.0 擷取的 PDF 文字和舊版逐字相同。PyMuPDF 2.x 會多裝 onnxruntime 等 6 個套件，但匯入 PyMuPDF 時不會載入。mpmath 與 uuid-utils 受 sympy、langchain 的版本限制，停在 1.3.0 與 0.20.0。前端套件全部升到最新版，包括 vitest 5；建置時改用 Node 內建的 zlib 產生 gzip 檔，移除 2022 年後就沒有更新的 `vite-plugin-compression`，產生的檔案相同；拿掉已經沒有套件用到的 `cosmiconfig` 版本覆寫。SearXNG 映像改為 `2026.12.3-44427d4a8`。`pytest.ini` 明確設定 pytest-asyncio 的 fixture 迴圈範圍。
+- **Claude 連線改用 API 版本 2026-10-21**：`anthropic` 套件升到 2.17.0，送出的 `anthropic-version` 由 2023-06-01 改為 2026-10-21。這個版本不接受 `temperature`、`top_p`、`top_k`，助理端 `document` 區塊與使用者端帶 `citations` 的文字，AskMiao 都沒有送。新版 SDK 改以 `Authorization: Bearer` 送 API 金鑰，後端在送出前改回 `X-Api-Key`，所以 Foundry 與 Anthropic 前面的閘道都不用改設定。
+
+### Fixed
+
+- 檢索文件的流程圖不再寫日期比對免檢相關性門檻；9.1.0 起只有網址與貼文 ID 的比對結果免檢。
+
+### Security
+
+- `react-router` 7.18.4 → 7.18.7，修正 GHSA-2rq8-3rm6-2w8f 與 GHSA-qhgm-jj2j-75wj。兩者影響伺服器端渲染與 turbo-stream 反序列化，本專案是只在瀏覽器執行的單頁應用，應該沒有受影響。
+- 開發工具：`cross-spawn` 7.0.6 → 7.1.0（GHSA-ghv9-86vm-4v8m、GHSA-m6qr-m48x-3xhh，Windows 上執行批次檔時的命令與參數注入）、`minimatch` 隨 eslint 更新（GHSA-g3hv-75wg-m249、GHSA-c859-jr93-m5j4）。兩者不會進正式映像。
+- Claude 連線與「從 API 取得模型」沒有 API 金鑰時直接回報錯誤。之前 Anthropic SDK 會改用後端主機上的憑證（例如 `ANTHROPIC_API_KEY` 環境變數或 `ant auth login` 的設定檔），送到使用者填的 API 位址，任何登入的帳號都能藉此取得後端主機的金鑰。
 
 ## [9.1.1] - 2026-12-02
 

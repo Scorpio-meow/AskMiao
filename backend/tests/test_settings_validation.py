@@ -38,3 +38,16 @@ def test_web_search_endpoint_is_required_only_when_web_search_is_enabled(value):
 def test_web_search_endpoint_must_be_an_http_url(value):
     with pytest.raises(ValidationError, match="WEB_SEARCH_ENDPOINT"):
         Settings(ENABLE_WEB_SEARCH=True, WEB_SEARCH_ENDPOINT=value)
+RETRIEVAL_SETTINGS = ("TOP_K", "RERANK_TOP_K", "FINAL_K", "RERANK_WEIGHT", "CHUNK_SIZE", "CHUNK_OVERLAP")
+@pytest.mark.parametrize("name", RETRIEVAL_SETTINGS)
+def test_retrieval_settings_have_no_default(name, monkeypatch):
+    monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None)
+@pytest.mark.parametrize(("name", "value"), [
+    ("TOP_K", 0), ("RERANK_TOP_K", 0), ("FINAL_K", 0), ("CHUNK_SIZE", 0),
+    ("CHUNK_OVERLAP", -1), ("RERANK_WEIGHT", -0.1), ("RERANK_WEIGHT", 1.1),
+])
+def test_retrieval_settings_reject_out_of_range_values(name, value):
+    with pytest.raises(ValidationError, match=name):
+        Settings(**{name: value})

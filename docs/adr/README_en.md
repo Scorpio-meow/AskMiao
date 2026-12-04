@@ -18,7 +18,9 @@ This directory records the major architectural decisions behind AskMiao: the pro
 | [ADR-0006](./0006-tool-call-approval_en.md) | In-Chat Approval for Tools with Side Effects | Accepted | 2026-09-27 | 4.0.0 | Custom API tools and MCP servers gain a `requires_approval` flag; the agent pauses before calling them until the asking user approves in the chat, and nothing runs on a timeout or without an approver; extends ADR-0003 and ADR-0004 |
 | [ADR-0007](./0007-han-ngram-bm25-and-passage-level-evaluation_en.md) | Han Unigram and Bigram Fields in BM25, Evaluated with a Chunk-Level Benchmark | Accepted | 2026-11-01 | 8.0.0 | BM25 indexes single Han characters and Han bigrams alongside jieba words, so chunks are still retrieved when jieba mis-segments; evaluation gains chunk-level metrics labelled with verbatim snippets and a built-in benchmark corpus, and records the tweaks that were tried and rejected; extends ADR-0003 |
 | [ADR-0008](./0008-answer-level-evaluation-and-search-guards_en.md) | Answer-Level Evaluation, a Knowledge-Base Search Limit in Research Mode, and Neighbouring Text | Accepted | 2026-11-13 | 8.13.0 | Grades the final answers by running the full research loop with a real model; research mode allows at most 6 knowledge-base searches per question and blocks repeated ones; knowledge-base results carry the neighbouring text; extends ADR-0003 and ADR-0007 |
-| [ADR-0009](./0009-section-headers-production-rerank-and-extraction-fixes_en.md) | Section Paths in the Search Text, the Production Rerank Candidate Count, and Extraction Fixes | Accepted | 2026-12-01 | 9.1.0 | Vector search, BM25, and the reranker see "file name > section path" plus the chunk; PDFs are chunked page by page with page numbers, and stamped scanned pages are OCR'd; dates share slash and ROC-year forms and are no longer pinned; measured with 114's settings, `RERANK_TOP_K=20` and an overlap of 100 stay; extends ADR-0005, ADR-0007, and ADR-0008 |
+| [ADR-0009](./0009-section-headers-production-rerank-and-extraction-fixes_en.md) | Section Paths in the Search Text, the Production Rerank Candidate Count, and Extraction Fixes | Accepted | 2026-12-01 | 9.1.0 | Vector search, BM25, and the reranker see "file name > section path" plus the chunk; PDFs are chunked page by page with page numbers, and stamped scanned pages are OCR'd; dates share slash and ROC-year forms and are no longer pinned; measured with 114's settings, `RERANK_TOP_K=20` and an overlap of 100 stay; follow-ups add a no-data floor of 0.065 and make six retrieval settings required; extends ADR-0005, ADR-0007, and ADR-0008 |
+| [ADR-0010](./0010-prompt-rewrite-citation-renumbering-and-agent-evaluation_en.md) | Prompt Rewrite for Research and Agent Modes, Citation Renumbering, and Agent Mode Evaluation | Accepted | 2026-12-03 | 10.0.0 | The research, agent, and subagent prompts are rewritten into shared sections where each rule is written once; citation numbers are renumbered from 1 in order of first use once the answer is complete; forced answers on vLLM keep the tool declarations; agent mode adds a plan progress reminder; adds an agent mode evaluation tool and question set; supplements ADR-0003 and ADR-0008 |
+| [ADR-0011](./0011-agent-knowledge-search-guard_en.md) | Knowledge-Base Search Guard in Agent Mode | Accepted | 2026-12-03 | 10.0.0 | After 8 knowledge-base searches that return nothing, or 12 knowledge-base tool calls in total, agent mode stops searching the knowledge base; only the searches stop, not the task; subagents count on their own; supplements ADR-0008 and ADR-0010 |
 
 ```mermaid
 flowchart LR
@@ -33,6 +35,10 @@ flowchart LR
     A3 -->|research loop extended| A8
     A5 -->|chunks gain section paths| A9["ADR-0009<br/>Section paths, rerank candidates, extraction fixes"]
     A8 -->|evaluation fixes and new questions| A9
+    A3 -->|citation numbers and research loop extended| A10["ADR-0010<br/>Prompt rewrite, citation renumbering, agent evaluation"]
+    A8 -->|agent mode evaluation extended| A10
+    A8 -->|limit for agent mode| A11["ADR-0011<br/>Agent mode search guard"]
+    A10 -->|open issue| A11
 ```
 
 ---

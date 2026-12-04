@@ -6,6 +6,11 @@
 
 ## Contents
 
+- [Upgrading from 9.1.1 to 10.0.0](#upgrading-from-911-to-1000)
+  - [New required settings and defaults](#new-required-settings-and-defaults)
+  - [API version of Claude connections](#api-version-of-claude-connections)
+  - [Image versions (`deploy/`)](#image-versions-deploy)
+  - [Rolling back to 9.1.1](#rolling-back-to-911)
 - [Upgrading from 9.1.0 to 9.1.1](#upgrading-from-910-to-911)
 - [Upgrading from 9.0.1 to 9.1.0](#upgrading-from-901-to-910)
   - [Steps](#steps)
@@ -44,6 +49,47 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 9.1.1 to 10.0.0
+
+For upgrading from 9.1.1 to 10.0.0 (2026-12-04); see the [CHANGELOG](../CHANGELOG_en.md#1000---2026-12-04) for the full list of changes. This release adds 7 required settings, and the backend does not start until `.env` has all of them; the database schema does not change.
+
+### New required settings and defaults
+
+1. Add the no-data floor `RERANK_BEST_RELEVANCE_THRESHOLD=0.065`. Setting it equal to `RERANK_RELEVANCE_THRESHOLD` turns it off; see [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md#follow-up-the-no-data-floor) for the reasoning and the cost.
+2. The following six retrieval settings are now required. A `.env` made from `backend/.env.example` or by `deploy/gen-env.sh` already has them; add the template values for any that are missing:
+
+   ```
+   TOP_K=30
+   RERANK_TOP_K=20
+   FINAL_K=8
+   RERANK_WEIGHT=0.85
+   CHUNK_SIZE=300
+   CHUNK_OVERLAP=100
+   ```
+
+   Deployments that left out `CHUNK_SIZE` and `CHUNK_OVERLAP` used the code defaults of 800 and 150. After adding the template values, run `POST /api/documents/rebuild-index` once as an admin so existing documents are chunked at the new length; to keep the old chunks, set 800 and 150 explicitly. Deployments that left out `RERANK_TOP_K` reranked 50 candidates per search, and searches get much faster at 20. See [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes_en.md#follow-up-retrieval-settings-become-required) for the measurements.
+3. These code defaults now match the template. Only deployments whose `.env` leaves them out are affected; to keep the old behavior, set the old value in `.env`:
+   - `RATE_LIMIT_PER_MINUTE`: 60 → 300.
+   - `MAX_FILE_SIZE_MB`: 50 → 10, so uploads over 10 MB are rejected.
+   - `CPU_BATCH_SIZE`: 64 → 32, which only affects indexing speed.
+   - `ALLOWED_ORIGINS`: no longer includes `http://127.0.0.1:3001` and `https://127.0.0.1:3001`.
+4. The template value of `RATE_LIMIT_PER_MINUTE` is now 300. Deployments with 60 in `.env` keep it; each page load calls 6 to 10 APIs, so change it to 300 if normal browsing often returns `429`.
+5. `SIMILARITY_THRESHOLD`, unused since 9.1.0, can be deleted; it is ignored if left in.
+
+### API version of Claude connections
+
+The `anthropic` package moves to 2.17.0, and Claude connections send API version 2026-10-21 instead of 2023-06-01. The requests AskMiao sends are not affected by that version's breaking changes; the API key is still sent in `X-Api-Key`, so connections to Foundry or to a gateway need no configuration change.
+
+### Image versions (`deploy/`)
+
+- The frontend image now uses `nginx:1.30-alpine` (1.27 is out of support); rebuilding `web` is enough.
+- The SearXNG image is now `2026.12.3-44427d4a8`; it is replaced when the services are recreated, and its settings file does not change.
+- The database image is now `postgres:17.12`. Minor upgrades within a major version need no dump and restore, and the existing volume is kept. Recreating only `searxng backend web`, as usual, leaves the database container as it is; to switch to the new image, also run `docker compose -p askmiao up -d --no-deps postgres`, which restarts the database briefly.
+
+### Rolling back to 9.1.1
+
+Switch back to the 9.1.1 code; it ignores the extra settings in `.env`. If the index was rebuilt during the upgrade because template values were added, the chunks keep the new length after rolling back, and nothing else needs doing. The database image can stay at 17.12 or go back to 17.9; minor versions of the same major version can be swapped directly.
 
 ## Upgrading from 9.1.0 to 9.1.1
 

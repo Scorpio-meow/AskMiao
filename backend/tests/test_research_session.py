@@ -22,14 +22,33 @@ def test_web_search_and_fetch_share_the_number_of_the_same_url():
 def test_cited_sources_follow_first_citation_order_and_ignore_unknown_numbers():
     session = ResearchSession(["問題"])
     session.record_tool_output("search_knowledge_base", kb_output((1, "a.pdf"), (2, "b.pdf"), (3, "c.pdf")))
-    cited = session.cited_sources("甲[2]。乙[1,2]。丙[3][1]。丁[9]。戊[1，3]、[2、3]")
-    assert [detail["citation"] for detail in cited] == [2, 1, 3]
+    cited = session.renumber_citations("甲[2]。乙[1,2]。丙[3][1]。丁[9]。戊[1，3]、[2、3]")[1]
     assert [detail["source"] for detail in cited] == ["b.pdf", "a.pdf", "c.pdf"]
+def test_cited_sources_ignore_markers_inside_code():
+    session = ResearchSession(["問題"])
+    session.record_tool_output("search_knowledge_base", kb_output((1, "a.pdf"), (2, "b.pdf")))
+    assert [detail["source"] for detail in session.renumber_citations("用 `rows[2]` 取值 [1]")[1]] == ["a.pdf"]
+def test_renumbered_citations_count_from_one_in_order_of_first_use():
+    session = ResearchSession(["問題"])
+    session.record_tool_output("search_knowledge_base", {"documents": [
+        {"chunk_id": chunk_id, "source": source, "chunk_index": 0, "score": 0.9, "content": content}
+        for chunk_id, source, content in ((1, "a.pdf", "甲 10 天"), (2, "b.pdf", "乙 20 天"), (3, "c.pdf", "丙 30 天"))
+    ]})
+    answer = "丙 30 天 [3]。乙 99 天 [2]。甲與丙 [1, 3]。`rows[2]`\n乙 [2][1]"
+    renumbered, sources, findings = session.renumber_citations(answer)
+    assert renumbered == "丙 30 天 [1]。乙 99 天 [2]。甲與丙 [3][1]。`rows[2]`\n乙 [2][3]"
+    assert [(detail["citation"], detail["source"]) for detail in sources] == [(1, "c.pdf"), (2, "b.pdf"), (3, "a.pdf")]
+    assert findings == [{"sentence": "乙 99 天。", "numbers": ["99"], "citations": [2]}]
+def test_renumbering_keeps_an_answer_that_already_counts_from_one():
+    session = ResearchSession(["問題"])
+    session.record_tool_output("search_knowledge_base", kb_output((1, "a.pdf"), (2, "b.pdf")))
+    assert session.renumber_citations("甲 [1]。乙 [2]。")[0] == "甲 [1]。乙 [2]。"
+    assert session.renumber_citations("沒有引用")[1:] == ([], [])
 def test_error_outputs_get_no_citations():
     session = ResearchSession(["問題"])
     output = {"error": "檢索知識庫時發生錯誤（錯誤代碼：abc）", "documents": []}
     session.record_tool_output("search_knowledge_base", output)
-    assert session.cited_sources("[1]") == []
+    assert session.renumber_citations("[1]")[1] == []
     assert not session.internal_data_read
 def test_strip_citations_removes_markers_only():
     assert strip_citations("依年資計算 [1][2]，另見 [3, 4]。第 [a] 項") == "依年資計算 ，另見 。第 [a] 項"
@@ -105,7 +124,7 @@ def test_branches_share_citations_but_keep_their_own_internal_data_flag():
     reader.record_tool_output("search_knowledge_base", kb_output((1, "a.pdf")))
     searcher.record_tool_output("web_search", {"query": "q", "results": [{"title": "新聞", "url": "https://example.com/a", "snippet": "內文"}]})
     assert reader.internal_data_read and not searcher.internal_data_read and not session.internal_data_read
-    assert [d["citation"] for d in session.cited_sources("[1][2]")] == [1, 2]
+    assert [d["citation"] for d in session.renumber_citations("[1][2]")[1]] == [1, 2]
     session.merge_branch(searcher)
     assert not session.internal_data_read
     session.merge_branch(reader)

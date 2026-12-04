@@ -27,8 +27,8 @@ def set_instructions(db: Session, user_id: Optional[int], content: str) -> str:
 def delete_user_instructions(db: Session, user_id: int) -> None:
     db.query(AgentInstruction).filter(AgentInstruction.user_id == user_id).delete(synchronize_session=False)
 def instructions_prompt(db: Session, user_id: Optional[int]) -> str:
-    organization = get_instructions(db, None)
-    personal = get_instructions(db, user_id) if user_id is not None else ""
+    return format_instructions(get_instructions(db, None), get_instructions(db, user_id) if user_id is not None else "")
+def format_instructions(organization: str, personal: str) -> str:
     parts = []
     if organization:
         parts.append(prompts.ORGANIZATION_INSTRUCTIONS.format(content=organization))

@@ -156,7 +156,7 @@ def test_search_passages_are_cited_and_unlock_the_links_they_contain():
     }]}
     session.record_tool_output("web_search", output)
     assert output["results"][0]["citation"] == 1
-    assert session.cited_sources("答案 [1]")[0]["snippet"].startswith("細節請見")
+    assert session.renumber_citations("答案 [1]")[1][0]["snippet"].startswith("細節請見")
     assert session.refuse_tool_call("web_fetch", {"url": "https://law.example.com/article/24"}) is None
     assert session.refuse_tool_call("web_fetch", {"url": "https://law.example.com/article/25"}) is not None
 def test_passages_pack_short_blocks_split_long_ones_and_stop_at_the_page_cap(monkeypatch):

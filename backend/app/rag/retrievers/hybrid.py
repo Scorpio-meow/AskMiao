@@ -101,6 +101,7 @@ class HybridRetriever:
         final_k: int,
         rerank_weight: float,
         relevance_threshold: float,
+        best_relevance_threshold: float,
         use_fp16: bool,
         openvino_device: Optional[str],
         openvino_max_length: Optional[int],
@@ -114,6 +115,7 @@ class HybridRetriever:
         self.final_k = final_k
         self.rerank_weight = rerank_weight
         self.relevance_threshold = relevance_threshold
+        self.best_relevance_threshold = best_relevance_threshold
         self.cross_encoder = None
         self.openvino_reranker = None
         if openvino_device:
@@ -276,6 +278,8 @@ class HybridRetriever:
         )
         return ranked
     def select(self, ranked: List[RetrievedChunk], relevance_threshold: float) -> List[RetrievedChunk]:
+        if max((r.relevance for r in ranked), default=0.0) < self.best_relevance_threshold:
+            ranked = [r for r in ranked if r.pinned]
         return [r for r in ranked if r.pinned or r.relevance >= relevance_threshold][: self.final_k]
     def smart_search(self, query: str, target_document: Optional[str] = None) -> List[RetrievedChunk]:
         return self.select(self.rank(query, target_document), self.relevance_threshold)

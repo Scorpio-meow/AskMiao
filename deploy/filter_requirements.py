@@ -2,7 +2,7 @@ import argparse
 import re
 import sys
 GPU_ONLY = r"nvidia-|triton|cuda-"
-TEST_ONLY = r"pytest|psutil==|iniconfig==|pluggy=="
+TEST_ONLY = r"pytest|iniconfig==|pluggy=="
 parser = argparse.ArgumentParser(description="從 requirements.txt 移除只有 GPU 才需要的套件，未加 --keep-tests 時也移除測試套件")
 parser.add_argument("--keep-tests", action="store_true")
 args = parser.parse_args()

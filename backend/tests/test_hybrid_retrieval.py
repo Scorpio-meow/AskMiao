@@ -45,8 +45,8 @@ class RankedBM25:
 def make_retriever(monkeypatch, documents, vector_ranking, bm25_ranking, encoder, **overrides):
     monkeypatch.setattr(hybrid_module, "CrossEncoder", lambda model_name, device=None: encoder)
     options = dict(
-        top_k=30, rrf_k=60, rerank_top_k=20, final_k=8, rerank_weight=0.85, relevance_threshold=0.5, use_fp16=False,
-        openvino_device=None, openvino_max_length=None,
+        top_k=30, rrf_k=60, rerank_top_k=20, final_k=8, rerank_weight=0.85, relevance_threshold=0.5,
+        best_relevance_threshold=0.0, use_fp16=False, openvino_device=None, openvino_max_length=None,
     )
     options.update(overrides)
     return HybridRetriever(
@@ -90,6 +90,33 @@ def test_exact_url_match_is_exempt_from_relevance_threshold(monkeypatch):
     assert [r.document.metadata["chunk_id"] for r in results] == [5]
     assert results[0].pinned
 @pytest.mark.asyncio
+async def test_weak_best_match_below_the_floor_reports_no_data(monkeypatch):
+    docs = [chunk(1, "特休依年資計算"), chunk(2, "加班需主管核准")]
+    retriever = make_retriever(
+        monkeypatch, docs, docs, docs, FakeCrossEncoder({}, default_relevance=0.05),
+        relevance_threshold=0.02, best_relevance_threshold=0.07,
+    )
+    result = await ResearchToolRegistry(retriever=retriever).search_knowledge_base("神通資科")
+    assert result["documents"] == []
+    assert result["message"] == "知識庫中查無相關資料"
+def test_floor_keeps_weak_chunks_once_the_best_match_clears_it(monkeypatch):
+    strong, weak = chunk(1, "特休依年資計算"), chunk(2, "特休可遞延一年")
+    retriever = make_retriever(
+        monkeypatch, [strong, weak], [strong, weak], [strong, weak],
+        FakeCrossEncoder({strong.page_content: 0.9}, default_relevance=0.03),
+        relevance_threshold=0.02, best_relevance_threshold=0.07,
+    )
+    assert [r.document.metadata["chunk_id"] for r in retriever.smart_search("特休")] == [1, 2]
+def test_exact_url_match_survives_a_best_match_below_the_floor(monkeypatch):
+    url = "https://www.threads.net/@example_user/post/ABC123"
+    post = chunk(5, f"作者: @example_user\n連結: {url}\n內容: 週末活動心得", source="posts.json")
+    other = chunk(6, "特休依年資計算")
+    retriever = make_retriever(
+        monkeypatch, [post, other], [other], [other], FakeCrossEncoder({}, default_relevance=0.03),
+        relevance_threshold=0.02, best_relevance_threshold=0.07,
+    )
+    assert [r.document.metadata["chunk_id"] for r in retriever.smart_search(url)] == [5]
+@pytest.mark.asyncio
 async def test_target_document_is_filtered_before_ranking_without_falling_back(monkeypatch):
     a1, a2 = chunk(1, "特休規定一", source="a.txt"), chunk(2, "特休規定二", source="a.txt")
     b1 = chunk(3, "特休規定三", source="b.txt")
@@ -116,8 +143,8 @@ def test_reranker_load_failure_stops_startup(monkeypatch):
     with pytest.raises(RuntimeError, match="重排模型"):
         HybridRetriever(
             vector_store=RankedVectorStore([], []), bm25_store=RankedBM25([]), reranker_model="missing-reranker",
-            top_k=30, rrf_k=60, rerank_top_k=20, final_k=8, rerank_weight=0.85, relevance_threshold=0.5, use_fp16=False,
-            openvino_device=None, openvino_max_length=None,
+            top_k=30, rrf_k=60, rerank_top_k=20, final_k=8, rerank_weight=0.85, relevance_threshold=0.5,
+            best_relevance_threshold=0.0, use_fp16=False, openvino_device=None, openvino_max_length=None,
         )
 def test_exact_match_candidates_are_capped_and_reranked_outside_the_index_lock(monkeypatch):
     posts = [chunk(i, f"日期: 2026-08-01 第 {i} 則貼文", source="posts.json") for i in range(1, 201)]
@@ -156,7 +183,7 @@ def make_openvino_retriever(monkeypatch, documents, compiled, *, rerank_top_k, o
     return HybridRetriever(
         vector_store=RankedVectorStore(documents, documents), bm25_store=RankedBM25([]), reranker_model="fake-reranker",
         top_k=30, rrf_k=60, rerank_top_k=rerank_top_k, final_k=8, rerank_weight=0.85, relevance_threshold=0.5,
-        use_fp16=False, openvino_device="GPU", openvino_max_length=openvino_max_length,
+        best_relevance_threshold=0.0, use_fp16=False, openvino_device="GPU", openvino_max_length=openvino_max_length,
     )
 def test_openvino_reranker_pads_each_batch_to_its_longest_pair_and_applies_sigmoid(monkeypatch):
     texts = {"a": 2.0, "b": -2.0, "c": 0.0, "d": 1.0}

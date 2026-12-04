@@ -11,8 +11,8 @@ class RAGPipeline:
     def __init__(
         self,
         retriever: HybridRetriever,
-        chunk_size: int = 300,
-        chunk_overlap: int = 100,
+        chunk_size: int,
+        chunk_overlap: int,
     ):
         self.retriever = retriever
         self.chunk_size = chunk_size

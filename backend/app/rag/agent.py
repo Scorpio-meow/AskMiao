@@ -12,6 +12,8 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 from app.core.limits import (
     AGENT_TOOL_RESULT_BUDGET_CHARS,
     CHAT_ATTACHMENT_EXTRACTION_LIMITS,
+    MAX_AGENT_KNOWLEDGE_MISSES,
+    MAX_AGENT_KNOWLEDGE_SEARCHES,
     MAX_AGENT_TURNS,
     MAX_ATTACHMENT_TEXT_CHARS,
     MAX_RESEARCH_KNOWLEDGE_SEARCHES,
@@ -181,10 +183,10 @@ class ResearchAgent:
         conversation_id: Optional[int],
     ) -> str:
         messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": prompts.SUBAGENT_SYSTEM_PROMPT},
+            {"role": "system", "content": prompts.SUBAGENT_SYSTEM_PROMPT.format(max_turns=MAX_SUBAGENT_TURNS)},
             {"role": "user", "content": with_current_time(prompts.SUBAGENT_TASK.format(**task), local_now())},
         ]
-        for _ in range(MAX_SUBAGENT_TURNS):
+        for turns_used in range(1, MAX_SUBAGENT_TURNS + 1):
             clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
             reply = await chat_completion(messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort)
             calls = reply.get("tool_calls")
@@ -227,7 +229,12 @@ class ResearchAgent:
                     "_is_error": "error" in output,
                     "content": session.tool_message_content(name, output),
                 })
-        messages.append({"role": "user", "content": prompts.SUBAGENT_TURN_LIMIT.format(limit=MAX_SUBAGENT_TURNS)})
+            if session.must_answer:
+                messages.append({"role": "user", "content": prompts.ANSWER_NOW})
+                break
+            messages[-1]["content"] += "\n" + tool_budget(MAX_SUBAGENT_TURNS - turns_used, session.remaining_searches()) + session.knowledge_notice()
+        else:
+            messages.append({"role": "user", "content": prompts.SUBAGENT_TURN_LIMIT.format(limit=MAX_SUBAGENT_TURNS)})
         clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
         result_filter = ToolResultFilter()
         text = "".join([
@@ -259,16 +266,16 @@ class ResearchAgent:
             (t["function"]["parameters"]["properties"]["name"]["enum"] for t in tools_def if t["function"]["name"] == "activate_skill"),
             [],
         )
-        web_rules = ""
+        web_rule = ""
         if any(t["function"]["name"] in WEB_TOOL_NAMES for t in tools_def):
-            web_rules = prompts.WEB_ALLOWED if allow_web else prompts.WEB_TURNED_OFF
+            web_rule = prompts.WEB_ALLOWED if allow_web else prompts.WEB_TURNED_OFF
         if not allow_web:
             tools_def = [t for t in tools_def if t["function"]["name"] not in WEB_TOOL_NAMES]
         offers_web = any(t["function"]["name"] in WEB_TOOL_NAMES for t in tools_def)
         if agent_mode:
             tools_def = [*tools_def, UPDATE_PLAN_TOOL, ASK_USER_TOOL, DELEGATE_TOOL]
         base_prompt = prompts.AGENT_SYSTEM_PROMPT if agent_mode else prompts.SYSTEM_PROMPT
-        system_prompt = (base_prompt + prompts.SKILL_RULES if skill_names else base_prompt) + web_rules + instructions
+        system_prompt = base_prompt.format(web_rule=web_rule) + (prompts.SKILL_RULES if skill_names else "") + instructions
         plan: Optional[List[Dict[str, str]]] = None
         research_trace: List[Dict[str, Any]] = []
         explicit_skill = None
@@ -354,7 +361,9 @@ class ResearchAgent:
         )
         if not allow_web:
             session.block_web()
-        if not agent_mode:
+        if agent_mode:
+            session.guard_knowledge_searches(MAX_AGENT_KNOWLEDGE_SEARCHES, MAX_AGENT_KNOWLEDGE_MISSES)
+        else:
             session.limit_searches(MAX_RESEARCH_KNOWLEDGE_SEARCHES, MAX_RESEARCH_WEB_SEARCHES)
         if any(attachment_texts) or image_data_urls:
             session.mark_internal_data()
@@ -566,7 +575,10 @@ class ResearchAgent:
             searches = session.remaining_searches()
             if not offers_web:
                 searches.pop("web", None)
-            messages[-1]["content"] += "\n" + tool_budget(turn_limit - turns_used, searches)
+            reminder = tool_budget(turn_limit - turns_used, searches) + session.knowledge_notice()
+            if plan and any(item["status"] != "completed" for item in plan):
+                reminder += prompts.PLAN_PROGRESS.format(done=sum(item["status"] == "completed" for item in plan), total=len(plan))
+            messages[-1]["content"] += "\n" + reminder
         if not final_answer:
             if agent_mode:
                 clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
@@ -593,10 +605,11 @@ class ResearchAgent:
                 final_answer += tail
                 yield {"event": "token", "data": {"content": tail}}
         total_time = round(time.time() - start_time, 2)
-        final_answer = session.drop_unknown_citations(final_answer)
-        sources_detail = session.cited_sources(final_answer)
+        streamed_answer = final_answer
+        final_answer, sources_detail, unsupported_numbers = session.renumber_citations(session.drop_unknown_citations(final_answer))
+        if final_answer != streamed_answer:
+            yield {"event": "answer_reset", "data": {"content": final_answer}}
         sources = list(dict.fromkeys(detail["source"] for detail in sources_detail))
-        unsupported_numbers = session.unsupported_numbers(final_answer)
         if unsupported_numbers:
             logger.info("回答中有數字不在引用原文 %s", log_fields(sentences=len(unsupported_numbers), numbers=sum(len(f["numbers"]) for f in unsupported_numbers)))
         yield {

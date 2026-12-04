@@ -82,6 +82,7 @@ Account changes and deletions are written to the security log along with the act
   "final_k": 8,
   "rerank_weight": 0.85,
   "rerank_relevance_threshold": 0.02,
+  "rerank_best_relevance_threshold": 0.065,
   "batch_size": 32,
   "embedding_dimension": 512,
   "device": "cpu",

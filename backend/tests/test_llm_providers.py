@@ -191,7 +191,7 @@ async def test_agent_tool_round_trip_with_claude_preserves_raw_content(claude, m
     result = await final_result(claude_agent(monkeypatch).stream_research("特休怎麼算？", endpoint=CLAUDE, model_name="claude-opus-5", allow_web=True))
     first_call, second_call = fake_messages.chat_calls
     assert first_call["model"] == "claude-opus-5"
-    assert first_call["system"] == [{"type": "text", "text": prompts.SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+    assert first_call["system"] == [{"type": "text", "text": prompts.SYSTEM_PROMPT.format(web_rule=""), "cache_control": {"type": "ephemeral"}}]
     assert first_call["messages"] == [{"role": "user", "content": [{"type": "text", "text": agent_module.with_current_time("特休怎麼算？", FIXED_NOW), "cache_control": {"type": "ephemeral"}}]}]
     assert second_call["messages"][1] == {"role": "assistant", "content": CLAUDE_TOOL_USE_CONTENT}
     assert [block["tool_use_id"] for block in second_call["messages"][2]["content"]] == ["toolu_1"]
@@ -440,6 +440,28 @@ def test_foundry_claude_client_uses_anthropic_endpoint_and_api_key():
     client = llm_client._anthropic_client(endpoint)
     assert str(client.base_url).rstrip("/") == "https://res.services.ai.azure.com/anthropic"
     assert client.api_key == "foundry-key"
+def test_claude_requests_carry_the_api_key_in_x_api_key():
+    import anthropic
+    import httpx2
+    seen = []
+    def handler(request):
+        seen.append(request)
+        return httpx2.Response(200, json={"id": "claude-x", "type": "model", "display_name": "Claude X", "created_at": "2026-01-01T00:00:00Z", "max_input_tokens": 1000, "max_tokens": 100})
+    http_client = anthropic.DefaultAsyncHttpxClient(auth=llm_client._send_api_key_header, transport=httpx2.MockTransport(handler))
+    client = anthropic.AsyncAnthropic(api_key="foundry-key", base_url="https://res.services.ai.azure.com/anthropic", http_client=http_client)
+    asyncio.run(client.models.retrieve("claude-x"))
+    assert seen[0].headers.get("X-Api-Key") == "foundry-key"
+    assert seen[0].headers.get("Authorization") is None
+@pytest.mark.parametrize("provider", ["anthropic", "foundry"])
+def test_claude_client_without_a_key_never_falls_back_to_server_credentials(provider, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "server-key")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "server-token")
+    endpoint = LlmEndpoint(provider, "https://res.services.ai.azure.com", None, None, True)
+    with pytest.raises(ValueError, match="API 金鑰"):
+        llm_client._anthropic_client(endpoint)
+    if provider == "anthropic":
+        with pytest.raises(ValueError, match="API 金鑰"):
+            asyncio.run(llm_client.list_models(endpoint))
 def test_foundry_claude_rejects_azure_openai_resource_endpoint():
     endpoint = LlmEndpoint("foundry", "https://res.openai.azure.com", "foundry-key", 32000, False)
     with pytest.raises(ValueError, match="services.ai.azure.com"):
@@ -686,6 +708,15 @@ async def test_vllm_stream_yields_only_answer_text(monkeypatch):
     assert chunks == ["特休", "依年資計算"]
     assert payloads[0]["stream_options"] == {"include_usage": True}
     assert payloads[0]["reasoning_effort"] == "none"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider, kept", [("vllm", True), ("gemini", False), ("openai", False)])
+async def test_only_vllm_keeps_the_tools_when_the_final_answer_is_streamed(monkeypatch, provider, kept):
+    payloads = install_http(monkeypatch, 'data: {"choices": [{"delta": {"content": "好"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+    endpoint = LlmEndpoint(provider, "http://localhost:8000/v1", None, None, False)
+    model = "gpt-4.1" if provider == "openai" else "gemini-3.8-flash" if provider == "gemini" else "Qwen/Qwen3-32B"
+    chunks = [chunk async for chunk in llm_client.stream_completion([{"role": "user", "content": "hi"}], endpoint=endpoint, model_name=model, tools=[KB_TOOL])]
+    assert chunks == ["好"]
+    assert (payloads[0].get("tools"), payloads[0].get("tool_choice")) == (([KB_TOOL], "none") if kept else (None, None))
 @pytest.mark.asyncio
 async def test_vllm_lists_models_from_its_openai_models_endpoint(monkeypatch):
     paths = []

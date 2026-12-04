@@ -192,6 +192,89 @@ Setup: a local Intel Core Ultra 7 155U. Retrieval evaluation reranks with OpenVI
 
 Left open: with `BLOCK_WEB_TOOLS_AFTER_KB=true`, any chunk returned by the knowledge base blocks the web for the rest of the question. The audit suspected this would block questions that should go to the web, and the web set now confirms it: 3 of the 4 labour-law questions were blocked. A score floor cannot separate them; two-stage reranking can, but adds about 3.4 seconds per search (see the table above). Two cheaper options each need their own decision: run v2-m3 only on a question's first knowledge-base search with results, and only while web search is on and not yet blocked; or change when the block applies, for example only after the answer cites a knowledge-base chunk, which touches the data-leak protection of ADR-0003.
 
+### Follow-up: the no-data floor
+
+Added 2026-12-02. With `BLOCK_WEB_TOOLS_AFTER_KB=true`, questions the knowledge base clearly cannot answer are blocked too. On 114, a question about 「神通資科」 (an outside company) got 5 unrelated chunks back. The best reranker probability was only 0.059, the web was blocked afterwards, and research mode could not answer. The "retrieval score floor" in the table above was meant to separate the near-domain labour-law questions, and needs at least 0.13 for that. The goal here is much narrower: catch only clear misses, where even the best chunk scores low.
+
+So `RERANK_BEST_RELEVANCE_THRESHOLD` is added. When the highest reranker probability of a search is below it, the whole search counts as no data, keeping only exact URL and post ID matches. Once the best chunk reaches the floor, the other chunks are still filtered by `RERANK_RELEVANCE_THRESHOLD`. Raising the threshold would also cut relevant low-scoring chunks; the floor does not.
+
+Setup: the 9.1.1 code, the same retrieval settings as 114 (OpenVINO on the CPU, length 512, `RERANK_TOP_K=20`, `CHUNK_OVERLAP=100`), and the built-in benchmark. A "lost positive" is a question whose top 5 had a correct document before and that turns into no data with the floor.
+
+| Floor | Lost positives (retrieval set, 116) | Negatives with no data (54) | Lost positives (answer set, 132) | Negatives with no data (answer set, 56) | Labour-law questions no longer blocked (4) |
+|---|---|---|---|---|---|
+| None (threshold 0.02 only) | 0 | 17 | 0 | 17 | 0 |
+| 0.05 | 2 | 26 | 2 | 27 | 1 |
+| 0.06 | 2 | 27 | 2 | 28 | 1 |
+| 0.065 | 2 | 30 | 2 | 31 | 1 |
+| 0.07 | 3 | 32 | 4 | 33 | 1 |
+| 0.08 | 5 | 32 | 6 | 33 | 1 |
+| 0.1 | 6 | 38 | 7 | 39 | 1 |
+
+On 114's knowledge base (read-only):
+- Outside questions: 神通資科 0.059, 神通資訊科技 地址 0.062, 今天台北天氣 0.0647.
+- Internal policy questions: 0.957 to 0.999.
+- 台積電 最新股價: 0.456, which no floor catches.
+
+**Decision: the template value is 0.065.**
+- Compared with 0.06, it loses the same positives, rejects 3 more negatives, and catches all three examples from 114.
+- The two lost positives are both colloquial, with best scores of only 0.027 and 0.032: 「結婚公司有包紅包嗎」 and 「團隊版最多幾個人可以用」.
+- 0.07 loses 1 or 2 more positives, such as 「個資保護課程要上幾小時？」 (0.069).
+- The table queries with the question itself, but the model rewrites its queries. Reranking the queries the model actually sent in the 12-01 answer evaluation: of the 131 positives it answered correctly, only 1 had every search below 0.065, 「結婚可以請幾天假」, searching 「結婚」 at 0.0645. For the two positives the table loses, the model searched 「結婚 禮金 紅包」 and 「團隊版」, both above the floor. This is a reranking measurement only; the answer evaluation was not re-run. Corrected on 2026-12-04: this holds per question; per search, the floor still hides correct chunks that rank first, see below.
+
+**Limits:**
+- The floor does not address near-domain questions. Only 1 of the 4 labour-law questions is no longer blocked; the rest still need one of the two approaches above.
+- 今天台北天氣 is only 0.0003 below the floor, so similar questions can land on either side.
+- The social post corpus is not in the repository and was not re-measured. Positives on short posts get low reranker probabilities (see ADR-0007). Deployments that are mostly short posts should compare with their own golden set first, or turn the floor off by setting it equal to `RERANK_RELEVANCE_THRESHOLD`.
+
+#### Re-measured on 2026-12-04: the cost per search
+
+Reviewing the agent-mode search guard ([ADR-0011](./0011-agent-knowledge-search-guard_en.md)) found that when the model searched 「統一編號 發票抬頭」, the correct chunk ranked first at 0.028, passed the relevance threshold, and was still turned into no data by the floor of 0.065. "The model's queries are above the floor" above holds per question only.
+
+Method: the queries the model actually sent in the ADR-0010 and ADR-0011 evaluations were reranked with the retrieval settings of 114 (`RERANK_TOP_K=20`, OpenVINO length 512, `CHUNK_SIZE=300`, `CHUNK_OVERLAP=100`), checking per search whether the floor hides the correct chunk. Everything was first reranked on the Intel iGPU (FP16); the 170 distinct searches whose best score is between 0.05 and 0.08, or whose correct chunk scores near a threshold, were reranked again on CPU (as on 114) and replaced. The best scores differ by a median of 0.0005 and at most 0.0024, so the rows below a floor of 0.05 come mostly from the iGPU and are approximate. Positives: 1,672 runs, 1,972 searches; negatives: 672 runs, 3,631 searches. All of these evaluations ran with the floor at 0.065, and with another floor the model might search differently, so this is an approximation.
+
+| Floor | Searches with the correct chunk hidden (ranked first) | Positive questions affected | Runs with the correct chunk hidden in every search | Negative searches with no data | Negative runs with no data in every search |
+|---|---|---|---|---|---|
+| None (threshold 0.02 only) | 0 | 0 | 0 | 887 | 24 |
+| 0.025 | 10 (10) | 3 | 2 | 1,036 | 25 |
+| 0.03 | 12 (12) | 3 | 3 | 1,132 | 36 |
+| 0.04 | 19 (17) | 4 | 3 | 1,290 | 39 |
+| 0.05 | 25 (23) | 6 | 3 | 1,449 | 43 |
+| 0.06 | 26 (24) | 6 | 3 | 1,564 | 55 |
+| 0.065 | 30 (27) | 8 | 5 | 1,616 | 55 |
+
+Corrected on 2026-12-04: this table was first measured with the retrieval settings of the local `.env` (50 reranked candidates, OpenVINO on the iGPU, length 256), giving 31 (29) searches, 7 questions, 4 runs and 1,561 negative searches at 0.065, and was wrongly described as using the same settings as the table above. It now uses the settings of 114; the numbers differ slightly and the conclusions are the same.
+
+- Most hidden correct chunks rank first. The lowest score is 0.0209, for 「VPN」, so any floor above the relevance threshold hides some correct chunks.
+- Of the 5 runs with the correct chunk hidden in every search, 4 are 「發票抬頭要打哪個統編」 in the ADR-0011 guard evaluations (3 answered wrong), and 1 is 「結婚可以請幾天假」, which only searched 「結婚」 (best score 0.0645) and still answered correctly.
+- The floor exists so that, with `BLOCK_WEB_TOOLS_AFTER_KB=true`, a clear miss does not block the web. The three examples from 114 are all at 0.059 or above, so a lower floor catches none of them and values in between buy nothing: either 0.065 with the cost in the table, or off.
+- 114 keeps `BLOCK_WEB_TOOLS_AFTER_KB=false`. Since ADR-0010 lists only the sources the answer cites and renumbers them, unused chunks no longer take up citation numbers either; with the block off, what the floor does is report a clear miss as no data instead of handing the model a few unrelated chunks.
+- Compared with the real model (agent mode, the search guard adopted in ADR-0011, 10 runs each): 「發票抬頭要打哪個統編」 passed 10/10 with the floor at 0.065 and 7/10 at 0.02. Of the 3 failures at 0.02, 2 searched 7 times and answered that nothing was found, and no search returned the correct chunk: the relevance threshold of 0.02 hid it, not the floor. With the floor at 0.065 the same opening searches return nothing, and the model went on to 「發票」 or 「報銷」 and found it. 「查無的辦法」 in the agent set passed 10/10 at 0.02, with a median of 12 turns and at most 14, more than on 12-03 at 0.065. Turning the floor off did not make the affected question better. Like the ADR-0010 and ADR-0011 evaluations, this comparison used the retrieval settings of the local `.env` (50 reranked candidates, iGPU, length 256) and was not rerun with the settings of 114; the replay shows little difference between the two settings for this question (correct chunk hidden in 17 → 15 searches, 4 runs hidden in every search under both).
+
+**Decision: the template value stays at 0.065.** The cost in the table is written into the configuration docs; setting it equal to `RERANK_RELEVANCE_THRESHOLD` turns it off. When changing the floor, check the agent-mode search guard as well, see ADR-0011.
+
+### Follow-up: retrieval settings become required
+
+2026-12-04. Reviewing the `.env` settings found three retrieval settings whose defaults in `config.py` differ from the template: `CHUNK_SIZE` 800 (template 300), `CHUNK_OVERLAP` 150 (template 100), and `RERANK_TOP_K` 50 (template 20). When `.env` leaves one out, the code default applies with no warning at startup. Chunk length and candidate counts, never measured before, were measured at the same time.
+
+Method: with 114's retrieval settings (`RERANK_TOP_K=20`, OpenVINO length 512), on `eval/corpus` with the retrieval golden set (119 positives, 54 negatives); `TOP_K`, `RRF_K`, and `RERANK_WEIGHT` were also checked by replaying the model's actual queries from the previous section. Reranking ran on the iGPU (FP16), so only differences within the same measurement count. With 300-character chunks the corpus has only 136 chunks (114 has 642), so results about candidate counts are only indicative.
+
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | Chunks | MRR | hit@1 | Negative rejection | Candidate recall |
+|---|---|---|---|---|---|
+| 200 / 67 | 193 | 0.945 | 0.933 | 0.574 | 0.962 |
+| 300 / 100 (template) | 136 | 0.950 | 0.941 | 0.537 | 0.983 |
+| 400 / 133 | 109 | 0.933 | 0.924 | 0.574 | 0.975 |
+| 500 / 167 | 94 | 0.920 | 0.899 | 0.574 | 0.975 |
+| 800 / 267 | 70 | 0.898 | 0.866 | 0.556 | 0.983 |
+
+- 300 characters scores best on most metrics, and the answer golden set (136 positives) ranks them the same way. Longer chunks get steadily worse: by hit@1, 400 loses 2 questions, 500 loses 5, and 800 loses 9. At 800, the search text of 16 of the 70 chunks exceeds the reranker's length limit of 512 and is truncated. Negative rejection is lower at 300, by 2 questions.
+- `TOP_K`: 20 is about the same as 30; 50 is worse, with the share of real searches whose correct chunk reaches the reranker falling from 92.4% to 88.5%.
+- `RRF_K`: at 20 or 100 the candidates sent to the reranker are almost the same as at 60, so this corpus cannot tell them apart.
+- `RERANK_WEIGHT`: neither 0.70 nor 1.0 beats 0.85, as in ADR-0007.
+- `FINAL_K`: only 3 of 5,603 searches in the evaluations asked for more than the default 5 results.
+- With the file name and section path added, the search text of a 300-character chunk reaches 255 tokens, so adding the query goes past 256; the commented template example for `RERANKER_OPENVINO_MAX_LENGTH` becomes 512, the same as on 114.
+
+**Decision: `TOP_K`, `RERANK_TOP_K`, `FINAL_K`, `RERANK_WEIGHT`, `CHUNK_SIZE`, and `CHUNK_OVERLAP` become required.** The template values stay (30, 20, 8, 0.85, 300, 100). As with `RRF_K` and the two thresholds, the backend does not start without them, instead of quietly using different values. The other code defaults that differed from the template now match it: `CPU_BATCH_SIZE` 32, `MAX_FILE_SIZE_MB` 10, and `ALLOWED_ORIGINS` with only the two `localhost` origins. `RATE_LIMIT_PER_MINUTE` becomes 300 in both the template and the code: each page load calls 6 to 10 APIs, so 60 returns `429` during normal browsing; 114 was changed to 300 on 2026-11-30.
+
 ---
 
 ## Consequences

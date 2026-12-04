@@ -1,9 +1,10 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import viteCompression from 'vite-plugin-compression';
+import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
+import { constants as zlibConstants, gzipSync } from 'zlib';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SECURITY_HEADERS = {
@@ -24,6 +25,27 @@ function restrictOpenInEditor() {
         res.statusCode = 403;
         res.end();
       });
+    },
+  };
+}
+const GZIP_FILE_PATTERN = /\.(js|mjs|json|css|html)$/i;
+const GZIP_MIN_BYTES = 1025;
+function gzipAssets() {
+  let outDir;
+  return {
+    name: 'askmiao-gzip-assets',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      for (const entry of fs.readdirSync(outDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !GZIP_FILE_PATTERN.test(entry.name)) continue;
+        const file = path.join(entry.parentPath, entry.name);
+        const content = fs.readFileSync(file);
+        if (content.length < GZIP_MIN_BYTES) continue;
+        fs.writeFileSync(`${file}.gz`, gzipSync(content, { level: zlibConstants.Z_BEST_COMPRESSION }));
+      }
     },
   };
 }
@@ -76,9 +98,7 @@ export default defineConfig(({ mode }) => {
       react(),
       restrictOpenInEditor(),
       contentSecurityPolicy(env),
-      viteCompression({
-        apply: 'build',
-      }),
+      gzipAssets(),
     ],
     server: {
       port: parseInt(env.PORT) || 3000,

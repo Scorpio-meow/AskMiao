@@ -76,31 +76,32 @@ class Settings(BaseSettings):
     RERANKER_OPENVINO_DEVICE: Optional[str] = None
     RERANKER_OPENVINO_MAX_LENGTH: Optional[int] = Field(default=None, ge=1)
     GPU_BATCH_SIZE: int = 128
-    CPU_BATCH_SIZE: int = 64
+    CPU_BATCH_SIZE: int = 32
     USE_FAISS_GPU: bool = False
     FAISS_GPU_DEVICE: int = 0
     FAISS_GPU_TEMP_MEMORY: int = 2147483648
-    TOP_K: int = 30
+    TOP_K: int = Field(ge=1)
     RRF_K: int = Field(ge=1)
-    RERANK_TOP_K: int = 50
-    FINAL_K: int = 8
-    RERANK_WEIGHT: float = 0.85
+    RERANK_TOP_K: int = Field(ge=1)
+    FINAL_K: int = Field(ge=1)
+    RERANK_WEIGHT: float = Field(ge=0.0, le=1.0)
     RERANK_RELEVANCE_THRESHOLD: float = Field(ge=0.0, le=1.0)
+    RERANK_BEST_RELEVANCE_THRESHOLD: float = Field(ge=0.0, le=1.0)
     DOMAIN_PROFILE_PATH: str
     JIEBA_DICTIONARY: Optional[str] = None
-    CHUNK_SIZE: int = 800
-    CHUNK_OVERLAP: int = 150
-    MAX_FILE_SIZE_MB: int = 50
+    CHUNK_SIZE: int = Field(ge=1)
+    CHUNK_OVERLAP: int = Field(ge=0)
+    MAX_FILE_SIZE_MB: int = 10
     UPLOAD_DIR: str = "data/uploads"
     SKILLS_DIR: str
     DATA_DIR: str = "data"
     FAISS_INDEX_PATH: str = "data/faiss_index.bin"
     BM25_INDEX_DIR: str = "data/bm25_index"
     METADATA_PATH: str = "data/index_metadata.json"
-    ALLOWED_ORIGINS: str = "http://localhost:3001,https://localhost:3001,http://127.0.0.1:3001,https://127.0.0.1:3001"
+    ALLOWED_ORIGINS: str = "http://localhost:3001,https://localhost:3001"
     DEVTUNNEL_URL: str = ""
     RATE_LIMIT_ENABLED: bool = True
-    RATE_LIMIT_PER_MINUTE: int = 60
+    RATE_LIMIT_PER_MINUTE: int = 300
     FORWARDED_ALLOW_IPS: Optional[str] = None
     UPLOADS_WATCHER_INTERVAL: int = 30
     @field_validator(*PATH_SETTING_KEYS)

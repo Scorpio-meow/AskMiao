@@ -243,7 +243,7 @@ export function useChat(onError: (message: string) => void) {
             const token = ev.data?.content || '';
             updateBotMessage(m => ({ ...m, content: (m.content || '') + token }));
           } else if (ev.event === 'answer_reset') {
-            updateBotMessage(m => ({ ...m, content: '' }));
+            updateBotMessage(m => ({ ...m, content: ev.data?.content || '' }));
           } else if (ev.event === 'sources') {
             updateBotMessage(m => ({
               ...m,

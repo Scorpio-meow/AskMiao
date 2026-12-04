@@ -80,5 +80,5 @@ async def test_instructions_follow_the_system_prompt_in_both_modes(monkeypatch, 
     block = prompts.PERSONAL_INSTRUCTIONS.format(content="先列重點")
     await collect(research(agent, "你好", mode=mode, instructions=block))
     system = llm.chat_messages[0][0]["content"]
-    base = prompts.AGENT_SYSTEM_PROMPT if mode == "agent" else prompts.SYSTEM_PROMPT
+    base = (prompts.AGENT_SYSTEM_PROMPT if mode == "agent" else prompts.SYSTEM_PROMPT).format(web_rule="")
     assert system == base + block

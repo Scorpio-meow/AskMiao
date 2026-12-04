@@ -82,7 +82,7 @@
 | `step_end` | 每次工具呼叫結束 | `step`、`tool`、`arguments`、`output_preview`（結果 JSON 的前 300 字）、`duration_seconds`、`status`（`success` / `error`），以及 `step_start` 帶過的 `note` |
 | `file` | 對話檔案工具成功，緊接在該次 `step_end` 之後 | `action`（`created`、`updated`、`deleted`）、`file`（檔案物件，見 [`GET /api/chat/conversations/{conversation_id}/files`](#get-apichatconversationsconversation_idfiles)） |
 | `token` | 答案文字 | `content` |
-| `answer_reset` | 先前以 `token` 送出的文字是草稿，要清掉：那一輪模型最後仍要呼叫工具，或模型呼叫失敗 | 無（空物件） |
+| `answer_reset` | 先前以 `token` 送出的文字要換掉：那一輪模型最後仍要呼叫工具或模型呼叫失敗時清掉；答案完成後引用編號重新排過時，直接換成 `content`，之後才送 `sources` | `content`（選填）：改號後的整段答案；沒有這個欄位時清空 |
 | `sources` | 答案完成後 | `sources`（來源名稱，去重）、`sources_detail`（見下表） |
 | `done` | 助理訊息已存入資料庫；串流期間對話已被刪除時不儲存 | `message_id`（未儲存時為 `null`）、`conversation_id`、`answer`、`sources`、`sources_detail`、`research_trace`（所有 `step_end` 的內容）、`plan`（最後一次的計畫，沒有時為 `null`）、`files`（所有 `file` 事件的內容） |
 | `error` | API 層發生未預期例外；或串流開始時已沒有可用的串流名額（這位使用者已有 2 個回答正在串流），此時在 `start` 之前送出並結束串流 | `detail`（含錯誤代碼的訊息）、`error_id`、`request_id`；沒有串流名額時只有 `detail` |
@@ -129,7 +129,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 
 **行為細節**
 
-- 每一輪呼叫模型時，文字超過 300 字（`MAX_STEP_NOTE_CHARS`，比工具呼叫前的一句進度說明長）就開始以多個 `token` 事件邊生成邊送出；那一輪最後仍要呼叫工具或模型呼叫失敗時，送出 `answer_reset`，用戶端要清掉這次助理訊息已收到的文字。較短的答案在該輪結束時以**一個** `token` 事件整段送出；模型回傳空內容而改請它重新作答時，同樣以多個 `token` 事件逐段串流。`done` 的 `answer` 是移除未知引用編號後的最終答案，用戶端應以它取代串流累積的內容。
+- 每一輪呼叫模型時，文字超過 300 字（`MAX_STEP_NOTE_CHARS`，比工具呼叫前的一句進度說明長）就開始以多個 `token` 事件邊生成邊送出；那一輪最後仍要呼叫工具或模型呼叫失敗時，送出 `answer_reset`，用戶端要清掉這次助理訊息已收到的文字。較短的答案在該輪結束時以**一個** `token` 事件整段送出；模型回傳空內容而改請它重新作答時，同樣以多個 `token` 事件逐段串流。`done` 的 `answer` 是移除未知引用編號、再依第一次出現的順序改成從 1 起連續編號後的最終答案，和 `sources_detail` 的 `citation` 一致，用戶端應以它取代串流累積的內容。
 - 模型呼叫失敗或串流中斷時，錯誤會以 `token` 事件夾帶錯誤代碼送出（例如 `在執行自主研究時遇到連線異常（錯誤代碼：…）`），而不是 `error` 事件；伺服器日誌可依代碼查到完整例外。研究過程已有步驟時，改請模型根據已取得的資料回答，回答最後附上 `[模型呼叫失敗，回答可能不完整（錯誤代碼：…）]`；模型沒有產生任何文字時，回答為 `[模型沒有產生回答內容，請重新提問或改用其他模型]`。
 - 助理訊息在串流完成後才寫入資料庫。用戶端中途中斷連線（例如按下「停止」）時，這次的回答不會儲存，使用者訊息則已存入。
 - 新對話的標題是第一則訊息的前 50 字，超過 50 字時再加上 `...`。

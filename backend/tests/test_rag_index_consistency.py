@@ -88,6 +88,7 @@ def index_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "RERANK_TOP_K", 20)
     monkeypatch.setattr(settings, "FINAL_K", 8)
     monkeypatch.setattr(settings, "RERANK_RELEVANCE_THRESHOLD", 0.5)
+    monkeypatch.setattr(settings, "RERANK_BEST_RELEVANCE_THRESHOLD", 0.6)
     monkeypatch.setattr(settings, "JIEBA_DICTIONARY", None)
     monkeypatch.setattr(settings, "RERANKER_OPENVINO_DEVICE", None)
     monkeypatch.setattr(vector_store_module, "SentenceTransformer", FakeEmbedder)
@@ -534,4 +535,5 @@ async def test_rag_config_endpoint_reports_retrieval_settings(rag, monkeypatch):
     assert config["batch_size"] == rag.vector_store.batch_size
     assert config["rrf_k"] == 60
     assert config["rerank_relevance_threshold"] == 0.5
+    assert config["rerank_best_relevance_threshold"] == 0.6
     assert not {"hybrid_alpha", "normalization", "final_threshold"} & set(config)

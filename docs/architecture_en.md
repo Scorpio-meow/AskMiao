@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **9.1.1**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **10.0.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -144,6 +144,7 @@ AskMiao/
 │   │   │   ├── tokenizers.py           # jieba tokenizer and tokenizer signature
 │   │   │   ├── evaluator.py            # Retrieval evaluation (hit@k, MRR, negative rejection)
 │   │   │   ├── answer_evaluator.py     # Answer-level evaluation
+│   │   │   ├── agent_evaluator.py      # Agent mode evaluation: cases, checks, and grading
 │   │   │   ├── indices/                # chunk_store (rag_chunks), vector_store (FAISS), bm25_store
 │   │   │   └── retrievers/hybrid.py    # RRF fusion, exact matches, reranking, relevance threshold
 │   │   ├── services/
@@ -164,7 +165,7 @@ AskMiao/
 │   │   │   └── llm_connections.py, system_models.py  # API connections and system models
 │   │   └── tasks/uploads_watcher.py    # Missing-upload watcher (warnings only)
 │   ├── config/domain_profile.json      # Domain profile
-│   ├── eval/                           # Retrieval and answer golden sets, built-in benchmark corpus (corpus/)
+│   ├── eval/                           # Retrieval, answer, and agent golden sets, built-in benchmark corpus (corpus/)
 │   ├── scripts/                        # Maintenance scripts, see "Maintenance scripts" below
 │   ├── tests/                          # pytest suite
 │   ├── docker-compose.yml              # Optional PostgreSQL 17 (local 127.0.0.1:7690)
@@ -477,6 +478,7 @@ Run them from `backend/` with `python scripts/<script>`:
 | `create_user.py` | Create an account (including the first admin): `--username` and `--email` are required, `--admin` creates an admin, and the password is entered interactively; see [Create the first admin](../README_en.md#4-create-the-first-admin) |
 | `evaluate_retrieval.py` | Evaluate retrieval quality with a golden set and compare relevance thresholds (read-only, safe to run alongside the backend; `--corpus` builds a knowledge base from given files in a temporary environment instead); see [calibrating the relevance threshold](configuration_en.md#calibrating-the-relevance-threshold) |
 | `evaluate_answers.py` | Run the full research loop with a given model and grade the final answers (facts, citations, whether the knowledge base was searched, a judge model), repeating each question to measure stability; builds a knowledge base from the `--corpus` files in a temporary environment; see [evaluating the final answers](configuration_en.md#calibrating-the-relevance-threshold) |
+| `evaluate_agent.py` | Run the agent question set with a given model: multi-step tasks with files, subagents, follow-up questions, multi-turn conversations, and long-term instructions, grading task completion and agent behavior (planning, asking, delegating, whether subagent instructions stand on their own); builds a knowledge base and conversations in a temporary environment; see [evaluating agent mode](configuration_en.md#calibrating-the-relevance-threshold) |
 | `reprocess_existing_docs.py` | Runs the same rebuild as Rebuild index, offline: re-extract text, generate summaries for documents without one (existing summaries are kept), re-chunk, and re-index. Stop the backend first |
 | `reset_faiss.py` | Delete the index files that `FAISS_INDEX_PATH`, `METADATA_PATH`, and `BM25_INDEX_DIR` point to, then recompute them from `rag_chunks` (asks for confirmation first) |
 | `docx_to_txt.py` | Convert `.docx` files in the upload directory to `.txt` |
