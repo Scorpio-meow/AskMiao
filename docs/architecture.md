@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **10.0.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **10.0.1** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 

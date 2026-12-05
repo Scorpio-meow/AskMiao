@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 10.0.0 to 10.0.1](#upgrading-from-1000-to-1001)
 - [Upgrading from 9.1.1 to 10.0.0](#upgrading-from-911-to-1000)
   - [New required settings and defaults](#new-required-settings-and-defaults)
   - [API version of Claude connections](#api-version-of-claude-connections)
@@ -49,6 +50,10 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 10.0.0 to 10.0.1
+
+For upgrading from 10.0.0 to 10.0.1 (2026-12-05); see the [CHANGELOG](../CHANGELOG_en.md#1001---2026-12-05) for the full list of changes. This release only fixes the top navigation bar shifting when switching pages: no `.env` changes, and neither the database, the API, nor the backend change; with `deploy/`, rebuild the images as usual. To roll back to 10.0.0, switch back to the older code.
 
 ## Upgrading from 9.1.1 to 10.0.0
 

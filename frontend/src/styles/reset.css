@@ -21,6 +21,7 @@ html {
   background-color: var(--bg-app);
   accent-color: var(--color-primary);
   scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-gutter: stable;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -32,6 +33,7 @@ html {
 
 html:has(dialog:modal) {
   overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 body {
@@ -159,6 +161,11 @@ p {
 ::view-transition-group(nav-indicator) {
   animation-duration: var(--dur-4);
   animation-timing-function: var(--ease-out-expo);
+}
+
+::view-transition-old(nav-indicator),
+::view-transition-new(nav-indicator) {
+  height: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {

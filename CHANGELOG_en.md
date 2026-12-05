@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [10.0.1](#1001---2026-12-05) | 2026-12-05 | The top navigation bar no longer shifts sideways when switching pages, and the current-page marker no longer grows taller while it slides |
 | [10.0.0](#1000---2026-12-04) | 2026-12-04 | A no-data floor reports clear misses as no data; agent mode stops searching when nothing turns up; citation numbers start at [1]; six retrieval settings are required; every package is updated, and Claude connections use API version 2026-10-21 |
 | [9.1.1](#911---2026-12-02) | 2026-12-02 | OCR and document summary calls get an overall deadline, so they no longer hang for minutes or store repeated text; the rebuild-index confirmation sits next to its button, and a long wait no longer shows as a failure |
 | [9.1.0](#910---2026-12-02) | 2026-12-02 | Search text carries the file name and section path, and PDF citations show the page; scanned PDFs with a text stamp are OCR'd; slash and ROC-year dates match, and the counting tool no longer double-counts |
@@ -62,6 +63,12 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [10.0.1] - 2026-12-05
+
+### Fixed
+
+- **The top navigation bar shifted sideways when switching pages**: the chat page has no page scrollbar while the other pages do, so at desktop widths the right-aligned navigation buttons and avatar moved about 10px as the scrollbar appeared or disappeared. Every page now reserves room for the scrollbar (`scrollbar-gutter: stable`), so the navigation stays in the same place on every page; the chat page gets an empty strip about 10px wide on the right, in the background colour. While a dialog or the chat drawer is open, the room is not reserved, because the backdrop cannot cover it and would leave a bright strip on the right; the page behind the backdrop then moves about 10px right, as it already did on scrolling pages before this fix. The marker that slides to the current page also no longer grows taller and shrinks back: the items differ in width, so the 36px marker reached about 43px during the animation.
 
 ## [10.0.0] - 2026-12-04
 
