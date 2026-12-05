@@ -74,6 +74,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ### Fixed
 
+- **The intro video lost its left and right edges in fullscreen**: the video kept the page's `object-fit: cover`, so on screens taller than 16:9 (such as 16:10) it was scaled to fill the height and cropped at the sides. In fullscreen it now shows the whole frame with bars above and below.
 - **The README hero screenshot was squashed horizontally on GitHub**: the image set both width and height, so in layouts narrower than 1440px the width shrank while the height stayed at 900px. The height is removed and the screenshot keeps its aspect ratio.
 
 ## [11.0.1] - 2026-12-05

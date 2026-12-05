@@ -3071,6 +3071,10 @@ pre,
   object-fit: cover;
 }
 
+.film__frame video:fullscreen {
+  object-fit: contain;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   @supports ((animation-timeline: view()) and (animation-range: entry)) {
     .film__poster {
