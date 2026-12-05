@@ -111,12 +111,15 @@ def note_html(text):
 
 def release_track(entries):
     last = len(entries) - 1
+    majors = [int(entry["version"].split(".")[0]) for entry in entries]
+    lowest, span = min(majors), max(majors) - min(majors)
+    if not span:
+        fail("版本星軌至少要跨兩個主版本")
     points, stars, infos = [], [], []
     for index, entry in enumerate(entries):
         version = entry["version"]
-        major = int(version.split(".")[0])
         x = 3 + index * 94 / last
-        y = 82 - (major - 1) * 60 / 7 + math.sin(index * 1.7) * 5
+        y = 82 - (majors[index] - lowest) * 60 / span + math.sin(index * 1.7) * 5
         r = 4 + math.sqrt(entry["items"]) * 1.55
         points.append((x, y))
         rid = "rel-" + version.replace(".", "-")
