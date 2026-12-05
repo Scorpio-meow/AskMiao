@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChatSidebarProps } from './types';
 import { groupConversations } from './chatFormat';
-import { Button, IconButton, Tooltip, Icon, useModalDialog, usePresence } from '../../components/ui';
+import { Button, IconButton, Tooltip, Icon, Spinner, useModalDialog, usePresence } from '../../components/ui';
 import styles from './ChatSidebar.module.css';
 const SKELETON_ROWS = 5;
 const NEW_ROW_SETTLE_MS = 800;
@@ -12,6 +12,9 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onClose,
   conversations,
   currentConversation,
+  generatingConversationId,
+  generatingNeedsReply,
+  unreadConversationIds,
   onSelectConversation,
   onNewConversation,
   onDeleteConversation,
@@ -86,7 +89,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           <div className={styles.emptyState}>
             <Icon name="chat" size={20} className={styles.emptyIcon} />
             <p className={styles.emptyTitle}>尚無歷史對話</p>
-            <p className={styles.emptyText}>送出第一個問題後，對話會出現在這裡。</p>
+            <p className={styles.emptyText}>傳送第一個問題後，對話會出現在這裡。</p>
           </div>
         ) : (
           groups.map((group) => {
@@ -99,6 +102,8 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     const isSelected = currentConversation?.id === conv.id;
                     const title = conv.title || '未命名對話';
                     const isNew = knownIds !== null && !knownIds.has(conv.id);
+                    const isGenerating = generatingConversationId === conv.id;
+                    const isUnread = !isGenerating && unreadConversationIds.has(conv.id);
                     return (
                       <li
                         key={conv.id ? `conv-${conv.id}` : `conv-${idx}`}
@@ -115,13 +120,31 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                           title={title}
                         >
                           <span className={styles.conversationTitle}>{title}</span>
+                          {isGenerating && !generatingNeedsReply && (
+                            <span className={styles.conversationStatus}>
+                              <Spinner size={12} />
+                              <span className="sr-only">正在產生回答</span>
+                            </span>
+                          )}
+                          {isGenerating && generatingNeedsReply && (
+                            <span className={styles.conversationStatus}>
+                              <span className={styles.waitingDot} aria-hidden="true" />
+                              <span className="sr-only">等你回應</span>
+                            </span>
+                          )}
+                          {isUnread && (
+                            <span className={styles.conversationStatus}>
+                              <span className={styles.unreadDot} aria-hidden="true" />
+                              <span className="sr-only">有新的回答</span>
+                            </span>
+                          )}
                         </button>
                         <Tooltip title="刪除此對話" className={styles.deleteSlot}>
                           <IconButton
                             size="sm"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDeleteConversation(conv.id);
+                              onDeleteConversation(conv.id, e.currentTarget);
                             }}
                             className={styles.deleteButton}
                             aria-label={`刪除對話「${title}」`}

@@ -13,7 +13,7 @@ from app.core.jwt_auth import get_current_user_from_token
 from app.core.user_context import get_current_user_id
 from app.models import AgentSkill
 from app.models.database import SessionLocal
-from app.rag.agent import ResearchAgent
+from app.rag.agent import ModelCallFailed, ResearchAgent
 from app.rag.research_session import ResearchSession
 from app.rag import tools as tools_module
 from app.rag.tools import ResearchToolRegistry
@@ -395,6 +395,22 @@ async def test_slash_command_activates_skill_before_model_call(skills_dir):
     done = events[-1]["data"]
     assert done["research_trace"][0]["tool"] == "activate_skill"
     assert done["research_trace"][0]["status"] == "success"
+@pytest.mark.asyncio
+async def test_slash_command_with_an_unreachable_model_raises_instead_of_answering_with_the_error(skills_dir):
+    install_via_api(skills_dir)
+    async def dead_chat(messages, **kwargs):
+        raise TimeoutError()
+    async def dead_stream(messages, **kwargs):
+        raise TimeoutError()
+        yield
+    agent = ResearchAgent(tool_registry=ResearchToolRegistry())
+    events = []
+    with patch("app.rag.agent.chat_completion", dead_chat), patch("app.rag.agent.stream_completion", dead_stream):
+        with pytest.raises(ModelCallFailed) as raised:
+            async for event in research(agent, "/pdf-processing 幫我整理這份 PDF"):
+                events.append(event)
+    assert raised.value.steps_ran is True
+    assert [(e["event"], e["data"]["tool"]) for e in events] == [("step_start", "activate_skill"), ("step_end", "activate_skill")]
 @pytest.mark.asyncio
 async def test_unknown_slash_command_is_left_as_is(skills_dir):
     captured = {}

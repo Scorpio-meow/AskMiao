@@ -23,7 +23,7 @@ const QuestionCard: React.FC<QuestionCardProps> = ({ question }) => {
   };
   const hasOptions = question.options.length > 0;
   return (
-    <div className={styles.card} role="group" aria-label="研究助理的提問">
+    <div className={styles.card} role="group" aria-label="AI 的提問">
       <div className={styles.header}>
         <Icon name="help" size={16} className={styles.headerIcon} />
         <span>需要你的回答</span>
@@ -64,7 +64,7 @@ const QuestionCard: React.FC<QuestionCardProps> = ({ question }) => {
           送出
         </Button>
       </form>
-      <p className={styles.hint}>請勿在回答中提供密碼、金鑰等機密。5 分鐘內沒有回答，研究助理會依現有資訊自行判斷並說明假設。</p>
+      <p className={styles.hint}>請勿在回答中提供密碼、金鑰等機密。5 分鐘內沒有回答，AI 會依現有資訊自行判斷並說明假設。</p>
       {error && <p className={styles.error} role="alert">{error}</p>}
     </div>
   );

@@ -17,6 +17,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   reasoningEffort,
   onSelectReasoningEffort,
   modelsLoading,
+  modelsError,
   onRefreshModels,
   currentConversation,
   onOpenSidebar,
@@ -27,6 +28,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const choices = connections.flatMap((connection) => connection.models.map((model) => choiceKey(connection.id, model)));
   const currentChoice = choices.includes(selectedChoice) ? selectedChoice : choices[0] || '';
   const currentModelValue = parseChoice(currentChoice)?.model || '';
+  const currentEffort = REASONING_EFFORT_OPTIONS.find((opt) => opt.value === reasoningEffort);
   const title = currentConversation?.title || '新對話';
   return (
     <header className={styles.header}>
@@ -48,7 +50,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         </h1>
         {onOpenFiles && (
           <Tooltip title="對話檔案" placement="bottom" className={styles.filesSlot}>
-            <IconButton size="sm" onClick={onOpenFiles} aria-label="對話檔案" className={styles.filesButton}>
+            <IconButton size="sm" onClick={(e) => onOpenFiles(e.currentTarget)} aria-label="對話檔案" className={styles.filesButton}>
               <Icon name="folder" size={17} />
             </IconButton>
           </Tooltip>
@@ -66,7 +68,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           >
             {choices.length === 0 ? (
               <option value="" disabled>
-                {modelsLoading ? '載入模型中...' : '尚未設定 API 連線'}
+                {modelsLoading ? '載入模型中...' : modelsError ? '模型清單載入失敗' : '尚未設定 API 連線'}
               </option>
             ) : (
               connections.map((connection) => (
@@ -90,6 +92,9 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         <Tooltip title="設定模型思考與推理深度 (Reasoning Effort)" placement="bottom" className={styles.effortSelect}>
           <div className={styles.selectWrapper}>
             <Icon name="lightbulb" size={15} className={styles.selectLead} />
+            <span className={styles.compactValue} aria-hidden="true">
+              {currentEffort?.compactLabel}
+            </span>
             <select
               className={styles.select}
               value={reasoningEffort}

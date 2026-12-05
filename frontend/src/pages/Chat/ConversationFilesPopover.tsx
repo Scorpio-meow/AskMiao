@@ -1,23 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { chatService, ConversationFile } from '../../services/api';
 import { describeRequestError } from '../../utils/secureLogger';
-import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Spinner } from '../../components/ui';
+import { Alert, Icon, IconButton, Popover, Spinner } from '../../components/ui';
 import ConversationFileCard, { FileCardInfo } from './ConversationFileCard';
 import { formatMessageTime } from './chatFormat';
-import styles from './ConversationFilesDialog.module.css';
-interface ConversationFilesDialogProps {
+import styles from './ConversationFilesPopover.module.css';
+interface ConversationFilesPopoverProps {
+  anchorEl: HTMLElement;
   conversationId: number;
   deletedFileIds: ReadonlySet<number>;
   onClose: () => void;
   onDownload: (file: FileCardInfo) => void;
-  onDelete: (file: FileCardInfo) => void;
+  onDelete: (file: FileCardInfo, anchor: HTMLElement) => void;
   onPreview: (file: FileCardInfo) => void;
 }
 const ORIGIN_LABELS: Record<ConversationFile['origin'], string> = {
   user: '你上傳',
-  assistant: '研究助理建立',
+  assistant: 'AI 建立',
 };
-export const ConversationFilesDialog: React.FC<ConversationFilesDialogProps> = ({
+export const ConversationFilesPopover: React.FC<ConversationFilesPopoverProps> = ({
+  anchorEl,
   conversationId,
   deletedFileIds,
   onClose,
@@ -44,11 +46,14 @@ export const ConversationFilesDialog: React.FC<ConversationFilesDialogProps> = (
   const visible = (files || []).filter((file) => !deletedFileIds.has(file.id));
   const now = new Date();
   return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle onClose={onClose}>
-        對話檔案
-      </DialogTitle>
-      <DialogContent>
+    <Popover open anchorEl={anchorEl} onClose={onClose} aria-label="對話檔案">
+      <div className={styles.header}>
+        <h2 className={styles.title}>對話檔案</h2>
+        <IconButton size="sm" onClick={onClose} aria-label="關閉對話檔案">
+          <Icon name="close" size={16} />
+        </IconButton>
+      </div>
+      <div className={styles.body}>
         {error && <Alert severity="error">{error}</Alert>}
         {!error && files === null && (
           <div className={styles.loading}>
@@ -75,11 +80,8 @@ export const ConversationFilesDialog: React.FC<ConversationFilesDialogProps> = (
             })}
           </ul>
         )}
-      </DialogContent>
-      <DialogActions>
-        <Button variant="secondary" onClick={onClose}>關閉</Button>
-      </DialogActions>
-    </Dialog>
+      </div>
+    </Popover>
   );
 };
-export default ConversationFilesDialog;
+export default ConversationFilesPopover;

@@ -8,6 +8,7 @@ from app.tasks.uploads_watcher import watch_missing_uploads
 from app.core.rag_manager import get_rag_system
 from app.api.documents import index_unprocessed_documents
 from app.services.agent_skills import cleanup_staging_directories
+from app.services.chat_generations import generations
 logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -33,7 +34,8 @@ async def lifespan(app: FastAPI):
     yield
     
     logger.info("Shutting down ChatBot application...")
-    
+    await generations.stop_all()
+
     task = getattr(app.state, '_uploads_watcher_task', None)
     if task:
         task.cancel()

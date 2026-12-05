@@ -37,8 +37,9 @@ const ThreadSkeleton: React.FC = () => (
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   messages,
   conversationLoading,
-  sending,
-  streamingMessageId,
+  busy,
+  streamingKey,
+  unanswered,
   loadingMore,
   hasMoreMessages,
   onLoadMore,
@@ -59,12 +60,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const previousFirstKeyRef = useRef<string | undefined>(undefined);
   const previousCountRef = useRef(0);
   const previousScrollHeightRef = useRef(0);
-  const [previousSending, setPreviousSending] = useState(sending);
+  const streamingHere = streamingKey !== null;
+  const [previousStreaming, setPreviousStreaming] = useState(streamingHere);
   const [announcement, setAnnouncement] = useState('');
   const isEmpty = messages.length === 0;
-  const firstMessageKey = messages.length > 0 ? messageKey(messages[0].id, 0) : undefined;
+  const firstMessageKey = messages.length > 0 ? messageKey(messages[0], 0) : undefined;
   const [jumpButtonKey, setJumpButtonKey] = useState(firstMessageKey);
-  const streamingMessage = streamingMessageId !== null ? messages.find((m) => m.id === streamingMessageId) : undefined;
+  const streamingMessage = streamingKey !== null ? messages.find((m) => m.client_key === streamingKey) : undefined;
   const pendingApproval = streamingMessage?.pending_approval ?? null;
   const pendingApprovalId = pendingApproval?.approval_id ?? null;
   const [announcedApprovalId, setAnnouncedApprovalId] = useState(pendingApprovalId);
@@ -75,9 +77,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     setJumpButtonKey(firstMessageKey);
     setShowJumpButton(false);
   }
-  if (previousSending !== sending) {
-    setPreviousSending(sending);
-    setAnnouncement(sending ? '' : completionAnnouncement(messages[messages.length - 1]));
+  if (previousStreaming !== streamingHere) {
+    setPreviousStreaming(streamingHere);
+    setAnnouncement(streamingHere ? '' : completionAnnouncement(messages[messages.length - 1]));
   }
   if (announcedApprovalId !== pendingApprovalId) {
     setAnnouncedApprovalId(pendingApprovalId);
@@ -88,7 +90,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   if (announcedQuestionId !== pendingQuestionId) {
     setAnnouncedQuestionId(pendingQuestionId);
     if (pendingQuestion) {
-      setAnnouncement(`研究助理提問：${pendingQuestion.question}`);
+      setAnnouncement(`AI 提問：${pendingQuestion.question}`);
     }
   }
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
@@ -126,9 +128,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         prependSnapshotRef.current = null;
       }
       const lastMessage = messages[messages.length - 1];
-      const userJustSent = messages.length > previousCount && lastMessage?.id === streamingMessageId;
+      const userJustSent = messages.length > previousCount && streamingKey !== null && lastMessage?.client_key === streamingKey;
       const wasNearBottom = previousScrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;
-      if (firstKeyChanged || userJustSent) {
+      if (messages.length === 0) {
+        el.scrollTop = 0;
+      } else if (firstKeyChanged || userJustSent) {
         scrollToBottom('auto');
       } else if (wasNearBottom) {
         el.scrollTop = el.scrollHeight;
@@ -137,7 +141,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     previousScrollHeightRef.current = el.scrollHeight;
     const frame = requestAnimationFrame(updateJumpButton);
     return () => cancelAnimationFrame(frame);
-  }, [messages, firstMessageKey, streamingMessageId, loadingMore, scrollToBottom, updateJumpButton]);
+  }, [messages, firstMessageKey, streamingKey, loadingMore, scrollToBottom, updateJumpButton]);
   const deferBefore = messages.length - EAGER_RENDER_TAIL;
   const streamingIndex = streamingMessage ? messages.indexOf(streamingMessage) : -1;
   return (
@@ -200,19 +204,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             </div>
           ) : (
             messages.map((msg, index) => {
-              const thinkId = msg.id ?? index;
+              const thinkId = msg.client_key ?? msg.id ?? index;
               return (
                 <ChatMessageItem
-                  key={`${msg.is_user ? 'user' : 'assistant'}-${messageKey(msg.id, index)}`}
+                  key={`${msg.is_user ? 'user' : 'assistant'}-${messageKey(msg, index)}`}
                   message={msg}
                   thinkId={thinkId}
-                  isStreaming={msg.id !== undefined && msg.id === streamingMessageId}
+                  isStreaming={streamingKey !== null && msg.client_key === streamingKey}
                   entering={streamingIndex !== -1 && (index === streamingIndex || index === streamingIndex - 1)}
                   isThinkingOpen={Boolean(thinkOpenArr[thinkId])}
                   deferRendering={index < deferBefore}
                   onToggleThinking={onToggleThinking}
                   onCopyMessage={onCopyMessage}
-                  onRetry={msg.error && !sending ? onRetry : undefined}
+                  onRetry={!busy && !msg.is_user && (msg.id === undefined || index === messages.length - 1) ? onRetry : undefined}
                   deletedFileIds={deletedFileIds}
                   onDownloadFile={onDownloadFile}
                   onDeleteFile={onDeleteFile}
@@ -220,6 +224,21 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 />
               );
             })
+          )}
+          {unanswered && (
+            <div className={styles.unansweredNote} role="status">
+              <Icon name="info" size={15} className={styles.unansweredIcon} />
+              <span className={styles.unansweredText}>這個問題沒有回答，可能是回答被停止，或產生途中發生錯誤。</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => onRetry(messages[messages.length - 1])}
+                startIcon={<Icon name="refresh" size={14} />}
+              >
+                重新傳送
+              </Button>
+            </div>
           )}
         </div>
       </div>
@@ -232,7 +251,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
       {showJumpButton && !isEmpty && (
         <button type="button" className={styles.jumpButton} onClick={() => scrollToBottom('smooth')}>
           <Icon name="arrow-down" size={15} />
-          <span>{sending ? '最新回答' : '回到最新訊息'}</span>
+          <span>{streamingHere ? '最新回答' : '回到最新訊息'}</span>
         </button>
       )}
       <div className="sr-only" role="status" aria-live="polite">

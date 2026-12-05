@@ -148,22 +148,39 @@ async def test_stream_slot_is_released_when_rag_fails(monkeypatch, db):
     body = "".join([chunk async for chunk in response.body_iterator])
     assert "event: error" in body
     assert chat_api._active_streams == {}
+class EndlessRag:
+    async def generate_response_stream(self, *args, **kwargs):
+        yield {"event": "token", "data": {"content": "半"}}
+        await asyncio.Event().wait()
 @pytest.mark.anyio
-async def test_stream_slot_is_released_when_client_disconnects(monkeypatch, db):
-    connection = add_connection(db, owner_id=7)
+async def test_stream_slot_is_held_until_the_generation_ends_not_until_the_client_disconnects(monkeypatch, db):
+    connection_id = add_connection(db, owner_id=7).id
     monkeypatch.setattr(chat_api, "_active_streams", {})
-    class EndlessRag:
-        async def generate_response_stream(self, *args, **kwargs):
-            yield {"event": "token", "data": {"content": "半"}}
-            await asyncio.Event().wait()
     monkeypatch.setattr(chat_api, "get_rag_system", lambda: EndlessRag())
-    response = await chat_api.send_message(MessageCreate(content="hi", connection_id=connection.id, model_name="model-a"), db=db, user_id=7)
-    stream = response.body_iterator
+    limit = chat_api.MAX_CONCURRENT_CHAT_STREAMS_PER_USER
+    async def send():
+        return await chat_api.send_message(MessageCreate(content="hi", connection_id=connection_id, model_name="model-a"), db=db, user_id=7)
+    conversation_ids = []
+    for _ in range(limit):
+        stream = (await send()).body_iterator
+        start = await stream.__anext__()
+        assert "event: start" in start
+        conversation_ids.append(json.loads(start.split("data: ", 1)[1])["conversation_id"])
+        assert "event: token" in await stream.__anext__()
+        await stream.aclose()
+    await asyncio.sleep(0.05)
+    assert chat_api._active_streams == {7: limit}
+    with pytest.raises(HTTPException) as exc_info:
+        await send()
+    assert exc_info.value.status_code == 429
+    assert await chat_api.stop_generation(conversation_ids[0], user_id=7) == {"stopped": True}
+    assert chat_api._active_streams == {7: limit - 1}
+    stream = (await send()).body_iterator
     assert "event: start" in await stream.__anext__()
-    assert "event: token" in await stream.__anext__()
-    assert chat_api._active_streams == {7: 1}
-    await stream.aclose()
+    assert chat_api._active_streams == {7: limit}
+    await chat_api.generations.stop_all()
     assert chat_api._active_streams == {}
+    assert db.query(Message).filter(Message.is_user.is_(False)).count() == 0
 def test_attachment_storage_quota(monkeypatch, db):
     monkeypatch.setattr(conversation_files_module, "MAX_USER_ATTACHMENT_STORAGE_BYTES", 1000)
     service = ChatService()
@@ -196,6 +213,7 @@ async def test_concurrent_attachment_messages_cannot_exceed_the_quota(monkeypatc
         real_check(db, user_id, new_bytes)
         time.sleep(0.05)
     monkeypatch.setattr(chat_api.chat_service, "ensure_attachment_quota", slow_check)
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: EndlessRag())
     with Session() as session:
         connection_id = add_connection(session, owner_id=1).id
     async def send():
@@ -207,6 +225,8 @@ async def test_concurrent_attachment_messages_cannot_exceed_the_quota(monkeypatc
             return exc.status_code
     statuses = await asyncio.gather(*(send() for _ in range(5)))
     assert sorted(statuses) == [200, 413, 413, 413, 413]
+    assert len(chat_api.generations.of_user(1)) == 1
+    await chat_api.generations.stop_all()
     with Session() as session:
         assert session.query(Message).filter(Message.context_used.isnot(None)).count() == 1
     engine.dispose()

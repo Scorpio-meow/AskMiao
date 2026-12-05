@@ -21,6 +21,35 @@ const CHAT_MODES: Array<{ value: ChatMode; label: string }> = [
   { value: 'agent', label: '代理' },
 ];
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'txt', 'md', 'json', 'js', 'ts', 'py', 'html', 'css'];
+const ACCEPT_ATTRIBUTE = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',');
+const WAITING_HINTS = {
+  question: '請先在上方的卡片回答問題，回答才會繼續產生',
+  approval: '請先在上方的卡片允許或拒絕，回答才會繼續產生',
+};
+const BUSY_ELSEWHERE_HINTS = {
+  question: '正在等你回答問題，回答後才會繼續產生',
+  approval: '正在等你允許或拒絕，決定後才會繼續產生',
+};
+const BUSY_ELSEWHERE_GENERATING = '的回答仍在產生中，完成後才能傳送';
+const extensionOf = (filename: string): string => filename.split('.').pop()?.toLowerCase() || '';
+const carriesFiles = (event: DragEvent): boolean => Boolean(event.dataTransfer?.types.includes('Files'));
+const readAttachment = (file: File): Promise<ChatAttachment | null> =>
+  new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve({
+        id: crypto.randomUUID(),
+        filename: file.name,
+        file_type: file.type || 'application/octet-stream',
+        file_size: file.size,
+        data_url: reader.result as string,
+        file,
+      });
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
 export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
   value,
   onChange,
@@ -28,6 +57,10 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
   onStop,
   sending,
   streamingHere,
+  busyElsewhere,
+  onOpenBusyConversation,
+  waitingFor = null,
+  focusSignal = 0,
   disabled = false,
   attachments = [],
   onAddAttachments,
@@ -68,33 +101,27 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
     setActiveSkillIndex(0);
     textareaRef.current?.focus();
   };
-  const processFiles = useCallback((files: FileList | File[]) => {
-    const newAttachments: ChatAttachment[] = [];
-    const tooLarge = Array.from(files).filter((file) => file.size > MAX_ATTACHMENT_BYTES);
-    if (tooLarge.length > 0) {
-      onRejectAttachments?.(`單一附件不可超過 ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB：${tooLarge.map((file) => file.name).join('、')}`);
+  const processFiles = useCallback(async (files: FileList | File[]) => {
+    const candidates = Array.from(files);
+    const unsupported = candidates.filter((file) => !ACCEPTED_EXTENSIONS.includes(extensionOf(file.name)));
+    const supported = candidates.filter((file) => !unsupported.includes(file));
+    const tooLarge = supported.filter((file) => file.size > MAX_ATTACHMENT_BYTES);
+    const accepted = supported.filter((file) => file.size <= MAX_ATTACHMENT_BYTES);
+    const results = await Promise.all(accepted.map(readAttachment));
+    const unreadable = accepted.filter((_, index) => results[index] === null);
+    const names = (list: File[]) => list.map((file) => file.name).join('、');
+    const problems = [
+      unsupported.length > 0 && `不支援這種檔案：${names(unsupported)}`,
+      tooLarge.length > 0 && `單一附件不可超過 ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB：${names(tooLarge)}`,
+      unreadable.length > 0 && `無法讀取檔案：${names(unreadable)}`,
+    ].filter((problem): problem is string => Boolean(problem));
+    if (problems.length > 0) {
+      onRejectAttachments?.(problems.join('；'));
     }
-    const fileList = Array.from(files).filter((file) => file.size <= MAX_ATTACHMENT_BYTES);
-    let processedCount = 0;
-    fileList.forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        newAttachments.push({
-          id: `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-          filename: file.name,
-          file_type: file.type || 'application/octet-stream',
-          file_size: file.size,
-          data_url: dataUrl,
-          file,
-        });
-        processedCount++;
-        if (processedCount === fileList.length && onAddAttachments) {
-          onAddAttachments(newAttachments);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+    const attachmentsRead = results.filter((result): result is ChatAttachment => result !== null);
+    if (attachmentsRead.length > 0) {
+      onAddAttachments?.(attachmentsRead);
+    }
   }, [onAddAttachments, onRejectAttachments]);
   const hasContent = Boolean(value.trim()) || attachments.length > 0;
   const canSend = hasContent && !sending && !disabled;
@@ -135,7 +162,7 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
   };
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
-    if (!items) return;
+    if (!items || e.clipboardData.getData('text/plain')) return;
     const pastedFiles: File[] = [];
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -151,26 +178,32 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
       processFiles(pastedFiles);
     }
   };
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!isDragging) setIsDragging(true);
-  };
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+  useEffect(() => {
+    const handleDragOver = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      setIsDragging(true);
+    };
+    const handleDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget === null) setIsDragging(false);
+    };
+    const handleDrop = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
       setIsDragging(false);
-    }
-  };
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      processFiles(e.dataTransfer.files);
-    }
-  };
+      if (!disabled && event.dataTransfer && event.dataTransfer.files.length > 0) {
+        processFiles(event.dataTransfer.files);
+      }
+    };
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleDrop);
+    return () => {
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('drop', handleDrop);
+    };
+  }, [disabled, processFiles]);
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       processFiles(e.target.files);
@@ -193,10 +226,15 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
       textareaRef.current?.focus();
     }
   }, [sending]);
-  const hint = streamingHere
-    ? '回答產生中，可以先輸入下一個問題'
-    : sending
-      ? '其他對話的回答仍在產生中，完成後才能傳送'
+  useEffect(() => {
+    if (focusSignal > 0 && canAutoFocus()) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSignal]);
+  const hint = waitingFor
+    ? WAITING_HINTS[waitingFor]
+    : streamingHere
+      ? '回答產生中，可以先輸入下一個問題'
       : null;
   return (
     <div className={styles.container}>
@@ -222,12 +260,7 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             ))}
           </ul>
         )}
-        <div
-          className={`${styles.composer} ${isDragging ? styles.dropActive : ''} ${disabled ? styles.composerDisabled : ''}`}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
+        <div className={`${styles.composer} ${isDragging ? styles.dropActive : ''} ${disabled ? styles.composerDisabled : ''}`}>
           {attachments.length > 0 && (
             <ul className={styles.attachmentList} role="list" aria-label="待傳送的附件">
               {attachments.map((att, idx) => {
@@ -273,9 +306,9 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             ref={textareaRef}
             rows={1}
             className={styles.textarea}
-            placeholder="輸入您的問題..."
+            placeholder="輸入你的問題..."
             aria-label="輸入訊息"
-            aria-describedby={hint ? hintId : undefined}
+            aria-describedby={hint || busyElsewhere ? hintId : undefined}
             value={value}
             onChange={(e) => {
               onChange(e.target.value);
@@ -296,7 +329,7 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             ref={fileInputRef}
             className={styles.hiddenFileInput}
             multiple
-            accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.json,.js,.ts,.py,.html,.css"
+            accept={ACCEPT_ATTRIBUTE}
             onChange={handleFileInputChange}
           />
           <div className={styles.toolSlot}>
@@ -365,24 +398,26 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             )}
           </div>
           {streamingHere ? (
-            <Tooltip title="停止產生回答" className={styles.sendSlot}>
+            <Tooltip key="stop" title="停止產生回答" className={styles.sendSlot}>
               <button
                 type="button"
                 className={`${styles.sendButton} ${styles.stopButton}`}
-                onClick={onStop}
+                onClick={(e) => {
+                  if (e.detail <= 1) onStop();
+                }}
                 aria-label="停止產生回答"
               >
                 <Icon name="stop" size={14} />
               </button>
             </Tooltip>
           ) : (
-            <Tooltip title="發送訊息 (Enter)" className={styles.sendSlot}>
+            <Tooltip key="send" title="傳送訊息 (Enter)" className={styles.sendSlot}>
               <button
                 type="button"
                 className={`${styles.sendButton} ${canSend ? styles.sendButtonActive : ''}`}
                 onClick={onSend}
                 disabled={!canSend}
-                aria-label="發送訊息"
+                aria-label="傳送訊息"
               >
                 <Icon name="arrow-up" size={18} />
               </button>
@@ -396,14 +431,32 @@ export const ChatInputArea: React.FC<ChatInputAreaProps> = ({
           )}
         </div>
         <div className={styles.hintRow}>
-          {hint ? (
+          {busyElsewhere ? (
+            <span className={`${styles.hint} ${styles.hintActive} ${styles.busyHint}`} id={hintId}>
+              <span className={styles.busyText}>
+                「{busyElsewhere.title}」{busyElsewhere.waitingFor ? BUSY_ELSEWHERE_HINTS[busyElsewhere.waitingFor] : BUSY_ELSEWHERE_GENERATING}
+              </span>
+              {busyElsewhere.conversationId !== null && (
+                <button
+                  type="button"
+                  className={styles.hintAction}
+                  onClick={() => onOpenBusyConversation(busyElsewhere.conversationId as number)}
+                >
+                  回到該對話
+                </button>
+              )}
+              <button type="button" className={styles.hintAction} onClick={onStop}>
+                停止產生
+              </button>
+            </span>
+          ) : hint ? (
             <span className={`${styles.hint} ${styles.hintActive}`} id={hintId}>{hint}</span>
           ) : (
             <span className={styles.hint}>
               可貼上截圖或拖曳檔案{skills.length > 0 && '，輸入 / 指定技能'}
             </span>
           )}
-          <span className={`${styles.hint} ${styles.keyboardHint}`}>按 Enter 發送，Shift + Enter 換行</span>
+          {!sending && <span className={`${styles.hint} ${styles.keyboardHint}`}>按 Enter 傳送，Shift + Enter 換行</span>}
         </div>
       </div>
     </div>

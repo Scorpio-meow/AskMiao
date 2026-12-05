@@ -135,6 +135,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  view-transition-class: nav-item;
 }
 
 .navButtonActive,
@@ -152,6 +153,24 @@
   background-color: var(--bg-surface-elevated);
   box-shadow: var(--shadow-xs);
   view-transition-name: nav-indicator;
+}
+
+.navActivity {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-primary);
+}
+
+.navActivityDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--color-primary);
+}
+
+.navActivity[data-activity='waiting'] .navActivityDot {
+  background-color: var(--color-warning);
+  outline: 2px solid var(--color-warning-bg);
 }
 
 @media (max-width: 599px) {

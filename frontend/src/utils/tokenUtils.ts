@@ -1,4 +1,5 @@
 import { jwtDecode, JwtPayload } from 'jwt-decode';
+import { resetSession } from './sessionReset';
 const decodeToken = (token: string): JwtPayload | null => {
   try {
     return jwtDecode<JwtPayload>(token);
@@ -18,5 +19,6 @@ export const isTokenExpired = (token: string, bufferTime: number = 300): boolean
 export const clearAuth = (): void => {
   localStorage.removeItem('access_token');
   localStorage.removeItem('user_info');
+  resetSession();
   console.log('[Auth] 已清除認證資訊');
 };

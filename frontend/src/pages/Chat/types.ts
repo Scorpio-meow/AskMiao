@@ -27,6 +27,7 @@ export interface SnackbarState {
   key: number;
 }
 export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type WaitingFor = 'question' | 'approval';
 export interface ChatHeaderProps {
   connections: ChatConnectionOption[];
   selectedChoice: string;
@@ -34,12 +35,13 @@ export interface ChatHeaderProps {
   reasoningEffort: string;
   onSelectReasoningEffort: (effort: string) => void;
   modelsLoading: boolean;
+  modelsError: boolean;
   onRefreshModels: () => void;
   currentConversation: Conversation | null;
   onOpenSidebar?: () => void;
   sidebarOpen?: boolean;
   sidebarId?: string;
-  onOpenFiles?: () => void;
+  onOpenFiles?: (anchor: HTMLElement) => void;
 }
 export interface ChatSidebarProps {
   id: string;
@@ -47,9 +49,12 @@ export interface ChatSidebarProps {
   onClose: () => void;
   conversations: Conversation[];
   currentConversation: Conversation | null;
+  generatingConversationId: number | null;
+  generatingNeedsReply: boolean;
+  unreadConversationIds: ReadonlySet<number>;
   onSelectConversation: (id: number) => void;
   onNewConversation: () => void;
-  onDeleteConversation: (id: number) => void;
+  onDeleteConversation: (id: number, anchor: HTMLElement) => void;
   loading: boolean;
   loadError: string | null;
   onRetryLoad: () => void;
@@ -66,14 +71,15 @@ export interface ChatMessageItemProps {
   onRetry?: (failedMessage: Message) => void;
   deletedFileIds: ReadonlySet<number>;
   onDownloadFile: (file: FileCardInfo) => void;
-  onDeleteFile: (file: FileCardInfo) => void;
+  onDeleteFile: (file: FileCardInfo, anchor: HTMLElement) => void;
   onPreviewFile: (file: FileCardInfo) => void;
 }
 export interface ChatMessageListProps {
   messages: Message[];
   conversationLoading: boolean;
-  sending: boolean;
-  streamingMessageId: number | null;
+  busy: boolean;
+  streamingKey: string | null;
+  unanswered: boolean;
   loadingMore: boolean;
   hasMoreMessages: boolean;
   onLoadMore: () => void;
@@ -84,7 +90,7 @@ export interface ChatMessageListProps {
   onRetry: (failedMessage: Message) => void;
   deletedFileIds: ReadonlySet<number>;
   onDownloadFile: (file: FileCardInfo) => void;
-  onDeleteFile: (file: FileCardInfo) => void;
+  onDeleteFile: (file: FileCardInfo, anchor: HTMLElement) => void;
   onPreviewFile: (file: FileCardInfo) => void;
 }
 export type { ChatAttachment } from '../../services/api';
@@ -96,6 +102,10 @@ export interface ChatInputAreaProps {
   onStop: () => void;
   sending: boolean;
   streamingHere: boolean;
+  busyElsewhere: { title: string; conversationId: number | null; waitingFor: WaitingFor | null } | null;
+  onOpenBusyConversation: (conversationId: number) => void;
+  waitingFor?: WaitingFor | null;
+  focusSignal?: number;
   disabled?: boolean;
   attachments?: ChatAttachment[];
   onAddAttachments?: (attachments: ChatAttachment[]) => void;

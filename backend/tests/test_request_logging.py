@@ -149,10 +149,12 @@ async def test_ollama_chat_logs_duration_usage_and_phase_timings(monkeypatch, fo
             "total_duration": 250_000_000,
         })
     monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    stats = {}
     message = await llm_client.chat_completion(
-        [{"role": "user", "content": SECRET_PROMPT}], endpoint=LOCAL_OLLAMA, model_name="qwen3:8b", timeout=42
+        [{"role": "user", "content": SECRET_PROMPT}], endpoint=LOCAL_OLLAMA, model_name="qwen3:8b", timeout=42, on_stats=stats.update
     )
     assert message == {"role": "assistant", "content": "答案"}
+    assert stats["stop_reason"] == "stop" and not llm_client.hit_output_limit(stats)
     start, done = _llm_lines(formatted_logs)
     assert "LLM 呼叫開始" in start and "timeout_s=42" in start and f"prompt_chars={len(SECRET_PROMPT)}" in start
     assert "host=localhost" in start
@@ -193,10 +195,12 @@ async def test_ollama_stream_logs_first_chunk_and_final_usage(monkeypatch, forma
             b'{"message":{"content":""},"done":true,"done_reason":"length","prompt_eval_count":9,"eval_count":2,"eval_duration":5000000}\n'
         ))
     monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    stats = {}
     chunks = [chunk async for chunk in llm_client.stream_completion(
-        [{"role": "user", "content": "hi"}], endpoint=LOCAL_OLLAMA, model_name="qwen3:8b"
+        [{"role": "user", "content": "hi"}], endpoint=LOCAL_OLLAMA, model_name="qwen3:8b", on_stats=stats.update
     )]
     assert chunks == ["ab", "cd"]
+    assert llm_client.hit_output_limit(stats)
     start, done = _llm_lines(formatted_logs)
     assert f"timeout_s={settings.LLM_TIMEOUT}" in start
     for expected in ("LLM 呼叫完成", "mode=stream", "chunks=2", "output_chars=4", "first_chunk_ms=", "input_tokens=9",

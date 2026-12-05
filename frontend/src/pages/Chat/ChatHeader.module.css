@@ -135,6 +135,10 @@
   pointer-events: none;
 }
 
+.compactValue {
+  display: none;
+}
+
 @media (min-width: 900px) {
   .menuButton {
     display: none;
@@ -161,16 +165,57 @@
   }
 
   .effortSelect {
-    flex: 0 1 auto;
+    flex: none;
   }
 
   .modelSelect .select {
     max-width: none;
   }
+
+  .effortSelect .compactValue {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 28px 0 31px;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .effortSelect .selectLead {
+    z-index: 1;
+  }
+
+  .effortSelect .select {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    color: transparent;
+  }
+}
+
+@media (max-width: 599px) and (forced-colors: active) {
+  .effortSelect .compactValue {
+    display: none;
+  }
+
+  .effortSelect .select {
+    position: static;
+    height: auto;
+  }
 }
 
 @media (pointer: coarse) {
   .select {
+    min-height: 44px;
+    font-size: var(--font-size-base);
+  }
+
+  .effortSelect .compactValue {
     min-height: 44px;
     font-size: var(--font-size-base);
   }

@@ -301,6 +301,7 @@ class MessageCreate(BaseModel):
     mode: str = Field(default=RESEARCH_MODE, pattern=CHAT_MODE_PATTERN)
     allow_web: bool = True
     attachments: Optional[List[FileAttachment]] = Field(default=[], max_length=MAX_CHAT_ATTACHMENTS)
+    retry_message_id: Optional[int] = None
     @model_validator(mode="after")
     def validate_attachment_total(self) -> "MessageCreate":
         total = sum(decoded_data_url_size(att.data_url) for att in self.attachments or [] if att.data_url)
@@ -323,6 +324,10 @@ class MessageResponse(BaseModel):
     research_trace: Optional[List[Dict[str, Any]]] = None
     plan: Optional[List[Dict[str, Any]]] = None
     files: Optional[List[Dict[str, Any]]] = None
+    truncated: bool = False
+    incomplete: bool = False
+    error_id: Optional[str] = None
+    deleted_file_ids: List[int] = []
 class ConversationResponse(BaseModel):
     id: int
     title: str

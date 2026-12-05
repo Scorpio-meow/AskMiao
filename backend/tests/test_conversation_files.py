@@ -9,7 +9,7 @@ import pymupdf
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from app.api import chat as chat_api
@@ -234,6 +234,37 @@ def test_deleting_a_conversation_removes_its_files(session_factory):
     with session_factory() as db:
         assert ChatService().delete_conversation(db, 10, 1)
         assert db.query(ConversationFile).count() == 0
+def test_messages_list_the_files_they_refer_to_that_no_longer_exist(api, session_factory):
+    client, current = api
+    kept, gone, produced, removed = (add(session_factory, name, b"x") for name in ("保留.txt", "刪掉.txt", "產出.md", "舊版.md"))
+    elsewhere = add(session_factory, "別的對話.txt", b"x", conversation_id=20, user_id=2)
+    def attachment(file_id):
+        return {"filename": "a.txt", "file_type": "text/plain", "file_id": file_id}
+    def file_event(file_id):
+        return {"action": "created", "file": {"id": file_id, "filename": "a.md"}}
+    contexts = [
+        (True, {"attachments": [attachment(kept.id), attachment(gone.id), attachment(None)]}),
+        (False, {"files": [file_event(produced.id), file_event(removed.id), file_event(removed.id), file_event(elsewhere.id)]}),
+        (False, {"sources": []}),
+        (True, None),
+    ]
+    with session_factory() as db:
+        for is_user, context in contexts:
+            db.add(Message(conversation_id=10, content="訊息", is_user=is_user, context_used=json.dumps(context) if context else None))
+        db.commit()
+    def listed(**params):
+        return [message["deleted_file_ids"] for message in client.get("/api/chat/conversations/10/messages", params=params).json()]
+    assert listed() == [[], [elsewhere.id], [], []]
+    for file in (gone, removed):
+        assert client.delete(f"/api/chat/files/{file.id}").status_code == 200
+    assert listed() == [[gone.id], [removed.id, elsewhere.id], [], []]
+    assert listed(limit=2) == [[], []]
+    assert listed(limit=1, offset=3) == [[gone.id]]
+    statements = []
+    with session_factory() as db:
+        event.listen(db.get_bind(), "before_cursor_execute", lambda connection, cursor, statement, *rest: statements.append(statement))
+        ChatService().get_conversation_messages(db, 10, 1)
+    assert sum("conversation_files" in statement for statement in statements) == 1
 @pytest.mark.asyncio
 async def test_document_attachments_are_stored_as_files(session_factory, monkeypatch):
     with session_factory() as db:

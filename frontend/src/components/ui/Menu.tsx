@@ -1,10 +1,10 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useOverlayBehavior } from './useOverlayBehavior';
+import { InitialFocus, useOverlayBehavior } from './useOverlayBehavior';
 import { useHeldWhileClosing, usePresence } from './usePresence';
 import { Icon } from './Icon';
 import styles from './Menu.module.css';
-type Placement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
+export type Placement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
 const ANCHOR_GAP = 6;
 const VIEWPORT_PADDING = 8;
 function useAnchoredPosition(
@@ -165,6 +165,7 @@ export interface PopoverProps {
   children: React.ReactNode;
   className?: string;
   placement?: Placement;
+  initialFocus?: InitialFocus;
   'aria-label': string;
 }
 export const Popover: React.FC<PopoverProps> = ({
@@ -174,6 +175,7 @@ export const Popover: React.FC<PopoverProps> = ({
   children,
   className = '',
   placement = 'bottom-start',
+  initialFocus = 'container',
   'aria-label': ariaLabel,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -182,7 +184,7 @@ export const Popover: React.FC<PopoverProps> = ({
   const content = useHeldWhileClosing(open, children);
   const anchor = useHeldWhileClosing(open, anchorEl);
   const label = useHeldWhileClosing(open, ariaLabel);
-  useOverlayBehavior(open, panelRef, onClose, 'container');
+  useOverlayBehavior(open, panelRef, onClose, initialFocus);
   if (!mounted || !anchor) return null;
   return createPortal(
     <>

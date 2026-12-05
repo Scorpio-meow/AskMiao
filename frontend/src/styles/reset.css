@@ -168,6 +168,10 @@ p {
   height: 100%;
 }
 
+::view-transition-group(.nav-item) {
+  z-index: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),

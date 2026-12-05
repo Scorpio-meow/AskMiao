@@ -1,10 +1,10 @@
 export const REASONING_EFFORT_OPTIONS = [
-  { value: 'none', label: '無推理 (None / 快速)', shortLabel: '無 (None)' },
-  { value: 'low', label: '輕度推理 (Low / 平衡)', shortLabel: '輕度 (Low)' },
-  { value: 'medium', label: '標準推理 (Medium / 預設)', shortLabel: '標準 (Medium)' },
-  { value: 'high', label: '深度推理 (High / 嚴密)', shortLabel: '深度 (High)' },
-  { value: 'xhigh', label: '極致推理 (X-High / 長程)', shortLabel: '極致 (X-High)' },
-  { value: 'max', label: '最大推理 (Max / 無限制)', shortLabel: '最大 (Max)' },
+  { value: 'none', label: '無推理 (None / 快速)', shortLabel: '無 (None)', compactLabel: '無' },
+  { value: 'low', label: '輕度推理 (Low / 平衡)', shortLabel: '輕度 (Low)', compactLabel: '輕度' },
+  { value: 'medium', label: '標準推理 (Medium / 預設)', shortLabel: '標準 (Medium)', compactLabel: '標準' },
+  { value: 'high', label: '深度推理 (High / 嚴密)', shortLabel: '深度 (High)', compactLabel: '深度' },
+  { value: 'xhigh', label: '極致推理 (X-High / 長程)', shortLabel: '極致 (X-High)', compactLabel: '極致' },
+  { value: 'max', label: '最大推理 (Max / 無限制)', shortLabel: '最大 (Max)', compactLabel: '最大' },
 ];
 const CLAUDE_XHIGH_MODELS = [
   'claude-fable-5-1',

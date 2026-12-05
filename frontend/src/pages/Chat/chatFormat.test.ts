@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Conversation, Message } from '../../services/api';
 import {
+  canAnswerInPlace,
   completionAnnouncement,
   describeAttachmentType,
   findRetryQuestion,
@@ -116,11 +117,25 @@ describe('message helpers', () => {
     expect(completionAnnouncement(question)).toBe('');
     expect(completionAnnouncement(failed)).toBe('回答失敗：連線中斷');
     expect(completionAnnouncement({ ...failed, error: undefined, stopped: true })).toBe('已停止產生回答');
+    expect(completionAnnouncement({ ...failed, error: undefined, disconnected: true })).toBe('連線中斷，回答可能仍在伺服器上繼續產生');
     expect(completionAnnouncement({ id: 5, content: '好', is_user: false })).toBe('AI 已完成回答');
   });
+  it('answers in place only when nothing saved follows the question', () => {
+    const asked: Message = { id: 31, content: '特休怎麼算', is_user: true };
+    const stopped: Message = { content: '部分', is_user: false, stopped: true };
+    const answered: Message = { id: 32, content: '七天', is_user: false };
+    const partial: Message = { id: 33, content: '七', is_user: false, incomplete: true };
+    expect(canAnswerInPlace([asked, stopped], asked)).toBe(true);
+    expect(canAnswerInPlace([asked, answered], asked)).toBe(false);
+    expect(canAnswerInPlace([asked, partial, stopped], asked)).toBe(true);
+    expect(canAnswerInPlace([asked, partial, { id: 34, content: '再問', is_user: true }], asked)).toBe(false);
+    expect(canAnswerInPlace([{ content: '還沒存', is_user: true }], asked)).toBe(false);
+    expect(canAnswerInPlace([stopped], { content: '還沒存', is_user: true })).toBe(false);
+  });
   it('builds keys from ids when present', () => {
-    expect(messageKey(7, 0)).toBe('id-7');
-    expect(messageKey(undefined, 3)).toBe('index-3');
+    expect(messageKey({ id: 7 }, 0)).toBe('id-7');
+    expect(messageKey({}, 3)).toBe('index-3');
+    expect(messageKey({ id: 7, client_key: 'run-1-assistant' }, 0)).toBe('run-1-assistant');
   });
 });
 describe('groupConversations', () => {

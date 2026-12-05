@@ -4,7 +4,7 @@ from app.core.llm_client import LlmEndpoint
 from app.rag.retrievers.hybrid import RetrievedChunk
 from app.rag.types import Document
 from app.rag.tools import ResearchToolRegistry
-from app.rag.agent import ResearchAgent
+from app.rag.agent import ModelCallFailed, ResearchAgent
 class MockRetriever:
     def smart_search(self, query: str, target_document=None):
         doc1 = Document(
@@ -42,21 +42,18 @@ async def test_research_tool_registry(monkeypatch):
 async def final_result(events):
     return [event async for event in events if event["event"] == "done"][-1]["data"]
 @pytest.mark.asyncio
-async def test_research_agent_run():
+async def test_research_agent_run_with_an_unreachable_model_reports_the_failure():
     retriever = MockRetriever()
     registry = ResearchToolRegistry(retriever=retriever)
     agent = ResearchAgent(tool_registry=registry)
-    result = await final_result(agent.stream_research(
-        query="請幫我查詢特休規定",
-        endpoint=LlmEndpoint("openai", "http://127.0.0.1:9", None, None, False),
-        model_name="gpt-5.6-luna",
-        allow_web=True
-    ))
-    assert "answer" in result
-    assert "sources" in result
-    assert "sources_detail" in result
-    assert "research_trace" in result
-    assert "retrieval_strategy" in result
+    with pytest.raises(ModelCallFailed) as raised:
+        await final_result(agent.stream_research(
+            query="請幫我查詢特休規定",
+            endpoint=LlmEndpoint("openai", "http://127.0.0.1:9", None, None, False),
+            model_name="gpt-5.6-luna",
+            allow_web=True
+        ))
+    assert raised.value.error_id in str(raised.value)
 def test_page_title_is_the_first_title():
     from app.core.html_text import extract_text_and_title
     title, text, _ = extract_text_and_title(

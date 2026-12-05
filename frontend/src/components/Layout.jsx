@@ -1,14 +1,25 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { useNavigate, useLocation, Outlet, NavLink } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { LOGOUT_UNCONFIRMED_NOTICE } from '../services/authService';
 import { useTheme } from '../contexts/ThemeContext';
 import { APP_NAME } from '../config/brand';
 import NetworkStatus from './NetworkStatus';
-import { Avatar, Menu, MenuItem, MenuDivider, MenuGroup, Icon } from './ui';
+import { Avatar, Menu, MenuItem, MenuDivider, MenuGroup, Icon, Spinner } from './ui';
 import { runViewTransition } from '../utils/viewTransition';
+import { chatActivity, getChatSession, resumeAny, subscribeChatSession } from '../services/chatSession';
 import markUrl from '../assets/brand/askmiao-mark.png';
 import styles from './Layout.module.css';
+const CHAT_PATH = '/chat';
+const CHAT_ACTIVITY_LABELS = {
+  generating: '正在產生回答',
+  waiting: '等你回應',
+  unread: '有新的回答',
+};
+const conversationIdIn = (pathname) => {
+  const match = /^\/chat\/(\d+)$/.exec(pathname);
+  return match ? Number(match[1]) : null;
+};
 const THEME_OPTIONS = [
   { value: 'light', label: '淺色', icon: 'sun' },
   { value: 'dark', label: '深色', icon: 'moon' },
@@ -22,12 +33,18 @@ function Layout() {
   useEffect(() => {
     if (isAuthenticated) getCurrentUser();
   }, [isAuthenticated, getCurrentUser, location.pathname]);
+  const chatSession = useSyncExternalStore(subscribeChatSession, getChatSession);
+  const onChatPage = location.pathname.startsWith(CHAT_PATH);
+  const activity = onChatPage ? null : chatActivity(chatSession);
+  useEffect(() => {
+    if (isAuthenticated) resumeAny(conversationIdIn(window.location.pathname)).catch(() => undefined);
+  }, [isAuthenticated]);
   const [anchorEl, setAnchorEl] = useState(null);
   const menuId = useId();
   const open = Boolean(anchorEl);
-  const isFixedLayout = location.pathname.startsWith('/chat');
+  const isFixedLayout = onChatPage;
   const navItems = [
-    { to: '/chat', icon: 'chat', label: '聊天' },
+    { to: CHAT_PATH, icon: 'chat', label: '聊天' },
     ...(user?.is_admin
       ? [
         { to: '/tools', icon: 'tools', label: 'AI 工具' },
@@ -82,6 +99,14 @@ function Layout() {
                           <span className={styles.navContent} style={{ viewTransitionName: `nav-item-${index}` }}>
                             <Icon name={item.icon} size={17} />
                             <span className={styles.navLabel}>{item.label}</span>
+                            {item.to === CHAT_PATH && activity && (
+                              <span className={styles.navActivity} data-activity={activity}>
+                                {activity === 'generating'
+                                  ? <Spinner size={12} />
+                                  : <span className={styles.navActivityDot} aria-hidden="true" />}
+                                <span className="sr-only">{CHAT_ACTIVITY_LABELS[activity]}</span>
+                              </span>
+                            )}
                           </span>
                         </>
                       )}

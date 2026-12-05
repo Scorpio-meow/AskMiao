@@ -55,7 +55,11 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
   const files = message.files || [];
   const hasTrace = trace.length > 0;
   const hasText = Boolean(mainContent.trim());
-  const isSettled = Boolean(message.error || message.stopped);
+  const isSettled = Boolean(message.error || message.stopped || message.disconnected);
+  const isLive = isStreaming && !isSettled;
+  const isWaitingForUser = Boolean(message.pending_approval || message.pending_question);
+  const isWorkingQuietly = isLive && !hasText && !isWaitingForUser && !trace.some((step) => step.status === 'running');
+  const isEmptyAnswer = !isStreaming && !isSettled && !hasText && files.length === 0;
   const timestamp = message.created_at ? formatMessageTime(message.created_at, new Date()) : null;
   const attachmentGallery = attachments.length > 0 && (
     <div className={styles.attachmentGallery}>
@@ -123,7 +127,7 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
       {isUser ? (
         <div className={styles.userColumn}>
           <div className={styles.userBubble}>
-            <span className="sr-only">您說：</span>
+            <span className="sr-only">你說：</span>
             {attachmentGallery}
             {mainContent && <div className={styles.userText}>{mainContent}</div>}
           </div>
@@ -131,14 +135,14 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
         </div>
       ) : (
         <>
-          <span className={`${styles.assistantMark} ${isStreaming && !isSettled ? styles.assistantMarkLive : ''}`} aria-hidden="true">
+          <span className={`${styles.assistantMark} ${isLive ? styles.assistantMarkLive : ''}`} aria-hidden="true">
             <img src={markUrl} alt="" width="20" height="20" />
           </span>
           <div className={styles.assistantColumn}>
-            <span className="sr-only">AskMiao 回覆：</span>
+            <span className="sr-only">AI 回覆：</span>
             {attachmentGallery}
             {message.plan && message.plan.length > 0 && (
-              <PlanChecklist plan={message.plan} isStreaming={isStreaming && !isSettled} />
+              <PlanChecklist plan={message.plan} isStreaming={isLive} />
             )}
             {hasTrace && (
               <ResearchTraceBlock trace={trace} hasContent={hasText} isStreaming={isStreaming} />
@@ -152,18 +156,60 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
             {thinkContent && (
               <ThinkBlock thinkContent={thinkContent} isOpen={isThinkingOpen} onToggle={() => onToggleThinking(thinkId)} />
             )}
-            {!hasText && !hasTrace && !isSettled ? (
+            {hasText && (
+              <MarkdownContent content={mainContent} citations={message.sources_detail} streaming={isLive} />
+            )}
+            {isWorkingQuietly && (
               <div className={styles.pending} role="status">
                 <span className={styles.typingDots} aria-hidden="true">
                   <span />
                   <span />
                   <span />
                 </span>
-                <span>AI 正在分析您的問題...</span>
+                <span>{hasTrace ? 'AI 正在整理下一步...' : 'AI 正在分析你的問題...'}</span>
               </div>
-            ) : hasText ? (
-              <MarkdownContent content={mainContent} citations={message.sources_detail} streaming={isStreaming && !isSettled} />
-            ) : null}
+            )}
+            {isEmptyAnswer && (
+              <div className={styles.stoppedNote}>
+                <Icon name="info" size={14} />
+                <span>這次沒有產生回答。</span>
+                {onRetry && (
+                  <button type="button" className={styles.noteAction} onClick={() => onRetry(message)}>
+                    重新傳送
+                  </button>
+                )}
+              </div>
+            )}
+            {message.truncated && (
+              <div className={styles.stoppedNote}>
+                <Icon name="info" size={14} />
+                <span>這則回答達到模型的輸出長度上限，內容可能不完整。</span>
+              </div>
+            )}
+            {message.incomplete && (
+              <div className={styles.stoppedNote}>
+                <Icon name="info" size={14} />
+                <span>
+                  產生途中模型連線中斷，這則回答可能不完整{message.error_id ? `（錯誤代碼：${message.error_id}）` : ''}。
+                </span>
+                {onRetry && (
+                  <button type="button" className={styles.noteAction} onClick={() => onRetry(message)}>
+                    重新產生
+                  </button>
+                )}
+              </div>
+            )}
+            {message.disconnected && (
+              <div className={styles.stoppedNote}>
+                <Icon name="info" size={14} />
+                <span>連線中斷，回答可能仍在伺服器上繼續產生。按「重新連線」接回。</span>
+                {onRetry && (
+                  <button type="button" className={styles.noteAction} onClick={() => onRetry(message)}>
+                    重新連線
+                  </button>
+                )}
+              </div>
+            )}
             {message.error && (
               <div className={styles.errorBlock}>
                 <Icon name="error" size={17} className={styles.errorIcon} />
@@ -179,6 +225,11 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
               <div className={styles.stoppedNote}>
                 <Icon name="info" size={14} />
                 <span>已停止產生。這則回答沒有被儲存，重新整理後不會出現。</span>
+                {onRetry && (
+                  <button type="button" className={styles.noteAction} onClick={() => onRetry(message)}>
+                    重新產生
+                  </button>
+                )}
               </div>
             )}
             {files.length > 0 && (

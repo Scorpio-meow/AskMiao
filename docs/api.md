@@ -2,7 +2,7 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> 本文件說明 AskMiao 後端 **10.0.1** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
+> 本文件說明 AskMiao 後端 **11.0.0** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
 
 ## 目錄
 
@@ -217,7 +217,7 @@
 | `404` | 資源不存在（對話、文件、工具、MCP 伺服器、使用者、待核准的工具呼叫），或 `ENABLE_API_DOCS=false` 時的 `/docs`、`/redoc`、`/openapi.json` |
 | `413` | 請求本文超過上限，或使用者的附件儲存量已達上限 |
 | `422` | 欄位驗證失敗（含長度、數量與大小上限） |
-| `429` | 超過速率限制（回應為純文字 `Rate limit exceeded. Please try again later.`，附 `Retry-After: 60`）、登入識別或來源 IP 因登入失敗次數過多而暫停登入（`登入失敗次數過多，請稍後再試`，`Retry-After` 為剩餘秒數；暫停期間即使密碼正確也一樣），或同一位使用者同時進行的回答串流超過 2 個 |
+| `429` | 超過速率限制（回應為純文字 `Rate limit exceeded. Please try again later.`，附 `Retry-After: 60`）、登入識別或來源 IP 因登入失敗次數過多而暫停登入（`登入失敗次數過多，請稍後再試`，`Retry-After` 為剩餘秒數；暫停期間即使密碼正確也一樣），或同一位使用者已有 2 個回答正在產生 |
 | `500` | 未預期例外：`detail` 中附錯誤代碼、固定的說明，或純文字 `Internal Server Error`（見「錯誤代碼機制」） |
 
 自訂 API 工具的執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest) 的測試端點與 Agent 的工具結果）另以 `status_code` 欄位回報：請求送出後為上游回傳的狀態碼；後端自行中止時附 `error`，狀態碼為 `400`（參數無效）、`403`（SSRF 防護拒絕）、`500`（未預期例外）、`502`（上游回應超過 1 MiB，或無法取得 OAuth2 存取權杖）或 `504`（超過工具的總時限）。這些不是 API 本身的 HTTP 狀態碼，測試端點仍回傳 `200`。

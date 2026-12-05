@@ -7,6 +7,9 @@
 ## 目錄
 
 - [POST /api/chat/send](#post-apichatsend)
+- [GET /api/chat/generations](#get-apichatgenerations)
+- [GET /api/chat/conversations/{conversation_id}/generation](#get-apichatconversationsconversation_idgeneration)
+- [POST /api/chat/conversations/{conversation_id}/generation/stop](#post-apichatconversationsconversation_idgenerationstop)
 - [GET /api/chat/models](#get-apichatmodels)
 - [GET /api/chat/tools](#get-apichattools)
 - [GET /api/chat/conversations](#get-apichatconversations)
@@ -27,7 +30,7 @@
 
 ## POST /api/chat/send
 
-送出訊息並啟動 `ResearchAgent`。回應為 **Server-Sent Events** 串流（`Content-Type: text/event-stream`，附 `Cache-Control: no-cache` 與 `X-Accel-Buffering: no`）。
+送出訊息並啟動 `ResearchAgent`。回應為 **Server-Sent Events** 串流（`Content-Type: text/event-stream`，附 `Cache-Control: no-cache` 與 `X-Accel-Buffering: no`）。回答在後端的背景工作中產生，這個回應只是從第一個事件開始訂閱它：用戶端中斷連線不會讓回答停下來，之後可以用 [`GET /api/chat/conversations/{conversation_id}/generation`](#get-apichatconversationsconversation_idgeneration) 接回去，要停止則呼叫 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop)。
 
 **請求主體**
 
@@ -41,6 +44,7 @@
 | `mode` | string | 否 | `research` | `research` 為查證模式；`agent` 為代理模式，改用代理的系統提示詞並多一個 `update_plan` 工具，見 [研究 Agent 與工具：代理模式](../agent.md#代理模式)；其他值回傳 `422` |
 | `allow_web` | boolean | 否 | `true` | 這次提問能不能上網（聊天頁輸入框旁的「上網」開關）：`true` 時提供 `web_search` 與 `web_fetch`，系統提示詞要求知識庫查不到而問題可能是公開資訊時接著上網查；`false` 時不提供，呼叫也會被拒絕，系統提示詞告訴模型使用者關閉了上網。伺服器 `ENABLE_WEB_SEARCH=false` 時兩者都不提供，也不附上網路規則 |
 | `attachments` | array | 否 | `[]` | 附件，最多 5 個，見下表 |
+| `retry_message_id` | integer | 否 | `null` | 重新產生一則還沒有完整回答的問題（例如回答被停止、模型連線失敗，或回答寫到一半模型連線中斷）：填入那則使用者訊息的 ID，必須是自己對話中的使用者訊息，而且它之後沒有其他訊息，或只有標記 `incomplete` 的助理訊息；這些未完成的回答在請求被接受時先刪除，再重新產生。這時不另存一則使用者訊息，改用那則訊息存下的內容與附件（圖片的 `data_url`、文件的 `file_id` 與已擷取的文字；文件沒有存到文字時重新讀取對話檔案），請求的 `content` 與 `attachments` 一律忽略；`conversation_id` 有填時必須是那則訊息所在的對話。前文為那則訊息之前的內容 |
 
 `attachments[]` 欄位：
 
@@ -60,19 +64,24 @@
 | 狀態碼 | 情況 |
 |---|---|
 | `400` | `model_name` 不在可用模型清單內；附件檔名去掉不允許的字元後是空白，或這個對話的檔案將超過 100 個 |
+| `404` | `retry_message_id` 不存在或不是自己的訊息（`找不到這則訊息`）；或對話在這次請求處理期間被刪除（`找不到該對話`） |
+| `409` | 這個對話已有回答正在產生（`這個對話正在產生回答，請等它完成或先停止`），用戶端已經中斷連線、還在後端產生的回答也算；先等前一個回答結束最多 2 秒（`CONVERSATION_BUSY_GRACE_SECONDS`），讓回答剛完成或剛停止時送出的請求不會被擋。被拒絕的請求不會存下使用者訊息 |
+| `409` | `retry_message_id` 指的訊息之後有使用者訊息或沒有標記 `incomplete` 的助理訊息、它本身不是使用者訊息，或和請求的 `conversation_id` 不在同一個對話（`這則訊息已經有後續內容，無法重新產生，請重新輸入問題`） |
 | `413` | 請求本文超過上限（未帶有效存取權杖時為 1 MiB），或這位使用者存在資料庫的附件與對話檔案總量將超過 200 MiB（`附件儲存空間已達上限…`） |
 | `422` | 欄位驗證失敗：訊息過長、附件過多或過大、`data_url` 不是 base64 `data:` URL 等 |
-| `429` | 這位使用者已有 2 個回答正在串流 |
+| `429` | 這位使用者已有 2 個回答正在產生；用戶端已經中斷連線、還在後端產生的回答也算 |
+
+同一個對話一次只產生一個回答。這個限制和每位使用者的名額都在回答結束（`done`、`error` 或 `stopped`）時釋放，不是在用戶端離開時；兩者與正在產生的回答都記在後端行程的記憶體中，不跨行程。後端重啟時正在產生的回答會遺失，使用者訊息則已存入，可以帶 `retry_message_id` 重新產生。`conversation_id` 不屬於自己時會建立新對話，不會佔用或等待別人的對話。
 
 **`reasoning_effort` 的處理**：前端提供 `none`、`low`、`medium`、`high`、`xhigh`、`max` 六檔；後端接受 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，其他值不會傳給模型。各供應商的對應：OpenAI 與 Microsoft Foundry 的 GPT 模型直接傳送（`gpt-6*` 與 Foundry 上的 GPT 走 Responses API，`none` 只有 `luna` 系列接受，其餘改送 `low`；`minimal` 一律改送 `low`），Claude 送 `output_config.effort`（`none`、`minimal` 改送 `low`），Gemini 對應到 `minimal` 至 `high`（`none` 改 `minimal`，`xhigh`、`max` 改 `high`），Ollama 對應到 `think`（`none` 為 `false`，`xhigh`、`max` 改 `high`），vLLM 直接傳送（由 vLLM 依模型的對話範本套用，例如 `none` 會關閉 Qwen3 的思考）；Foundry 上非 OpenAI 的模型不送。使用 Chat Completions 的 OpenAI 模型中，`gpt-5.x`（名稱含 `gpt-5.`）在帶工具呼叫時一律改送 `none`；原始的 `gpt-5`、`gpt-5-mini`、`gpt-5-nano` 不接受 `none`、`xhigh`、`max`，選 `none` 時改送 `minimal`，選 `xhigh`、`max` 時改送 `high`，其他情況照使用者的選擇傳送。
 
 ### SSE 事件
 
-每個事件的格式為 `event: <名稱>\ndata: <JSON>\n\n`，依序如下：
+每個事件的格式為 `event: <名稱>\ndata: <JSON>\n\n`，依序如下；每個串流都以 `done`、`error` 或 `stopped` 其中一個事件結束，而且只有一個：
 
 | 事件 | 時機 | `data` 欄位 |
 |---|---|---|
-| `start` | 使用者訊息已存入資料庫 | `conversation_id`、`user_message_id`、`attachment_file_ids`（依 `attachments` 的順序，存成對話檔案的附件為檔案編號，其餘為 `null`） |
+| `start` | 使用者訊息已存入資料庫；帶 `retry_message_id` 時為原本那則訊息 | `conversation_id`、`user_message_id`、`attachment_file_ids`（依 `attachments` 的順序，存成對話檔案的附件為檔案編號，其餘為 `null`；重新產生時依原本那則訊息存下的附件） |
 | `step_start` | 每次工具呼叫開始 | `step`（從 1 起算）、`tool`、`arguments`；模型在這一輪呼叫工具時附帶說明文字時，該輪第一個步驟另有 `note`；子代理的步驟另有 `agent`（例如 `子任務 1：國內出差`） |
 | `approval_required` | 工具需要核准，Agent 暫停等待（見 [`POST /api/chat/approvals/{approval_id}`](#post-apichatapprovalsapproval_id)） | `approval_id`、`step`、`tool`、`kind`、`tool_display_name`、`target`、`arguments` |
 | `approval_resolved` | 使用者回覆或等待逾時 | `approval_id`、`approved`（逾時為 `false`）、`remember` |
@@ -84,8 +93,9 @@
 | `token` | 答案文字 | `content` |
 | `answer_reset` | 先前以 `token` 送出的文字要換掉：那一輪模型最後仍要呼叫工具或模型呼叫失敗時清掉；答案完成後引用編號重新排過時，直接換成 `content`，之後才送 `sources` | `content`（選填）：改號後的整段答案；沒有這個欄位時清空 |
 | `sources` | 答案完成後 | `sources`（來源名稱，去重）、`sources_detail`（見下表） |
-| `done` | 助理訊息已存入資料庫；串流期間對話已被刪除時不儲存 | `message_id`（未儲存時為 `null`）、`conversation_id`、`answer`、`sources`、`sources_detail`、`research_trace`（所有 `step_end` 的內容）、`plan`（最後一次的計畫，沒有時為 `null`）、`files`（所有 `file` 事件的內容） |
-| `error` | API 層發生未預期例外；或串流開始時已沒有可用的串流名額（這位使用者已有 2 個回答正在串流），此時在 `start` 之前送出並結束串流 | `detail`（含錯誤代碼的訊息）、`error_id`、`request_id`；沒有串流名額時只有 `detail` |
+| `done` | 助理訊息已存入資料庫；儲存時對話已經不存在則不儲存 | `message_id`（未儲存時為 `null`）、`conversation_id`、`answer`、`sources`、`sources_detail`、`research_trace`（所有 `step_end` 的內容）、`plan`（最後一次的計畫，沒有時為 `null`）、`files`（所有 `file` 事件的內容）、`truncated`（最終回答停在模型的輸出長度上限時為 `true`，回答可能不完整）、`incomplete`（回答寫到一半模型連線中斷時為 `true`：`answer` 是已經產生的文字，後面不附加說明）、`error_id`（`incomplete` 為 `true` 時是伺服器日誌記下的錯誤代碼，否則為 `null`） |
+| `error` | 模型呼叫失敗（某一輪呼叫模型失敗，或產生最終回答的串流中斷）而且沒有留下任何回答文字，不論研究過程是否已有工具步驟，所以可能在 `step_end`、`plan` 或 `answer_reset` 之後送出；API 層發生未預期例外；或使用者訊息存入後已沒有可用的名額（這位使用者已有 2 個回答正在產生），此時不送 `start`，串流只有這一個事件。送出 `error` 後串流結束，不會再送 `done`，也不會儲存助理訊息 | `detail`（含錯誤代碼的訊息）、`error_id`、`request_id`（送出這則訊息那次請求的編號）；沒有名額時只有 `detail`。模型呼叫失敗而研究過程還沒有工具步驟時（代理模式只呼叫過 `update_plan` 也算），`detail` 為 `模型連線中斷，這次沒有產生回答。請稍後重新傳送，或改用其他模型（錯誤代碼：…）`；已經執行過工具時為 `模型連線中斷，這次沒有產生回答。中斷前已經執行過工具，重新傳送會再執行一次；有建立或修改檔案時，請先到「對話檔案」確認（錯誤代碼：…）`。`error_id` 與伺服器日誌記下的模型呼叫失敗同一個代碼 |
+| `stopped` | 回答被停止：呼叫了 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop)、對話被刪除，或後端正在關閉。不會再送 `done`，也不會儲存助理訊息；使用者訊息留著，可以帶 `retry_message_id` 重新產生 | `conversation_id` |
 
 `sources_detail` 只列答案以 `[n]` 實際引用的條目，依第一次引用的順序排列；沒有任何引用時 `sources` 與 `sources_detail` 都是空陣列。每筆的欄位依來源而定：
 
@@ -130,12 +140,54 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 **行為細節**
 
 - 每一輪呼叫模型時，文字超過 300 字（`MAX_STEP_NOTE_CHARS`，比工具呼叫前的一句進度說明長）就開始以多個 `token` 事件邊生成邊送出；那一輪最後仍要呼叫工具或模型呼叫失敗時，送出 `answer_reset`，用戶端要清掉這次助理訊息已收到的文字。較短的答案在該輪結束時以**一個** `token` 事件整段送出；模型回傳空內容而改請它重新作答時，同樣以多個 `token` 事件逐段串流。`done` 的 `answer` 是移除未知引用編號、再依第一次出現的順序改成從 1 起連續編號後的最終答案，和 `sources_detail` 的 `citation` 一致，用戶端應以它取代串流累積的內容。
-- 模型呼叫失敗或串流中斷時，錯誤會以 `token` 事件夾帶錯誤代碼送出（例如 `在執行自主研究時遇到連線異常（錯誤代碼：…）`），而不是 `error` 事件；伺服器日誌可依代碼查到完整例外。研究過程已有步驟時，改請模型根據已取得的資料回答，回答最後附上 `[模型呼叫失敗，回答可能不完整（錯誤代碼：…）]`；模型沒有產生任何文字時，回答為 `[模型沒有產生回答內容，請重新提問或改用其他模型]`。
-- 助理訊息在串流完成後才寫入資料庫。用戶端中途中斷連線（例如按下「停止」）時，這次的回答不會儲存，使用者訊息則已存入。
+- 模型呼叫失敗（某一輪呼叫模型失敗，或產生最終回答的串流中斷）時，結果看有沒有留下回答文字。研究過程還沒有任何工具步驟（`step_end`）就失敗時不再請模型作答；已有步驟時改請模型根據已取得的資料回答。最後沒有任何回答文字：送出 `error` 事件後結束，不儲存助理訊息；使用者訊息已存入，用戶端可以帶 `retry_message_id` 重新產生，不會重複存下問題，已經執行過工具時 `detail` 會提醒重新傳送會再執行一次。最後有回答文字：保留已經產生的文字並照常儲存，文字後面不附加說明，改由 `done` 與訊息物件的 `incomplete`（`true`）和 `error_id` 表示，這則回答可以帶 `retry_message_id` 換掉。沒有任何失敗而模型沒有產生文字時，回答為 `[模型沒有產生回答內容，請重新提問或改用其他模型]`，以 `token` 事件送出並照常儲存。舊版存下的回答最後可能帶著 `[模型呼叫失敗，回答可能不完整（錯誤代碼：…）]` 或 `[回答生成中斷（錯誤代碼：…）]`，這些訊息不會改寫，也沒有 `incomplete`。伺服器日誌可依代碼查到完整例外。
+- 最終回答因模型的輸出長度上限而停止時（OpenAI 相容 API 與 Ollama 的 `length`、Claude 的 `max_tokens`、OpenAI Responses API 的 `max_output_tokens`），`done` 的 `truncated` 為 `true`，同時存入助理訊息，訊息物件也帶 `truncated`；回答文字不變。OpenAI Responses API 的回應狀態為 `incomplete` 時，只有原因（`incomplete_details.reason`）是 `max_output_tokens`、已經有回答文字而且沒有工具呼叫才算這種情況；其他原因（例如 `content_filter`）、沒有文字，或停在工具呼叫中途，仍視為模型呼叫失敗。
+- 回答在後端的背景工作中產生，完成後才寫入資料庫。用戶端中途中斷連線（關閉或重新整理頁面、網路中斷）只會結束那一個串流回應：回答繼續產生並照常儲存，這個對話與使用者的名額到回答結束才釋放，期間可以用 [`GET /api/chat/conversations/{conversation_id}/generation`](#get-apichatconversationsconversation_idgeneration) 接回去。要停止回答必須呼叫 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop)：被停止的回答不會儲存，使用者訊息則已存入，可以帶 `retry_message_id` 重新產生。
 - 新對話的標題是第一則訊息的前 50 字，超過 50 字時再加上 `...`。
-- 助理訊息的 `sources`、`sources_detail`、`research_trace` 與 `plan` 會以 JSON 存入訊息的 `context_used` 資料庫欄位；附件資訊則存在使用者訊息的 `context_used`。API 回應只提供解析後的欄位，不再回傳原始的 `context_used`。
+- 助理訊息的 `sources`、`sources_detail`、`research_trace`、`plan`、`files`、`truncated`、`incomplete` 與 `error_id` 會以 JSON 存入訊息的 `context_used` 資料庫欄位；附件資訊則存在使用者訊息的 `context_used`。API 回應只提供解析後的欄位，不再回傳原始的 `context_used`。
 - 每次工具結果放進模型脈絡前最多 20,000 字元，超過的部分截斷。
-- 串流期間後端會先把資料庫連線還給連線池，結束時再取得連線儲存回答。
+- 產生回答期間後端不佔用資料庫連線：請求的連線在回答開始前還給連線池，儲存附件文字與回答時各自再取得一次。
+
+## GET /api/chat/generations
+
+列出自己正在產生的回答，由新到舊排列；用戶端重新載入後可以用它找出還在進行的對話。回答一結束（`done`、`error` 或 `stopped`）就不再列出。
+
+```json
+{
+  "generations": [
+    {"conversation_id": 42, "user_message_id": 107, "title": "特休假申請流程", "started_at": "2026-12-05T09:30:00.123456+00:00", "waiting_for": null}
+  ]
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `conversation_id`、`user_message_id` | 對話與這次回答的使用者訊息，和 `start` 事件相同 |
+| `title` | 對話標題 |
+| `started_at` | 開始產生的時間，ISO 8601 格式的 UTC 時間（帶 `+00:00`） |
+| `waiting_for` | 回答正在等使用者時為 `question`（等待回答 `ask_user` 的問題）或 `approval`（等待核准工具），否則為 `null` |
+
+## GET /api/chat/conversations/{conversation_id}/generation
+
+接上這個對話正在產生的回答。回應是和 [`POST /api/chat/send`](#post-apichatsend) 相同的 SSE 串流（標頭也相同）：先從 `start` 起重播已經發生的事件，再接著送出之後的事件，直到 `done`、`error` 或 `stopped`。重播時連續的 `token` 事件合併成一個，中間有 `answer_reset` 或其他事件就分開，用戶端照一般的方式處理即可。同一個回答可以同時有多個訂閱，各自從頭收起；中斷這個連線同樣不會停止回答。
+
+| 狀態碼 | 情況 |
+|---|---|
+| `404` | `這個對話目前沒有正在產生的回答`：回答已經結束、對話不存在，或回答屬於其他使用者。回答結束後請改用 [`GET /api/chat/conversations/{conversation_id}/messages`](#get-apichatconversationsconversation_idmessages) 讀取儲存的訊息 |
+
+## POST /api/chat/conversations/{conversation_id}/generation/stop
+
+停止這個對話正在產生的回答，不需要請求主體。後端取消研究，等它完全結束、對話與名額都已釋放後才回應，所以收到回應就可以立刻再送出問題。
+
+**回應**：`200 OK` `{"stopped": true}`
+
+| 狀態碼 | 情況 |
+|---|---|
+| `404` | `這個對話目前沒有正在產生的回答`：回答已經結束、對話不存在，或回答屬於其他使用者 |
+
+- 被停止的回答不儲存助理訊息，訂閱這個回答的串流都收到 `stopped` 事件後結束。使用者訊息留著，可以帶 `retry_message_id` 重新產生。
+- 等待中的工具核准與 `ask_user` 問題一併取消，等待核准的工具不會執行；已經執行完的工具（例如已建立的對話檔案）不會復原。
+- 停止的請求在回答正在寫入資料庫時才到達，會等它存完：回應仍是 `{"stopped": true}`，但串流以 `done` 結束，回答已經儲存。
 
 ## GET /api/chat/models
 
@@ -239,16 +291,20 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
     "attachments": [],
     "sources": ["員工手冊.pdf"],
     "sources_detail": [...],
-    "research_trace": [...]
+    "research_trace": [...],
+    "truncated": false,
+    "incomplete": false,
+    "error_id": null,
+    "deleted_file_ids": []
   }
 ]
 ```
 
-訊息物件的 `sources`、`sources_detail`、`research_trace`、`plan`、`files` 與 `attachments` 由資料庫的 `context_used` 欄位解析而來；回應中的 `context_used` 一律為 `null`（原始內容可能含圖片附件的 base64，不再重複輸出）。使用者訊息的 `attachments` 保留送出時的欄位，`content` 為附件抽出的文字（每個最多 50,000 字元）；存成對話檔案的附件改帶 `file_id`、沒有 `data_url`，圖片與舊版訊息的附件仍帶 `data_url`。助理訊息的 `files` 是這次回答的 `file` 事件（沒有時為 `null`）；檔案之後被刪除時，事件仍會保留，以 [`GET /api/chat/conversations/{conversation_id}/files`](#get-apichatconversationsconversation_idfiles) 的清單為準。`reasoning_effort` 不會儲存，一律為 `null`。
+訊息物件的 `sources`、`sources_detail`、`research_trace`、`plan`、`files`、`truncated`、`incomplete`、`error_id` 與 `attachments` 由資料庫的 `context_used` 欄位解析而來；`truncated` 為 `true` 表示這則回答停在模型的輸出長度上限，`incomplete` 為 `true` 表示回答寫到一半模型連線中斷（這時 `error_id` 是伺服器日誌記下的錯誤代碼，其餘情況為 `null`），使用者訊息與舊版訊息的 `truncated`、`incomplete` 一律為 `false`。回應中的 `context_used` 一律為 `null`（原始內容可能含圖片附件的 base64，不再重複輸出）。使用者訊息的 `attachments` 保留送出時的欄位，`content` 為附件抽出的文字（每個最多 50,000 字元）；存成對話檔案的附件改帶 `file_id`、沒有 `data_url`，圖片與舊版訊息的附件仍帶 `data_url`。助理訊息的 `files` 是這次回答的 `file` 事件（沒有時為 `null`）；檔案之後被刪除時，事件仍會保留。`deleted_file_ids` 列出這則訊息提到、但已經不在這個對話檔案中的檔案編號（使用者訊息看 `attachments[].file_id`，助理訊息看 `files[].file.id`），沒有時為空陣列；對話目前有哪些檔案，以 [`GET /api/chat/conversations/{conversation_id}/files`](#get-apichatconversationsconversation_idfiles) 的清單為準。`reasoning_effort` 不會儲存，一律為 `null`。
 
 ## DELETE /api/chat/conversations/{conversation_id}
 
-刪除自己的對話、所有訊息與對話檔案。
+刪除自己的對話、所有訊息與對話檔案。對話有回答正在產生時先停止它（和 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop) 相同，訂閱中的串流收到 `stopped`），等它結束後才刪除。
 
 **回應**：`200 OK` `{"message": "對話已刪除"}`；找不到時回傳 `404`。
 
@@ -265,7 +321,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 | `404` | `找不到待核准的工具呼叫，可能已逾時或已處理`：`approval_id` 不存在、已處理、已逾時，或不是由目前登入者發問的串流所建立 |
 
 - 只有發問的使用者能處理自己的項目，管理員也不能代為核准。
-- 300 秒內沒有回覆視為拒絕；使用者中斷串流時，等待中的項目一併取消。
+- 300 秒內沒有回覆視為拒絕；回答被停止或對話被刪除時，等待中的項目一併取消。用戶端只是中斷連線時項目繼續等待，可以用 [`GET /api/chat/conversations/{conversation_id}/generation`](#get-apichatconversationsconversation_idgeneration) 接回去後回覆。
 - 拒絕或逾時時工具不會執行，Agent 收到「使用者未核准」的工具結果後改以已取得的資料回答。
 - 沒有可核准的使用者時（非互動式呼叫），需要核准的工具一律不執行。
 - `delete_conversation_file` 一律需要核准，技能的 `allowed-tools` 也不能免除；拒絕時檔案不會刪除。
@@ -363,7 +419,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 | `422` | 回答空白或超過 2,000 字元 |
 
 - 只有發問的使用者能回答，管理員也不能代為回答；問題與核准項目的編號不能互用。
-- 300 秒內沒有回答時，研究助理收到「使用者沒有回答」的結果，依現有資訊繼續並在回報中說明假設；使用者中斷串流時，等待中的問題一併取消。
+- 300 秒內沒有回答時，研究助理收到「使用者沒有回答」的結果，依現有資訊繼續並在回報中說明假設；回答被停止或對話被刪除時，等待中的問題一併取消，用戶端只是中斷連線時問題繼續等待。
 - 回答以使用者的話交給模型，不包成不可信資料；回答中的完整網址可以給 `web_fetch` 讀取。
 - 等待中的問題存在後端行程的記憶體中，後端重啟後失效。
 

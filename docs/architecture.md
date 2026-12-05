@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **10.0.1** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **11.0.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -426,7 +426,7 @@ erDiagram
 - **路由守衛**：`PrivateRoute` 未登入時導向登入頁；`AdminRoute` 對非管理員顯示「沒有權限」頁面；`PublicRoute` 讓已登入者離開登入與註冊頁。頁面以 `React.lazy` 延遲載入。
 - **API 用戶端**（`services/api.ts`）：Axios 實例自動附上存取權杖；權杖剩不到 5 分鐘或已過期時先換發，收到 `401` 時換發後重試一次；換發同一時間只送一個請求（重新整理權杖只能用一次），聊天送出的 `fetch` 也共用同一套換發，收到 `401` 時換發後重送一次；登入、註冊與換發端點本身的 `401` 不會觸發換發。請求失敗時主控台只記錄狀態碼與錯誤訊息（`utils/secureLogger.ts`），不記錄帶有密碼、API 金鑰與存取權杖的 axios 錯誤物件。
 - **登入狀態**：登入頁依 `GET /api/auth/registration` 決定是否顯示註冊入口（查詢失敗時視為未開放）；變更密碼成功後清除登入狀態並導回登入頁；登出請求失敗時在登入頁提示伺服器沒有撤銷重新整理權杖。
-- **SSE**（`services/sse.ts`、`hooks/useChat.ts`）：以 `fetch` 讀取串流，依規格解析事件（可處理跨讀取切段、CRLF 與多行資料）；支援停止產生、重新傳送與串流中切換對話。送出失敗且回應是 `422` 欄位驗證錯誤時，取出每一項的說明顯示（例如附件過大）。
+- **SSE**（`services/sse.ts`、`services/chatSession.ts`、`hooks/useChat.ts`）：以 `fetch` 讀取串流，依規格解析事件（可處理跨讀取切段、CRLF 與多行資料）。進行中的回答狀態放在頁面之外的 `chatSession`，切換對話或換頁時串流不中斷；支援停止產生（呼叫停止 API，不是中斷連線）、原地重新產生，以及重新整理或斷線後接回還在後端產生的回答。送出失敗且回應是 `422` 欄位驗證錯誤時，取出每一項的說明顯示（例如附件過大）。
 - **工具核准卡片**（`pages/Chat/ToolApprovalCard`）：收到 `approval_required` 時在該則回答中顯示工具名稱、實際送出的位置（`target`）與每個參數，不放在需要捲動的區域，控制字元與格式字元（雙向文字控制、零寬字元、Unicode 標籤字元等）以 `⟦U+…⟧` 標示；按下核准或拒絕後呼叫 `POST /api/chat/approvals/{approval_id}`；收到 `approval_resolved` 或停止串流時收起。「AI 工具」頁的自訂 API 工具與 MCP 伺服器表單各有要求使用者確認的核取方塊（「AI 呼叫前需使用者在對話中確認」與「AI 呼叫此伺服器的工具前需使用者在對話中確認」），API 工具依 HTTP 方法預設勾選。
 - **外觀**：`ThemeContext` 提供淺色、深色與跟隨系統，設定存在 `localStorage` 的 `askmiao_theme_mode`；`index.html` 的內嵌腳本在第一次繪製前套用，避免閃白。
 - **元件庫**（`components/ui/`）：Dialog、Menu、Tooltip、Snackbar 等以原生 `<dialog>` 與 ARIA 規範實作，支援鍵盤操作與焦點管理；設計 token 集中在 `styles/tokens.css`。
@@ -435,7 +435,7 @@ erDiagram
 
 ## 部署與維運
 
-- **單一行程**：權杖撤銷名單、速率限制與登入失敗計數、每位使用者的同時串流數、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。以多個 worker 或多台主機部署時，這些狀態不會共享（登入節流在每個行程各自計數），撤銷名單與登入失敗計數在重啟後也會清空。
+- **單一行程**：權杖撤銷名單、速率限制與登入失敗計數、正在產生的回答、對話的佔用與每位使用者的名額、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。以多個 worker 或多台主機部署時，這些狀態不會共享（登入節流在每個行程各自計數），撤銷名單與登入失敗計數在重啟後也會清空。
 - **對外提供**：後端以 `python main.py` 啟動時監聽 `HOST`（範本為 `127.0.0.1`），只有容器或其他主機上的反向代理需要連入時才改為 `0.0.0.0`；以 HTTPS 提供服務時 `COOKIE_SECURE` 必須為 `true`。Vite 開發與預覽伺服器只監聽 `localhost`。讓其他裝置使用時，請以 `bun run build` 建置，由正式的網頁伺服器提供 `frontend/build/`、送出反框架標頭並反向代理 `/api`；該代理會覆寫 `X-Forwarded-For` 時，可把它的位址設為 `FORWARDED_ALLOW_IPS`，速率限制與依位址的登入節流才會以真實用戶端 IP 計算。
 - **Docker Compose 部署**：以 `deploy/` 的 Docker Compose 在一台主機上執行 PostgreSQL、後端與 nginx，見 [部署指南](deployment.md)。
 - **PostgreSQL 容器**：`backend/docker-compose.yml` 需要 `POSTGRES_PASSWORD`（超級使用者，只供管理用途）與 `POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD`（後端連線用的非超級使用者，`DATABASE_URL` 使用這組帳號），且只綁定 `127.0.0.1:7690`。資料庫的 volume 第一次初始化時依序執行 `10-init.sql`（`backend/init.sql`）與 `20-app-role.sh`（`backend/init-app-role.sh`）；以舊版初始化的 volume 要執行一次 `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh`（可重複執行）。

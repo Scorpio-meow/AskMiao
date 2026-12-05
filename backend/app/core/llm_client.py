@@ -44,6 +44,11 @@ VLLM_TOOLS_DISABLED_MESSAGE = "vLLM 伺服器沒有開啟工具呼叫：啟動 v
 STREAM_USAGE_PROVIDERS = ("vllm", "openai")
 STREAMED_TEXT_FIELDS = ("content", "reasoning", "reasoning_content", "refusal", "arguments")
 RESPONSES_FINAL_EVENTS = ("response.completed", "response.failed", "response.incomplete")
+RESPONSES_OUTPUT_LIMIT_REASON = "max_output_tokens"
+OUTPUT_LIMIT_STOP_REASONS = ("length", "max_tokens", RESPONSES_OUTPUT_LIMIT_REASON)
+StatsCallback = Callable[[Dict[str, Any]], None]
+def hit_output_limit(stats: Dict[str, Any]) -> bool:
+    return stats.get("stop_reason") in OUTPUT_LIMIT_STOP_REASONS
 def _new_llm_http_client(transport: Optional[httpx.AsyncBaseTransport]) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=httpx.Timeout(settings.LLM_TIMEOUT, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS),
@@ -123,6 +128,8 @@ def _chat_completions_stats(data: Dict[str, Any]) -> Dict[str, Any]:
         cached_tokens=(usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
         reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
     )
+def _responses_incomplete_reason(data: Dict[str, Any]) -> Optional[str]:
+    return (data.get("incomplete_details") or {}).get("reason")
 def _responses_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     usage = data.get("usage") or {}
     stats: Dict[str, Any] = _int_fields(
@@ -131,8 +138,9 @@ def _responses_stats(data: Dict[str, Any]) -> Dict[str, Any]:
         cached_tokens=(usage.get("input_tokens_details") or {}).get("cached_tokens"),
         reasoning_tokens=(usage.get("output_tokens_details") or {}).get("reasoning_tokens"),
     )
-    if data.get("status"):
-        stats["stop_reason"] = data["status"]
+    stop_reason = _responses_incomplete_reason(data) if data.get("status") == "incomplete" else data.get("status")
+    if stop_reason:
+        stats["stop_reason"] = stop_reason
     return stats
 def _ollama_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     stats: Dict[str, Any] = _int_fields(input_tokens=data.get("prompt_eval_count"), output_tokens=data.get("eval_count"))
@@ -496,12 +504,24 @@ def _responses_payload(
 def _responses_endpoint(endpoint: LlmEndpoint) -> Tuple[str, Dict[str, str]]:
     url, headers = _openai_endpoint(endpoint)
     return url.rsplit("/chat/completions", 1)[0] + "/responses", headers
+def _responses_cut_at_output_limit(data: Dict[str, Any]) -> bool:
+    output = data.get("output") or []
+    text = "".join(
+        part.get("text") or ""
+        for item in output if item.get("type") == "message"
+        for part in item.get("content") or [] if part.get("type") == "output_text"
+    )
+    return (
+        _responses_incomplete_reason(data) == RESPONSES_OUTPUT_LIMIT_REASON
+        and bool(text.strip())
+        and not any(item.get("type") == "function_call" for item in output)
+    )
 def _responses_message(data: Dict[str, Any]) -> Dict[str, Any]:
     status = data.get("status")
     if status == "failed":
         raise RuntimeError(f"openai Responses 失敗: {((data.get('error') or {}).get('message') or '')[:500]}")
-    if status == "incomplete":
-        raise RuntimeError(f"openai Responses 回應不完整（{(data.get('incomplete_details') or {}).get('reason')}）")
+    if status == "incomplete" and not _responses_cut_at_output_limit(data):
+        raise RuntimeError(f"openai Responses 回應不完整（{_responses_incomplete_reason(data)}）")
     output = data.get("output") or []
     texts: List[str] = []
     tool_calls: List[Dict[str, Any]] = []
@@ -573,13 +593,18 @@ async def _responses_stream(
     reasoning_effort: Optional[str]
 ) -> AsyncIterator[Union[str, LlmStreamStats]]:
     payload = _responses_payload(messages, model, tools, reasoning_effort, allow_tool_calls=False)
+    has_text = False
     async for event in _responses_events(endpoint, payload, settings.LLM_TIMEOUT):
         kind = event.get("type")
+        response = event.get("response") or {}
         if kind == "response.output_text.delta":
             if event.get("delta"):
+                has_text = has_text or bool(event["delta"].strip())
                 yield event["delta"]
-        elif kind == "response.completed":
-            yield LlmStreamStats(_responses_stats(event.get("response") or {}))
+        elif kind == "response.completed" or (
+            kind == "response.incomplete" and has_text and _responses_incomplete_reason(response) == RESPONSES_OUTPUT_LIMIT_REASON
+        ):
+            yield LlmStreamStats(_responses_stats(response))
         elif kind in RESPONSES_FINAL_EVENTS or kind == "error":
             raise _responses_interrupted(event)
 def _ollama_request_headers(endpoint: LlmEndpoint) -> Dict[str, str]:
@@ -941,7 +966,8 @@ async def chat_completion(
     tools: Optional[List[Dict[str, Any]]] = None,
     reasoning_effort: Optional[str] = None,
     timeout: Optional[float] = None,
-    on_text: Optional[Callable[[str], None]] = None
+    on_text: Optional[Callable[[str], None]] = None,
+    on_stats: Optional[StatsCallback] = None
 ) -> Dict[str, Any]:
     provider = endpoint.provider
     request_timeout = timeout if timeout is not None else settings.LLM_TIMEOUT
@@ -963,6 +989,8 @@ async def chat_completion(
         raise
     call_log.stats.update(stats)
     call_log.finished(output_chars=len(message.get("content") or ""), tool_calls=len(message.get("tool_calls") or []))
+    if on_stats is not None:
+        on_stats(stats)
     return message
 async def stream_completion(
     messages: List[Dict[str, Any]],
@@ -970,7 +998,8 @@ async def stream_completion(
     endpoint: LlmEndpoint,
     model_name: str,
     tools: Optional[List[Dict[str, Any]]] = None,
-    reasoning_effort: Optional[str] = None
+    reasoning_effort: Optional[str] = None,
+    on_stats: Optional[StatsCallback] = None
 ) -> AsyncIterator[str]:
     provider = endpoint.provider
     call_log = _LlmCallLog("stream", endpoint, model_name, messages, tools, reasoning_effort, settings.LLM_TIMEOUT)
@@ -986,6 +1015,8 @@ async def stream_completion(
         async for chunk in stream:
             if isinstance(chunk, LlmStreamStats):
                 call_log.stats.update(chunk.fields)
+                if on_stats is not None:
+                    on_stats(chunk.fields)
                 continue
             call_log.chunk(chunk)
             yield chunk

@@ -1,20 +1,22 @@
 import base64
 import json
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from app import prompts
-from app.models import Conversation, FileAttachment, Message, MessageResponse, ConversationResponse
+from app.models import Conversation, ConversationFile, FileAttachment, Message, MessageResponse, ConversationResponse
 from app.core.config import settings
 from app.core.limits import MAX_ATTACHMENT_TEXT_CHARS
 from app.rag.agent import attachment_context, query_with_attachments
 from app.services.conversation_files import (
     AttachmentQuotaExceeded,
+    ConversationFileError,
     add_file,
     clean_filename,
     delete_files_for_conversations,
     ensure_file_capacity,
     ensure_storage_quota,
+    get_file,
 )
 DEFAULT_CONVERSATION_TITLE = settings.DEFAULT_CONVERSATION_TITLE
 MAX_TITLE_PREVIEW_LENGTH = 50
@@ -28,6 +30,9 @@ def _build_message_response(msg: Message) -> MessageResponse:
     plan = None
     attachments = []
     files = []
+    truncated = False
+    incomplete = False
+    error_id = None
     if msg.context_used:
         try:
             parsed = json.loads(msg.context_used)
@@ -38,6 +43,9 @@ def _build_message_response(msg: Message) -> MessageResponse:
                 plan = parsed.get("plan")
                 attachments = parsed.get("attachments", [])
                 files = parsed.get("files", [])
+                truncated = parsed.get("truncated") is True
+                incomplete = parsed.get("incomplete") is True
+                error_id = parsed.get("error_id")
             elif isinstance(parsed, list):
                 sources = parsed
         except Exception:
@@ -54,14 +62,29 @@ def _build_message_response(msg: Message) -> MessageResponse:
         sources_detail=sources_detail,
         research_trace=research_trace,
         plan=plan,
-        files=files
+        files=files,
+        truncated=truncated,
+        incomplete=incomplete,
+        error_id=error_id
     )
+def _referenced_file_ids(message: MessageResponse) -> List[int]:
+    ids = [attachment.file_id for attachment in message.attachments or []]
+    ids += [(event.get("file") or {}).get("id") for event in message.files or []]
+    return list(dict.fromkeys(file_id for file_id in ids if isinstance(file_id, int)))
 def _stored_attachments(msg: Message) -> List[Dict]:
     try:
         parsed = json.loads(msg.context_used)
     except ValueError:
         return []
     return parsed.get("attachments", []) if isinstance(parsed, dict) else []
+def _is_incomplete_answer(msg: Message) -> bool:
+    if msg.is_user or not msg.context_used:
+        return False
+    try:
+        parsed = json.loads(msg.context_used)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and parsed.get("incomplete") is True
 class ChatService:
     def get_recent_history(
         self,
@@ -98,6 +121,39 @@ class ChatService:
         return history
     def ensure_attachment_quota(self, db: Session, user_id: int, new_bytes: int) -> None:
         ensure_storage_quota(db, user_id, new_bytes)
+    def owns_conversation(self, db: Session, conversation_id: int, user_id: int) -> bool:
+        return db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user_id).first() is not None
+    def get_owned_message(self, db: Session, message_id: int, user_id: int) -> Optional[Message]:
+        return db.query(Message).join(Conversation, Message.conversation_id == Conversation.id).filter(
+            Message.id == message_id, Conversation.user_id == user_id
+        ).first()
+    def conversation_title(self, db: Session, conversation_id: int) -> Optional[str]:
+        return db.query(Conversation.title).filter(Conversation.id == conversation_id).scalar()
+    def answers_replaced_by_retry(self, db: Session, message: Message) -> Optional[List[int]]:
+        later = db.query(Message).filter(
+            Message.conversation_id == message.conversation_id, Message.id > message.id
+        ).all()
+        if not all(_is_incomplete_answer(item) for item in later):
+            return None
+        return [item.id for item in later]
+    def delete_messages(self, db: Session, message_ids: List[int]) -> None:
+        if not message_ids:
+            return
+        db.query(Message).filter(Message.id.in_(message_ids)).delete(synchronize_session=False)
+        db.commit()
+    def retry_attachments(self, db: Session, message: Message, user_id: int) -> Tuple[List[Dict], bool]:
+        attachments = _stored_attachments(message) if message.context_used else []
+        reloaded = False
+        for attachment in attachments:
+            if attachment.get("content") or attachment.get("data_url") or attachment.get("file_id") is None:
+                continue
+            try:
+                stored = get_file(db, attachment["file_id"], user_id, message.conversation_id, with_data=True)
+            except ConversationFileError:
+                continue
+            attachment["data_url"] = f"data:{attachment['file_type']};base64,{base64.b64encode(stored.data).decode()}"
+            reloaded = True
+        return attachments, reloaded
     @staticmethod
     def _attachment_context(attachments: List[FileAttachment], stored: List[FileAttachment]) -> str:
         return json.dumps({
@@ -265,4 +321,13 @@ class ChatService:
         messages = db.query(Message).filter(
             Message.conversation_id == conversation_id
         ).order_by(Message.created_at.desc(), Message.id.desc()).offset(max(0, offset)).limit(max(0, min(limit, MAX_CONVERSATION_MESSAGES))).all()
-        return [_build_message_response(msg) for msg in reversed(messages)]
+        responses = [_build_message_response(msg) for msg in reversed(messages)]
+        referenced = [_referenced_file_ids(response) for response in responses]
+        wanted = {file_id for ids in referenced for file_id in ids}
+        if wanted:
+            existing = {row.id for row in db.query(ConversationFile.id).filter(
+                ConversationFile.conversation_id == conversation_id, ConversationFile.id.in_(wanted)
+            )}
+            for response, ids in zip(responses, referenced):
+                response.deleted_file_ids = [file_id for file_id in ids if file_id not in existing]
+        return responses

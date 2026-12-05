@@ -169,6 +169,7 @@ def clear_old_tool_results(messages: List[Dict[str, Any]], budget: int) -> None:
             total -= size - len(prompts.TOOL_RESULT_CLEARED)
             message["content"] = prompts.TOOL_RESULT_CLEARED
 async def relay(task: "asyncio.Future[Any]", queue: "asyncio.Queue[Any]") -> AsyncGenerator[Any, None]:
+    getter: Optional["asyncio.Future[Any]"] = None
     try:
         while True:
             getter = asyncio.ensure_future(queue.get())
@@ -181,5 +182,7 @@ async def relay(task: "asyncio.Future[Any]", queue: "asyncio.Queue[Any]") -> Asy
                 yield queue.get_nowait()
             return
     finally:
+        if getter is not None:
+            getter.cancel()
         if not task.done():
             task.cancel()

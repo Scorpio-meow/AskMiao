@@ -28,7 +28,8 @@ export const splitThinkContent = (rawContent: string): { thinkContent: string | 
   }
   return { thinkContent: null, mainContent: rawContent };
 };
-export const messageKey = (id: number | undefined, index: number) => (id !== undefined ? `id-${id}` : `index-${index}`);
+export const messageKey = (message: Pick<Message, 'id' | 'client_key'>, index: number): string =>
+  message.client_key ?? (message.id !== undefined ? `id-${message.id}` : `index-${index}`);
 export const isImageAttachment = (attachment: Pick<ChatAttachment, 'file_type' | 'data_url'>): boolean =>
   Boolean(attachment.file_type?.startsWith('image/')) || Boolean(attachment.data_url?.startsWith('data:image/'));
 export const formatFileSize = (bytes?: number): string => {
@@ -65,11 +66,18 @@ export const findRetryQuestion = (messages: Message[], failedMessage: Message): 
   const index = messages.indexOf(failedMessage);
   return messages.slice(0, index).reverse().find((message) => message.is_user);
 };
+export const canAnswerInPlace = (messages: Message[], question: Message): boolean => {
+  const index = messages.indexOf(question);
+  return index !== -1 && question.id !== undefined && messages.slice(index + 1).every(
+    (later) => later.id === undefined || (!later.is_user && later.incomplete === true)
+  );
+};
 export const approvalHeadline = (approval: PendingToolApproval): string =>
   approval.kind === 'file' ? `AI 想${approval.tool_display_name}，需要你確認` : 'AI 想執行外部工具，需要你確認';
 export const completionAnnouncement = (lastMessage: Message | undefined): string => {
   if (!lastMessage || lastMessage.is_user) return '';
   if (lastMessage.error) return `回答失敗：${lastMessage.error}`;
+  if (lastMessage.disconnected) return '連線中斷，回答可能仍在伺服器上繼續產生';
   if (lastMessage.stopped) return '已停止產生回答';
   return 'AI 已完成回答';
 };

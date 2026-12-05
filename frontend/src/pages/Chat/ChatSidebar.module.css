@@ -18,7 +18,7 @@
   max-height: none;
   margin: 0;
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
-  overflow: hidden;
+  overflow: visible;
   border: none;
   border-right: 1px solid var(--border-default);
   border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
@@ -78,6 +78,8 @@
 .mobileDrawer .sidebarInner {
   width: 100%;
   padding-left: 0;
+  overflow: hidden;
+  border-radius: inherit;
 }
 
 .sidebarInner {
@@ -205,6 +207,39 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.conversationStatus {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: var(--space-2);
+  color: var(--color-primary);
+  transition: translate var(--dur-1) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .conversationItem:not(:hover, :focus-within, .conversationSelected) .conversationStatus {
+    translate: 26px 0;
+  }
+}
+
+.unreadDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--color-primary);
+}
+
+.waitingDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--color-warning);
+  outline: 2px solid var(--color-warning-bg);
 }
 
 .deleteSlot {

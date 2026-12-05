@@ -74,6 +74,7 @@ export interface PlanItem {
 }
 export interface Message {
   id?: number;
+  client_key?: string;
   content: string;
   is_user: boolean;
   created_at?: string;
@@ -105,6 +106,11 @@ export interface Message {
   isUser?: boolean;
   error?: string;
   stopped?: boolean;
+  disconnected?: boolean;
+  truncated?: boolean;
+  incomplete?: boolean;
+  error_id?: string | null;
+  deleted_file_ids?: number[];
   pending_approval?: PendingToolApproval | null;
   pending_question?: PendingQuestion | null;
   plan?: PlanItem[] | null;
@@ -252,7 +258,7 @@ api.interceptors.response.use(
   }
 );
 export interface StreamEvent {
-  event: 'start' | 'step_start' | 'step_end' | 'approval_required' | 'approval_resolved' | 'question' | 'question_resolved' | 'plan' | 'file' | 'token' | 'answer_reset' | 'think' | 'sources' | 'done' | 'error';
+  event: 'start' | 'step_start' | 'step_end' | 'approval_required' | 'approval_resolved' | 'question' | 'question_resolved' | 'plan' | 'file' | 'token' | 'answer_reset' | 'think' | 'sources' | 'done' | 'error' | 'stopped';
   data: any;
 }
 export interface ChatConnectionOption {
@@ -266,6 +272,62 @@ export interface ChatOptions {
   connections: ChatConnectionOption[];
   web_search_enabled: boolean;
 }
+export const HTTP_CONFLICT = 409;
+export class ChatSendError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+export const HTTP_NOT_FOUND = 404;
+export interface ActiveGeneration {
+  conversation_id: number;
+  user_message_id: number;
+  title: string;
+  started_at: string;
+  waiting_for: 'question' | 'approval' | null;
+}
+const readEventStream = async (
+  request: (token: string | null) => Promise<Response>,
+  onEvent: (event: StreamEvent) => void
+): Promise<void> => {
+  let response = await request(await currentAccessToken());
+  if (response.status === 401) {
+    response = await request(await refreshOrSignOut());
+  }
+  if (!response.ok) {
+    const errText = await response.text();
+    let detail = errText;
+    try {
+      const parsed = JSON.parse(errText);
+      detail = Array.isArray(parsed.detail)
+        ? parsed.detail.map((item: { msg?: string }) => (item.msg || '').replace(/^Value error, /, '')).filter(Boolean).join('；')
+        : parsed.detail || errText;
+    } catch (e) {
+    }
+    throw new ChatSendError(detail || `HTTP Error ${response.status}`, response.status);
+  }
+  if (!response.body) {
+    throw new Error('ReadableStream not supported by browser');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const parser = createSseParser(({ event, data }) => {
+    let parsedData: unknown;
+    try {
+      parsedData = JSON.parse(data);
+    } catch (e) {
+      console.warn('Failed to parse SSE data:', data, e);
+      return;
+    }
+    onEvent({ event: event as StreamEvent['event'], data: parsedData });
+  });
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    parser.push(decoder.decode(value, { stream: true }));
+  }
+  parser.push(decoder.decode());
+};
 export const chatService = {
   async getChatOptions(): Promise<ChatOptions> {
     const response = await api.get<ChatOptions>('/chat/models');
@@ -281,7 +343,8 @@ export const chatService = {
     allowWeb: boolean,
     onEvent: (event: StreamEvent) => void,
     signal?: AbortSignal,
-    attachments?: ChatAttachment[]
+    attachments?: ChatAttachment[],
+    retryMessageId?: number | null
   ): Promise<void> {
     const payloadAttachments = attachments?.map(a => ({
       filename: a.filename,
@@ -298,9 +361,10 @@ export const chatService = {
       reasoning_effort,
       mode,
       allow_web: allowWeb,
-      attachments: payloadAttachments
+      attachments: payloadAttachments,
+      retry_message_id: retryMessageId ?? null
     });
-    const send = (token: string | null) => fetch(`${API_BASE_URL}/chat/send`, {
+    await readEventStream((token) => fetch(`${API_BASE_URL}/chat/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -308,44 +372,20 @@ export const chatService = {
       },
       body,
       signal
-    });
-    let response = await send(await currentAccessToken());
-    if (response.status === 401) {
-      response = await send(await refreshOrSignOut());
-    }
-    if (!response.ok) {
-      const errText = await response.text();
-      let detail = errText;
-      try {
-        const parsed = JSON.parse(errText);
-        detail = Array.isArray(parsed.detail)
-          ? parsed.detail.map((item: { msg?: string }) => (item.msg || '').replace(/^Value error, /, '')).filter(Boolean).join('；')
-          : parsed.detail || errText;
-      } catch (e) {
-      }
-      throw new Error(detail || `HTTP Error ${response.status}`);
-    }
-    if (!response.body) {
-      throw new Error('ReadableStream not supported by browser');
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    const parser = createSseParser(({ event, data }) => {
-      let parsedData: unknown;
-      try {
-        parsedData = JSON.parse(data);
-      } catch (e) {
-        console.warn('Failed to parse SSE data:', data, e);
-        return;
-      }
-      onEvent({ event: event as StreamEvent['event'], data: parsedData });
-    });
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      parser.push(decoder.decode(value, { stream: true }));
-    }
-    parser.push(decoder.decode());
+    }), onEvent);
+  },
+  async listGenerations(): Promise<ActiveGeneration[]> {
+    const response = await api.get<{ generations: ActiveGeneration[] }>('/chat/generations');
+    return response.data.generations;
+  },
+  async followGeneration(conversationId: number, onEvent: (event: StreamEvent) => void, signal: AbortSignal): Promise<void> {
+    await readEventStream((token) => fetch(`${API_BASE_URL}/chat/conversations/${conversationId}/generation`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal
+    }), onEvent);
+  },
+  async stopGeneration(conversationId: number): Promise<void> {
+    await api.post(`/chat/conversations/${conversationId}/generation/stop`);
   },
   async deleteConversation(conversationId: number): Promise<{ message: string }> {
     const response = await api.delete<{ message: string }>(`/chat/conversations/${conversationId}`);

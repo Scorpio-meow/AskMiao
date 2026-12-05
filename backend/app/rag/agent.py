@@ -39,7 +39,7 @@ from app.rag.agent_mode import (
     turn_note,
 )
 from app import prompts
-from app.core.llm_client import LlmEndpoint, chat_completion, stream_completion
+from app.core.llm_client import LlmEndpoint, chat_completion, hit_output_limit, stream_completion
 from app.rag.file_tools import FILE_TOOL_NAMES
 from app.services.file_builders import extraction_slots
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, WEB_TOOL_NAMES, ResearchToolRegistry
@@ -51,6 +51,12 @@ from app.core.security_logging import log_fields
 logger = logging.getLogger(__name__)
 SUBAGENT_RESULTS = "subagent_results"
 OUTPUT_PREVIEW_CHARS = 300
+class ModelCallFailed(Exception):
+    def __init__(self, error_id: str, steps_ran: bool):
+        detail = prompts.MODEL_CALL_FAILED_AFTER_TOOLS if steps_ran else prompts.MODEL_CALL_FAILED_NO_ANSWER
+        super().__init__(detail.format(error_id=error_id))
+        self.error_id = error_id
+        self.steps_ran = steps_ran
 def parse_arguments(raw_args: Any) -> Dict[str, Any]:
     if isinstance(raw_args, str):
         try:
@@ -370,6 +376,7 @@ class ResearchAgent:
         if explicit_skill and research_trace[0]["status"] == "success":
             session.record_tool_output("activate_skill", skill_output)
         final_answer = ""
+        truncated = False
         failure_id: Optional[str] = None
         turns_used = 0
         turn_limit = MAX_AGENT_TURNS if agent_mode else MAX_RESEARCH_TURNS
@@ -383,8 +390,10 @@ class ResearchAgent:
             turns_used += 1
             drafts: asyncio.Queue = asyncio.Queue()
             draft = DraftAnswer(MAX_STEP_NOTE_CHARS)
+            turn_stats: Dict[str, Any] = {}
             model_call = asyncio.ensure_future(chat_completion(
-                messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort, on_text=drafts.put_nowait
+                messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort,
+                on_text=drafts.put_nowait, on_stats=turn_stats.update
             ))
             relayed = relay(model_call, drafts)
             try:
@@ -401,12 +410,9 @@ class ResearchAgent:
                     yield {"event": "answer_reset", "data": {}}
                 error_id = log_and_get_error_id(logger, f"模型呼叫失敗 (第 {turns_used} 輪)", e)
                 if not research_trace:
-                    err_msg = f"在執行自主研究時遇到連線異常（錯誤代碼：{error_id}）"
-                    yield {"event": "token", "data": {"content": err_msg}}
-                    final_answer = err_msg
-                else:
-                    failure_id = error_id
-                    messages.append({"role": "user", "content": prompts.ANSWER_NOW})
+                    raise ModelCallFailed(error_id, steps_ran=False) from e
+                failure_id = error_id
+                messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             tool_calls = assistant_msg.get("tool_calls")
             if tool_calls and draft.shown:
@@ -415,6 +421,7 @@ class ResearchAgent:
                 content = session.drop_unknown_citations(strip_tool_result_blocks(assistant_msg.get("content") or ""))
                 if content.strip():
                     final_answer = content
+                    truncated = hit_output_limit(turn_stats)
                     rest = draft.flush() if draft.shown else content
                     if rest:
                         yield {"event": "token", "data": {"content": rest}}
@@ -583,23 +590,25 @@ class ResearchAgent:
             if agent_mode:
                 clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
             tool_result_filter = ToolResultFilter()
+            final_stats: Dict[str, Any] = {}
             try:
                 async for chunk in stream_completion(
-                    messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort
+                    messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort,
+                    on_stats=final_stats.update
                 ):
                     text = tool_result_filter.feed(chunk)
                     if text:
                         final_answer += text
                         yield {"event": "token", "data": {"content": text}}
             except Exception as e:
-                error_id = log_and_get_error_id(logger, "串流生成最終答案失敗", e)
-                err_msg = f"\n[回答生成中斷（錯誤代碼：{error_id}）]"
-            else:
-                err_msg = ""
-            tail = tool_result_filter.flush() + err_msg
-            if failure_id:
-                tail += ("\n\n" if (final_answer + tail).strip() else "") + prompts.MODEL_CALL_FAILED.format(error_id=failure_id)
-            elif not (final_answer + tail).strip():
+                failure_id = log_and_get_error_id(logger, "串流生成最終答案失敗", e)
+            truncated = hit_output_limit(final_stats)
+            tail = tool_result_filter.flush()
+            if not (final_answer + tail).strip():
+                if failure_id:
+                    if final_answer:
+                        yield {"event": "answer_reset", "data": {}}
+                    raise ModelCallFailed(failure_id, steps_ran=bool(research_trace))
                 tail = prompts.NO_ANSWER
             if tail:
                 final_answer += tail
@@ -630,6 +639,9 @@ class ResearchAgent:
                 "turns_used": turns_used,
                 "total_time": total_time,
                 "unsupported_numbers": unsupported_numbers,
+                "truncated": truncated,
+                "incomplete": failure_id is not None,
+                "error_id": failure_id,
                 "retrieval_strategy": "agentic_react"
             }
         }

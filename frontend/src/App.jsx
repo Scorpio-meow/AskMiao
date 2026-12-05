@@ -27,7 +27,7 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/chat" replace /> },
       {
-        path: 'chat',
+        path: 'chat/:conversationId?',
         element: <PrivateRoute element={withSuspense(<Chat />)} />,
       },
       {

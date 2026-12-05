@@ -1,5 +1,7 @@
 import asyncio
 import contextlib
+import copy
+import gc
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -56,7 +58,7 @@ class ScriptedLLM:
         self.chat_tools = []
         self.stream_calls = 0
         self.stream_messages = []
-    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None):
+    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None, on_stats=None):
         assert (endpoint, model_name) == (TEST_ENDPOINT, TEST_MODEL)
         self.chat_messages.append(list(messages))
         self.chat_tools.append(tools)
@@ -66,7 +68,7 @@ class ScriptedLLM:
         if on_text is not None and response.get("content"):
             on_text(response["content"])
         return response
-    async def stream(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None):
+    async def stream(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_stats=None):
         self.stream_calls += 1
         self.stream_messages.append(list(messages))
         yield self.stream_text
@@ -112,18 +114,135 @@ async def test_empty_answer_falls_back_to_streaming(monkeypatch):
     assert (len(llm.chat_messages), llm.stream_calls) == (2, 1)
     assert events[-1]["data"]["answer"] == "依年資計算"
 @pytest.mark.asyncio
-@pytest.mark.parametrize("second, stream_text, expected", [
-    (answer(""), "", prompts.NO_ANSWER),
-    (TimeoutError(), "", prompts.MODEL_CALL_FAILED.format(error_id="e1")),
-    (TimeoutError(), "依年資計算", "依年資計算\n\n" + prompts.MODEL_CALL_FAILED.format(error_id="e1")),
+async def test_a_model_that_returns_nothing_without_failing_still_gets_an_answer(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    llm = ScriptedLLM([tool_call("search_knowledge_base", {"query": "特休"}), answer("")], stream_text="").install(monkeypatch)
+    events = await collect(research(agent, "特休怎麼算"))
+    done = events[-1]["data"]
+    assert llm.stream_messages[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+    assert "".join(e["data"]["content"] for e in events if e["event"] == "token") == done["answer"] == prompts.NO_ANSWER
+    assert (done["incomplete"], done["error_id"]) == (False, None)
+def numbered_error_ids(monkeypatch):
+    ids = iter(f"e{number}" for number in range(1, 10))
+    monkeypatch.setattr(agent_module, "log_and_get_error_id", lambda *args: next(ids))
+def final_stream(*chunks):
+    calls = []
+    async def stream(messages, **kwargs):
+        calls.append(list(messages))
+        for chunk in chunks:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
+    return stream, calls
+SEARCH = tool_call("search_knowledge_base", {"query": "特休"})
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns, chunks, error_id, steps_ran", [
+    ([SEARCH, TimeoutError()], [""], "e1", True),
+    ([SEARCH, TimeoutError()], ["  \n"], "e1", True),
+    ([SEARCH, TimeoutError()], [RuntimeError("串流中斷")], "e2", True),
+    ([SEARCH, answer("")], [RuntimeError("串流中斷")], "e1", True),
+    ([SEARCH, answer("")], [" ", RuntimeError("串流中斷")], "e1", True),
+    ([answer("")], [RuntimeError("串流中斷")], "e1", False),
 ])
-async def test_a_run_never_ends_without_telling_the_user(monkeypatch, second, stream_text, expected):
+async def test_a_failure_that_leaves_no_real_text_raises_instead_of_answering(monkeypatch, turns, chunks, error_id, steps_ran):
+    agent, _ = make_agent(monkeypatch)
+    numbered_error_ids(monkeypatch)
+    ScriptedLLM(copy.deepcopy(turns)).install(monkeypatch)
+    stream, calls = final_stream(*chunks)
+    monkeypatch.setattr(agent_module, "stream_completion", stream)
+    events = []
+    with pytest.raises(agent_module.ModelCallFailed) as raised:
+        async for event in research(agent, "特休怎麼算"):
+            events.append(event)
+    assert (raised.value.error_id, raised.value.steps_ran) == (error_id, steps_ran)
+    assert error_id in str(raised.value)
+    assert calls[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+    assert [e["event"] for e in events if e["event"] in ("done", "sources")] == []
+    shown = [e for e in events if e["event"] in ("token", "answer_reset")]
+    assert shown == [] or shown[-1] == {"event": "answer_reset", "data": {}}
+    assert bool(step_statuses(events)) is steps_ran
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns, chunks, answer_text, error_id", [
+    ([SEARCH, TimeoutError()], ["依年資計算"], "依年資計算", "e1"),
+    ([SEARCH, answer("")], ["依年資", RuntimeError("串流中斷")], "依年資", "e1"),
+    ([SEARCH, TimeoutError()], ["依年資", RuntimeError("串流中斷")], "依年資", "e2"),
+    ([answer("")], ["依年資", RuntimeError("串流中斷")], "依年資", "e1"),
+])
+async def test_a_failure_that_leaves_real_text_keeps_it_and_flags_the_answer(monkeypatch, turns, chunks, answer_text, error_id):
+    agent, _ = make_agent(monkeypatch)
+    numbered_error_ids(monkeypatch)
+    ScriptedLLM(copy.deepcopy(turns)).install(monkeypatch)
+    stream, calls = final_stream(*chunks)
+    monkeypatch.setattr(agent_module, "stream_completion", stream)
+    events = await collect(research(agent, "特休怎麼算"))
+    done = events[-1]["data"]
+    assert calls[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+    assert "".join(e["data"]["content"] for e in events if e["event"] == "token") == done["answer"] == answer_text
+    assert (done["incomplete"], done["error_id"]) == (True, error_id)
+@pytest.mark.asyncio
+async def test_an_answer_without_any_failure_is_not_flagged(monkeypatch):
+    agent, _ = make_agent(monkeypatch)
+    ScriptedLLM([SEARCH, answer("特休依年資計算 [1]")]).install(monkeypatch)
+    done = (await collect(research(agent, "特休怎麼算")))[-1]["data"]
+    assert (done["incomplete"], done["error_id"]) == (False, None)
+@pytest.mark.asyncio
+async def test_a_failed_first_model_call_raises_instead_of_answering(monkeypatch):
     agent, _ = make_agent(monkeypatch)
     monkeypatch.setattr(agent_module, "log_and_get_error_id", lambda *args: "e1")
-    llm = ScriptedLLM([tool_call("search_knowledge_base", {"query": "特休"}), second], stream_text=stream_text).install(monkeypatch)
+    llm = ScriptedLLM([TimeoutError()]).install(monkeypatch)
+    events = []
+    with pytest.raises(agent_module.ModelCallFailed) as raised:
+        async for event in research(agent, "特休怎麼算"):
+            events.append(event)
+    assert (raised.value.error_id, raised.value.steps_ran, llm.stream_calls) == ("e1", False, 0)
+    assert [e for e in events if e["event"] in ("token", "done")] == []
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason, truncated", [("length", True), ("max_tokens", True), ("stop", False), ("end_turn", False)])
+async def test_a_direct_answer_cut_by_the_output_limit_is_flagged(monkeypatch, stop_reason, truncated):
+    agent, _ = make_agent(monkeypatch)
+    async def chat(messages, *, on_stats, **kwargs):
+        on_stats({"stop_reason": stop_reason, "output_tokens": 8})
+        return answer("特休依年資")
+    monkeypatch.setattr(agent_module, "chat_completion", chat)
     events = await collect(research(agent, "特休怎麼算"))
-    assert llm.stream_messages[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
-    assert "".join(e["data"]["content"] for e in events if e["event"] == "token") == events[-1]["data"]["answer"] == expected
+    assert events[-1]["data"]["truncated"] is truncated
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_turn_stop, stream_stop, truncated", [("stop", "length", True), ("length", "stop", False)])
+async def test_only_the_final_answer_stop_reason_sets_the_flag(monkeypatch, tool_turn_stop, stream_stop, truncated):
+    agent, _ = make_agent(monkeypatch)
+    replies = [(tool_turn_stop, tool_call("search_knowledge_base", {"query": "特休"})), ("stop", answer(""))]
+    async def chat(messages, *, on_stats, **kwargs):
+        stop, reply = replies.pop(0)
+        on_stats({"stop_reason": stop})
+        return reply
+    async def stream(messages, *, on_stats, **kwargs):
+        yield "依年資計算"
+        on_stats({"stop_reason": stream_stop})
+    monkeypatch.setattr(agent_module, "chat_completion", chat)
+    monkeypatch.setattr(agent_module, "stream_completion", stream)
+    events = await collect(research(agent, "特休怎麼算"))
+    assert (events[-1]["data"]["answer"], events[-1]["data"]["truncated"]) == ("依年資計算", truncated)
+@pytest.mark.asyncio
+async def test_stopping_during_a_model_call_leaves_no_pending_task(monkeypatch, caplog):
+    agent, _ = make_agent(monkeypatch)
+    calling = asyncio.Event()
+    async def hanging_chat(messages, **kwargs):
+        calling.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(agent_module, "chat_completion", hanging_chat)
+    before = asyncio.all_tasks()
+    run = asyncio.ensure_future(collect(research(agent, "特休怎麼算")))
+    await calling.wait()
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    for _ in range(3):
+        await asyncio.sleep(0)
+    leaked = [repr(task) for task in asyncio.all_tasks() - before - {asyncio.current_task()}]
+    del run
+    gc.collect()
+    assert "Task was destroyed but it is pending" not in caplog.text
+    assert leaked == []
 @pytest.mark.asyncio
 async def test_echoed_tool_results_are_removed_from_answers(monkeypatch):
     agent, _ = make_agent(monkeypatch)
@@ -547,7 +666,7 @@ class RoutedLLM:
         self.main_messages = []
         self.subagent_tools = {}
         self.stream_calls = 0
-    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None):
+    async def chat(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_text=None, on_stats=None):
         if messages[0]["content"] == prompts.SUBAGENT_SYSTEM_PROMPT.format(max_turns=agent_module.MAX_SUBAGENT_TURNS):
             title = messages[1]["content"].split("[子任務：", 1)[1].split("]", 1)[0]
             self.subagent_tools[title] = [tool["function"]["name"] for tool in tools]
@@ -557,7 +676,7 @@ class RoutedLLM:
             return self.subagents[title].pop(0)
         self.main_messages.append(list(messages))
         return self.main.pop(0)
-    async def stream(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None):
+    async def stream(self, messages, *, endpoint, model_name, tools=None, reasoning_effort=None, on_stats=None):
         self.stream_calls += 1
         yield "子代理收尾摘要 [1]"
     def install(self, monkeypatch):

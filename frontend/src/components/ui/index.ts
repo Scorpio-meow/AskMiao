@@ -4,6 +4,7 @@ export * from './TextField';
 export * from './Card';
 export * from './Dialog';
 export * from './ConfirmDialog';
+export * from './ConfirmPopover';
 export * from './useOverlayBehavior';
 export * from './useModalDialog';
 export * from './usePresence';

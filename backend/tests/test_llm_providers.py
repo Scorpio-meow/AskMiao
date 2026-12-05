@@ -790,6 +790,102 @@ async def test_responses_chat_explains_an_incomplete_stream(monkeypatch):
     install_http(monkeypatch, sse([{"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}]))
     with pytest.raises(RuntimeError, match="max_output_tokens"):
         await llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol")
+def responses_upstream(monkeypatch, upstream, events):
+    monkeypatch.setattr(llm_client, "_http_client", None)
+    upstream["handler"] = lambda request: httpx.Response(200, text=sse(events))
+def incomplete_response(reason, output):
+    return {"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": reason}, "output": output, "usage": {"input_tokens": 20, "output_tokens": 8},
+    }}
+def output_text(text):
+    return {"type": "message", "status": "incomplete", "content": [{"type": "output_text", "text": text}]}
+CUT_FUNCTION_CALL = {"type": "function_call", "id": "fc_1", "call_id": "call_a", "name": "search_knowledge_base", "arguments": "{\"query\": \"特"}
+@pytest.mark.asyncio
+async def test_responses_chat_keeps_an_answer_cut_at_the_output_limit(monkeypatch, upstream):
+    responses_upstream(monkeypatch, upstream, [
+        {"type": "response.output_text.delta", "delta": "特休依年資"},
+        incomplete_response("max_output_tokens", [{"type": "reasoning", "id": "rs_1", "summary": []}, output_text("特休依年資")]),
+    ])
+    stats, streamed = {}, []
+    message = await llm_client.chat_completion(
+        [{"role": "user", "content": "特休怎麼算"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", tools=[KB_TOOL],
+        on_text=streamed.append, on_stats=stats.update,
+    )
+    assert (message["content"], streamed) == ("特休依年資", ["特休依年資"]) and "tool_calls" not in message
+    assert stats == {"input_tokens": 20, "output_tokens": 8, "stop_reason": "max_output_tokens"}
+    assert llm_client.hit_output_limit(stats)
+    assert upstream["sent"][0].url == "https://api.openai.com/v1/responses"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, output", [
+    ("max_output_tokens", []),
+    ("max_output_tokens", [{"type": "reasoning", "id": "rs_1", "summary": []}]),
+    ("max_output_tokens", [output_text("  \n")]),
+    ("max_output_tokens", [output_text("先查知識庫"), CUT_FUNCTION_CALL]),
+    ("max_output_tokens", [CUT_FUNCTION_CALL]),
+    ("content_filter", [output_text("特休依年資")]),
+    ("max_messages", [output_text("特休依年資")]),
+    (None, [output_text("特休依年資")]),
+])
+async def test_responses_chat_still_fails_on_other_incomplete_responses(monkeypatch, upstream, reason, output):
+    responses_upstream(monkeypatch, upstream, [incomplete_response(reason, output)])
+    stats = {}
+    with pytest.raises(RuntimeError, match="不完整"):
+        await llm_client.chat_completion(
+            [{"role": "user", "content": "hi"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", tools=[KB_TOOL], on_stats=stats.update
+        )
+    assert stats == {}
+@pytest.mark.asyncio
+async def test_responses_stream_ends_normally_when_cut_at_the_output_limit(monkeypatch, upstream):
+    responses_upstream(monkeypatch, upstream, [
+        {"type": "response.output_text.delta", "delta": "特休"},
+        {"type": "response.output_text.delta", "delta": "依年資"},
+        incomplete_response("max_output_tokens", [output_text("特休依年資")]),
+    ])
+    stats = {}
+    chunks = [chunk async for chunk in llm_client.stream_completion(
+        [{"role": "user", "content": "特休怎麼算"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", on_stats=stats.update
+    )]
+    assert chunks == ["特休", "依年資"]
+    assert stats["stop_reason"] == "max_output_tokens" and llm_client.hit_output_limit(stats)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deltas, reason", [
+    ([], "max_output_tokens"),
+    (["  \n"], "max_output_tokens"),
+    (["特休"], "content_filter"),
+    (["特休"], "steered"),
+    (["特休"], None),
+])
+async def test_responses_stream_still_fails_on_other_incomplete_responses(monkeypatch, upstream, deltas, reason):
+    responses_upstream(monkeypatch, upstream, [
+        *({"type": "response.output_text.delta", "delta": delta} for delta in deltas),
+        incomplete_response(reason, [output_text("".join(deltas))]),
+    ])
+    stats, chunks = {}, []
+    with pytest.raises(RuntimeError, match="串流中斷"):
+        async for chunk in llm_client.stream_completion(
+            [{"role": "user", "content": "hi"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", on_stats=stats.update
+        ):
+            chunks.append(chunk)
+    assert (chunks, stats) == (deltas, {})
+@pytest.mark.asyncio
+async def test_a_responses_answer_cut_at_the_output_limit_is_flagged_as_truncated(monkeypatch, upstream):
+    registry = ResearchToolRegistry()
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda user_id=None, conversation_id=None, requested_skill=None: [])
+    bodies = [
+        [incomplete_response("max_output_tokens", [output_text("特休依年資")])],
+        [{"type": "response.completed", "response": {"status": "completed", "output": []}}],
+        [{"type": "response.output_text.delta", "delta": "依年資計算"}, incomplete_response("max_output_tokens", [output_text("依年資計算")])],
+    ]
+    monkeypatch.setattr(llm_client, "_http_client", None)
+    upstream["handler"] = lambda request: httpx.Response(200, text=sse(bodies.pop(0)))
+    async def ask():
+        agent = ResearchAgent(tool_registry=registry)
+        events = [event async for event in agent.stream_research("特休怎麼算", endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", allow_web=False)]
+        return events[-1]["data"]
+    direct = await ask()
+    assert (direct["answer"], direct["truncated"], len(bodies)) == ("特休依年資", True, 2)
+    streamed = await ask()
+    assert (streamed["answer"], streamed["truncated"], len(bodies)) == ("依年資計算", True, 0)
 @pytest.mark.asyncio
 async def test_ollama_chat_is_streamed_and_keeps_thinking_with_the_tool_calls(monkeypatch):
     lines = [

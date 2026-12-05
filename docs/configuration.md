@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **10.0.1**（從 10.0.0 升級見 [升級指南](upgrading.md#從-1000-升級到-1001)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **11.0.0**（從 10.0.1 升級見 [升級指南](upgrading.md#從-1001-升級到-1100)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -104,7 +104,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（10.0.1） |
+| 供應商 | 預先帶入的模型（11.0.0） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -450,7 +450,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_CHAT_ATTACHMENTS_TOTAL_BYTES` | 20 MiB | 單則訊息所有附件解碼後的合計大小 |
 | `MAX_ATTACHMENT_TEXT_CHARS` | 50,000 字元 | 每個附件放進模型脈絡的文字上限（超過的部分截斷），也是請求中附件 `content` 欄位與存回資料庫的附件文字的長度上限 |
 | `MAX_USER_ATTACHMENT_STORAGE_BYTES` | 200 MiB | 每位使用者存在資料庫的附件與對話檔案總量（使用者訊息的 `context_used` 長度加上對話檔案大小），超過時送出訊息回傳 `413`，研究助理也無法再建立檔案；系統不會自動清除，刪除對話檔案或含附件的對話即可釋放 |
-| `MAX_CONCURRENT_CHAT_STREAMS_PER_USER` | 2 | 每位使用者同時進行中的回答串流數，超過回傳 `429` |
+| `MAX_CONCURRENT_CHAT_STREAMS_PER_USER` | 2 | 每位使用者同時產生中的回答數，超過回傳 `429`；名額在回答結束或被停止時釋放，用戶端中斷連線不會釋放 |
 | `MAX_LISTED_CONVERSATIONS`（`services/chat_service.py`） | 200 | `GET /api/chat/conversations` 只列最近更新的 200 段對話 |
 | `MAX_CONVERSATION_MESSAGES`（`services/chat_service.py`） | 500 | `GET /api/chat/conversations/{conversation_id}/messages` 單次最多回傳的訊息數（`limit` 的上限） |
 | `MAX_HISTORY_ATTACHMENT_CHARS`（`services/chat_service.py`） | 50,000 字元 | 前文帶入的先前使用者訊息附件文字合計上限，從最新的訊息往前計算；等於 `MAX_ATTACHMENT_TEXT_CHARS` |

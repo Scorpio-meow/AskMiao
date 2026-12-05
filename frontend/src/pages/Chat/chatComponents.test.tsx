@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Message } from '../../services/api';
+import { ChatHeader } from './ChatHeader';
 import ChatInputArea from './ChatInputArea';
 import MarkdownContent from './MarkdownContent';
 import ChatMessageItem from './ChatMessageItem';
@@ -51,14 +52,14 @@ const renderMessage = (
 describe('ChatMessageItem', () => {
   it('renders the user message as plain text with a copy action', () => {
     const html = renderMessage({ id: 1, content: '**不要**轉成粗體', is_user: true, created_at: '2026-11-02T01:00:00' });
-    expect(textOf(html)).toContain('您說：**不要**轉成粗體');
+    expect(textOf(html)).toContain('你說：**不要**轉成粗體');
     expect(html).not.toContain('<strong>');
     expect(html).toContain('aria-label="複製訊息內容"');
     expect(html).toContain('dateTime="2026-11-02T01:00:00"');
   });
   it('shows the waiting state before anything arrives', () => {
     const html = renderMessage({ id: 2, content: '', is_user: false, model_name: 'fake-text' }, { isStreaming: true });
-    expect(textOf(html)).toContain('AI 正在分析您的問題...');
+    expect(textOf(html)).toContain('AI 正在分析你的問題...');
     expect(textOf(html)).toContain('fake-text');
     expect(html).not.toContain('aria-label="複製訊息內容"');
   });
@@ -76,11 +77,52 @@ describe('ChatMessageItem', () => {
     const html = renderMessage(failed);
     expect(textOf(html)).toContain('連線中斷，回答可能不完整，請重新傳送。');
     expect(buttonNamed(html, '重新傳送')).toBeUndefined();
-    expect(textOf(html)).not.toContain('AI 正在分析您的問題...');
+    expect(textOf(html)).not.toContain('AI 正在分析你的問題...');
   });
   it('explains that a stopped answer was not saved', () => {
     const html = renderMessage({ id: 5, content: '部分內容', is_user: false, stopped: true });
     expect(textOf(html)).toContain('已停止產生。這則回答沒有被儲存，重新整理後不會出現。');
+    expect(buttonNamed(html, '重新產生')).toBeUndefined();
+    expect(buttonNamed(renderMessage({ content: '部分內容', is_user: false, stopped: true }, { onRetry: noop }), '重新產生')).toBeDefined();
+  });
+  it('shows that work continues between two research steps', () => {
+    const betweenSteps: Message = {
+      content: '',
+      is_user: false,
+      research_trace: [{ step: 1, tool: 'search_knowledge_base', status: 'success' }],
+    };
+    expect(textOf(renderMessage(betweenSteps, { isStreaming: true }))).toContain('AI 正在整理下一步...');
+    const running: Message = { ...betweenSteps, research_trace: [{ step: 1, tool: 'search_knowledge_base', status: 'running' }] };
+    expect(textOf(renderMessage(running, { isStreaming: true }))).not.toContain('AI 正在整理下一步...');
+    const waiting: Message = { ...betweenSteps, pending_question: { question_id: 'q1', step: 2, question: '哪一年？', options: [] } };
+    expect(textOf(renderMessage(waiting, { isStreaming: true }))).not.toContain('AI 正在整理下一步...');
+  });
+  it('says so when a finished answer is empty instead of waiting forever', () => {
+    const empty: Message = { id: 6, content: '', is_user: false };
+    const html = renderMessage(empty, { onRetry: noop });
+    expect(textOf(html)).toContain('這次沒有產生回答。');
+    expect(textOf(html)).not.toContain('AI 正在分析你的問題...');
+    expect(buttonNamed(html, '重新傳送')).toBeDefined();
+  });
+  it('notes an answer cut off by the output limit', () => {
+    const html = renderMessage({ id: 7, content: '寫到一半', is_user: false, truncated: true });
+    expect(textOf(html)).toContain('這則回答達到模型的輸出長度上限，內容可能不完整。');
+  });
+  it('keeps the text of an answer the model could not finish and offers to generate it again', () => {
+    const partial: Message = { id: 8, content: '滿一年有七天', is_user: false, incomplete: true, error_id: 'E-7' };
+    const html = renderMessage(partial, { onRetry: noop });
+    expect(textOf(html)).toContain('滿一年有七天');
+    expect(textOf(html)).toContain('產生途中模型連線中斷，這則回答可能不完整（錯誤代碼：E-7）。');
+    expect(buttonNamed(html, '重新產生')).toBeDefined();
+    expect(buttonNamed(renderMessage(partial), '重新產生')).toBeUndefined();
+    expect(textOf(renderMessage({ ...partial, error_id: null }))).toContain('這則回答可能不完整。');
+  });
+  it('says the answer continues on the server when the connection is lost', () => {
+    const lost: Message = { content: '寫到一半', is_user: false, disconnected: true };
+    const html = renderMessage(lost, { isStreaming: false, onRetry: noop });
+    expect(textOf(html)).toContain('連線中斷，回答可能仍在伺服器上繼續產生。按「重新連線」接回。');
+    expect(buttonNamed(html, '重新連線')).toBeDefined();
+    expect(textOf(html)).not.toContain('AI 正在');
   });
   it('shows the page of a cited PDF passage instead of its chunk number', () => {
     const html = renderMessage({
@@ -214,8 +256,9 @@ describe('ToolApprovalCard', () => {
 });
 const listProps = {
   conversationLoading: false,
-  sending: false,
-  streamingMessageId: null,
+  busy: false,
+  streamingKey: null,
+  unanswered: false,
   loadingMore: false,
   hasMoreMessages: false,
   onLoadMore: noop,
@@ -254,8 +297,62 @@ describe('ChatMessageList', () => {
       />
     );
     expect(buttonNamed(html, '載入更早訊息')).toBeDefined();
-    expect(textOf(html)).toContain('您說：問題');
-    expect(textOf(html)).toContain('AskMiao 回覆：回答');
+    expect(textOf(html)).toContain('你說：問題');
+    expect(textOf(html)).toContain('AI 回覆：回答');
+  });
+});
+describe('unanswered question', () => {
+  it('offers to resend a question that never got an answer', () => {
+    const html = renderToStaticMarkup(
+      <ChatMessageList {...listProps} hasMoreMessages={false} unanswered messages={[{ id: 1, content: '特休怎麼算', is_user: true }]} />
+    );
+    expect(textOf(html)).toContain('這個問題沒有回答，可能是回答被停止，或產生途中發生錯誤。');
+    expect(buttonNamed(html, '重新傳送')?.attrs).not.toContain('disabled');
+    const busyHtml = renderToStaticMarkup(
+      <ChatMessageList {...listProps} hasMoreMessages={false} unanswered busy messages={[{ id: 1, content: '特休怎麼算', is_user: true }]} />
+    );
+    expect(buttonNamed(busyHtml, '重新傳送')?.attrs).toContain('disabled');
+  });
+  it('offers to generate again only on the newest saved answer', () => {
+    const partial = (id: number): Message => ({ id, content: `回答 ${id}`, is_user: false, incomplete: true });
+    const html = renderToStaticMarkup(
+      <ChatMessageList
+        {...listProps}
+        hasMoreMessages={false}
+        messages={[{ id: 1, content: '問一', is_user: true }, partial(2), { id: 3, content: '問二', is_user: true }, partial(4)]}
+      />
+    );
+    expect(buttons(html).filter((button) => button.text.includes('重新產生'))).toHaveLength(1);
+  });
+  it('keeps the answer mounted under one key when the server id arrives', () => {
+    const streaming: Message = { client_key: 'run-1-assistant', content: '滿一年', is_user: false };
+    const html = renderToStaticMarkup(
+      <ChatMessageList {...listProps} hasMoreMessages={false} streamingKey="run-1-assistant" messages={[{ client_key: 'run-1-user', id: 1, content: '特休', is_user: true }, streaming]} />
+    );
+    expect(textOf(html)).toContain('AI 回覆：滿一年');
+    expect(textOf(html)).not.toContain('這個問題還沒有回答');
+  });
+});
+describe('ChatHeader', () => {
+  const headerProps = {
+    connections: [],
+    selectedChoice: '',
+    onSelectChoice: noop,
+    reasoningEffort: 'medium',
+    onSelectReasoningEffort: noop,
+    modelsLoading: false,
+    modelsError: false,
+    onRefreshModels: noop,
+    currentConversation: null,
+  };
+  it('tells a failed model list apart from having no connection', () => {
+    expect(textOf(renderToStaticMarkup(<ChatHeader {...headerProps} modelsError />))).toContain('模型清單載入失敗');
+    expect(textOf(renderToStaticMarkup(<ChatHeader {...headerProps} />))).toContain('尚未設定 API 連線');
+  });
+  it('shows the chosen reasoning effort as a short label next to the full options', () => {
+    const html = renderToStaticMarkup(<ChatHeader {...headerProps} reasoningEffort="xhigh" />);
+    expect(html).toMatch(/<span class="[^"]*" aria-hidden="true">極致<\/span>/);
+    expect(textOf(html)).toContain('極致 (X-High)');
   });
 });
 describe('ChatSidebar', () => {
@@ -264,6 +361,9 @@ describe('ChatSidebar', () => {
     open: false,
     onClose: noop,
     currentConversation: null,
+    generatingConversationId: null,
+    generatingNeedsReply: false,
+    unreadConversationIds: new Set<number>(),
     onSelectConversation: noop,
     onNewConversation: noop,
     onDeleteConversation: noop,
@@ -285,6 +385,35 @@ describe('ChatSidebar', () => {
     expect(textOf(html)).toContain('更早');
     expect(buttonNamed(html, '請假規定')?.attrs).toContain('aria-current="true"');
     expect(html).toContain('aria-label="刪除對話「未命名對話」"');
+  });
+  it('marks the conversation that is generating and the one with a new answer', () => {
+    const today = new Date().toISOString();
+    const conversations = [
+      { id: 1, title: '請假規定', created_at: today, updated_at: today },
+      { id: 2, title: '報帳流程', created_at: today, updated_at: today },
+      { id: 3, title: '出差', created_at: today, updated_at: today },
+    ];
+    const html = renderToStaticMarkup(
+      <ChatSidebar
+        {...sidebarProps}
+        conversations={conversations}
+        generatingConversationId={1}
+        unreadConversationIds={new Set([1, 2])}
+      />
+    );
+    expect(buttonNamed(html, '請假規定')?.text).toContain('正在產生回答');
+    expect(buttonNamed(html, '請假規定')?.text).not.toContain('有新的回答');
+    expect(buttonNamed(html, '報帳流程')?.text).toContain('有新的回答');
+    expect(buttonNamed(html, '出差')?.text).toBe('出差');
+  });
+  it('says the generating conversation waits for the user when a card is pending', () => {
+    const today = new Date().toISOString();
+    const conversations = [{ id: 1, title: '請假規定', created_at: today, updated_at: today }];
+    const html = renderToStaticMarkup(
+      <ChatSidebar {...sidebarProps} conversations={conversations} generatingConversationId={1} generatingNeedsReply />
+    );
+    expect(buttonNamed(html, '請假規定')?.text).toContain('等你回應');
+    expect(buttonNamed(html, '請假規定')?.text).not.toContain('正在產生回答');
   });
   it('shows the load error with a retry button', () => {
     const html = renderToStaticMarkup(<ChatSidebar {...sidebarProps} conversations={[]} loadError="無法載入對話清單" />);
@@ -498,6 +627,8 @@ describe('ChatInputArea web switch', () => {
       onStop={noop}
       sending={false}
       streamingHere={false}
+      busyElsewhere={null}
+      onOpenBusyConversation={noop}
       webSearchAvailable={webSearchAvailable}
       allowWeb={allowWeb}
       onToggleAllowWeb={noop}
@@ -512,6 +643,60 @@ describe('ChatInputArea web switch', () => {
   });
   it('is hidden when the server has web search turned off', () => {
     expect(webSwitch(renderInput(false, true))).toBeUndefined();
+  });
+});
+describe('ChatInputArea while another conversation is generating', () => {
+  const renderBusy = (conversationId: number | null, waitingFor: 'question' | 'approval' | null = null) => renderToStaticMarkup(
+    <ChatInputArea
+      value="下一題"
+      onChange={noop}
+      onSend={noop}
+      onStop={noop}
+      sending
+      streamingHere={false}
+      busyElsewhere={{ title: '請假規定', conversationId, waitingFor }}
+      onOpenBusyConversation={noop}
+      webSearchAvailable={false}
+      allowWeb={false}
+      onToggleAllowWeb={noop}
+    />
+  );
+  it('names the conversation and offers to go back to it or stop it', () => {
+    const html = renderBusy(9);
+    expect(textOf(html)).toContain('「請假規定」的回答仍在產生中，完成後才能傳送');
+    expect(buttonNamed(html, '回到該對話')).toBeDefined();
+    expect(buttonNamed(html, '停止產生')).toBeDefined();
+    expect(textOf(html)).not.toContain('按 Enter 傳送');
+    expect(buttons(html).find((button) => button.attrs.includes('aria-label="傳送訊息"'))?.attrs).toContain('disabled');
+  });
+  it('says the other conversation waits for an answer or a decision', () => {
+    expect(textOf(renderBusy(9, 'question'))).toContain('「請假規定」正在等你回答問題，回答後才會繼續產生');
+    expect(textOf(renderBusy(9, 'approval'))).toContain('「請假規定」正在等你允許或拒絕，決定後才會繼續產生');
+  });
+  it('leaves out the link until the new conversation has an id', () => {
+    const html = renderBusy(null);
+    expect(buttonNamed(html, '回到該對話')).toBeUndefined();
+    expect(buttonNamed(html, '停止產生')).toBeDefined();
+  });
+  it('tells the user to answer the card while a question is waiting', () => {
+    const html = renderToStaticMarkup(
+      <ChatInputArea
+        value=""
+        onChange={noop}
+        onSend={noop}
+        onStop={noop}
+        sending
+        streamingHere
+        busyElsewhere={null}
+        onOpenBusyConversation={noop}
+        waitingFor="question"
+        webSearchAvailable={false}
+        allowWeb={false}
+        onToggleAllowWeb={noop}
+      />
+    );
+    expect(textOf(html)).toContain('請先在上方的卡片回答問題，回答才會繼續產生');
+    expect(buttons(html).some((button) => button.attrs.includes('aria-label="停止產生回答"'))).toBe(true);
   });
 });
 describe('MarkdownContent citations', () => {

@@ -18,7 +18,7 @@ interface ConversationFileCardProps {
   action?: ConversationFileEvent['action'];
   deleted: boolean;
   onDownload?: (file: FileCardInfo) => void;
-  onDelete?: (file: FileCardInfo) => void;
+  onDelete?: (file: FileCardInfo, anchor: HTMLElement) => void;
   onPreview?: (file: FileCardInfo) => void;
 }
 export const ConversationFileCard: React.FC<ConversationFileCardProps> = ({ file, action, deleted, onDownload, onDelete, onPreview }) => {
@@ -46,7 +46,7 @@ export const ConversationFileCard: React.FC<ConversationFileCardProps> = ({ file
       )}
       {!deleted && onDelete && (
         <Tooltip title="刪除">
-          <IconButton size="sm" onClick={() => onDelete(file)} aria-label={`刪除 ${file.filename}`}>
+          <IconButton size="sm" onClick={(e) => onDelete(file, e.currentTarget)} aria-label={`刪除 ${file.filename}`}>
             <Icon name="delete" size={14} />
           </IconButton>
         </Tooltip>

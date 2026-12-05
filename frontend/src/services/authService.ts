@@ -1,5 +1,6 @@
 import api, { User } from './api';
 import { describeRequestError } from '../utils/secureLogger';
+import { resetSession } from '../utils/sessionReset';
 const TOKEN_KEY = 'access_token';
 const USER_KEY = 'user_info';
 export interface Tokens {
@@ -190,6 +191,7 @@ class AuthService {
   clearAuth() {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+    resetSession();
   }
 }
 const authService = new AuthService();
