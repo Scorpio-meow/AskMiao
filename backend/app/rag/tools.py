@@ -365,7 +365,9 @@ class ResearchToolRegistry:
             if passages:
                 result["passages"] = passages
     async def web_fetch(self, url: str, query: Optional[str] = None) -> Dict[str, Any]:
-        from app.core.ssrf_protection import DnsPool, validate_url_ssrf, SSRFProtectionError
+        from app.core.ssrf_protection import (
+            DnsPool, RemoteStatusError, SSRFProtectionError, UnsupportedContentTypeError, validate_url_ssrf,
+        )
         if not is_web_fetch_domain_allowed(url):
             return {"url": url, "error": "該網址的網域不在 WEB_FETCH_ALLOWED_DOMAINS 允許清單內", "content": ""}
         is_safe, error_msg, _ = await validate_url_ssrf(url, DnsPool.USER_URL)
@@ -376,6 +378,13 @@ class ResearchToolRegistry:
             return {"url": url, "error": format_ssrf_rejection(error_id), "content": ""}
         try:
             title, text, blocks = await read_page(url, WEB_FETCH_TIMEOUT_SECONDS, is_web_fetch_domain_allowed, is_text)
+        except RemoteStatusError as e:
+            error_id = log_and_get_error_id(logger, f"web_fetch 網站回傳 HTTP {e.status_code} ({url})", e, logging.WARNING)
+            return {"url": url, "error": f"網頁讀取失敗：網站回傳 HTTP {e.status_code}，沒有提供頁面內容（錯誤代碼：{error_id}）", "content": ""}
+        except UnsupportedContentTypeError as e:
+            error_id = log_and_get_error_id(logger, f"web_fetch 內容不是網頁或文字 ({url})", e, logging.WARNING)
+            reason = "這個網址是 PDF 檔，不是網頁，無法讀取 PDF" if e.content_type == "application/pdf" else "這個網址是二進位檔案，不是網頁或文字，無法讀取"
+            return {"url": url, "error": f"網頁讀取失敗：{reason}（錯誤代碼：{error_id}）", "content": ""}
         except (SSRFProtectionError, ValueError) as e:
             error_id = log_and_get_error_id(logger, f"web_fetch 遭安全防護或格式驗證拒絕 ({url})", e)
             return {"url": url, "error": f"網頁讀取失敗：該網址遭安全防護拒絕、不是網頁或格式無效（錯誤代碼：{error_id}）", "content": ""}

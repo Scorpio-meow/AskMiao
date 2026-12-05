@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [11.0.1](#1101---2026-12-05) | 2026-12-05 | Reading a web page no longer yields only breadcrumbs or contact details, and HTML comments no longer leave 「-->」 behind; a PDF that cannot be read and HTTP errors from the site are each explained |
 | [11.0.0](#1100---2026-12-05) | 2026-12-05 | Answers keep being generated on the server through a reload, a closed tab, or a dropped connection; closing the connection no longer stops an answer, which now takes a dedicated API; a dropped model connection no longer saves an error sentence as the answer; every conversation has its own URL, status markers, and draft |
 | [10.0.1](#1001---2026-12-05) | 2026-12-05 | The top navigation bar no longer shifts sideways when switching pages, and the current-page marker no longer grows taller while it slides |
 | [10.0.0](#1000---2026-12-04) | 2026-12-04 | A no-data floor reports clear misses as no data; agent mode stops searching when nothing turns up; citation numbers start at [1]; six retrieval settings are required; every package is updated, and Claude connections use API version 2026-10-21 |
@@ -66,6 +67,14 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [11.0.1] - 2026-12-05
+
+### Fixed
+
+- **`web_fetch` got only breadcrumbs or contact details from some sites, not the body text**: some site templates (for example WordPress Enfold) put only breadcrumbs in the first `<main>`, or only contact details in `<main>`, with the body text outside it. Before, any `<main>` with text was taken on its own, so the model concluded the page had no content. Now `<main>`, `role="main"`, or `<article>` is taken on its own only when it holds the page's longest block of text or at least half of the page's text (not counting `<title>`); otherwise the whole page is read with the navigation, sidebars, header, and footer skipped. The passages attached to search results work the same way. On 8 ordinary pages, including Wikipedia, the Python docs, GitHub, and BBC, the text read is the same as before.
+- **Page text was full of 「-->」**: tags commented out inside HTML comments were not skipped, leaving 「-->」 in the text. Whole comments are now skipped, and `<title>` gets a line of its own instead of running into the text next to it. Knowledge-base HTML uploads use the same conversion, so their text changes at the next reindex.
+- **`web_fetch` said 「遭安全防護拒絕」 (blocked by security checks) for PDFs and sites that refuse the request**: PDFs, other binary files, and HTTP errors from the site (such as 403) shared one message, 「該網址遭安全防護拒絕、不是網頁或格式無效」, so the model told the user a PDF was refused. They are now reported separately as 「這個網址是 PDF 檔，不是網頁，無法讀取 PDF」 (a PDF, which cannot be read), 「這個網址是二進位檔案，不是網頁或文字，無法讀取」 (a binary file), and 「網站回傳 HTTP 403，沒有提供頁面內容」 (the site returned HTTP 403), and they are logged at WARNING instead of ERROR. Other causes, such as redirects or an SSRF rejection, keep the old message.
 
 ## [11.0.0] - 2026-12-05
 

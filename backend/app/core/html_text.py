@@ -77,13 +77,18 @@ def extract_readable_text(document: str) -> Tuple[str, str, List[str]]:
     if not document:
         return "", "", []
     lowered = document.translate(ASCII_LOWER)
+    page = _extract(document, PAGE_CHROME_TAGS, PAGE_CHROME_ROLES)
     content_range = _main_content_range(lowered)
     if content_range:
         content = document[content_range[0]:content_range[1]]
         _, text, blocks = _extract(content, MAIN_CONTENT_CHROME_TAGS, MAIN_CONTENT_CHROME_ROLES)
-        if text:
+        if text and _holds_page_content(blocks, [block for block in page[2] if block != page[0]]):
             return _first_title(document, lowered), text, blocks
-    return _extract(document, PAGE_CHROME_TAGS, PAGE_CHROME_ROLES)
+    return page
+def _holds_page_content(content_blocks: List[str], page_blocks: List[str]) -> bool:
+    holds_longest = max(len(block) for block in content_blocks) >= max((len(block) for block in page_blocks), default=0)
+    holds_most = 2 * sum(len(block) for block in content_blocks) >= sum(len(block) for block in page_blocks)
+    return holds_longest or holds_most
 def _extract(document: str, chrome_tags: Tuple[str, ...], chrome_roles: Tuple[str, ...]) -> Tuple[str, str, List[str]]:
     if not document:
         return "", "", []
@@ -99,6 +104,12 @@ def _extract(document: str, chrome_tags: Tuple[str, ...], chrome_roles: Tuple[st
             parts.append(document[position:])
             break
         parts.append(document[position:start])
+        if document.startswith("<!--", start):
+            comment_end = document.find("-->", start + 4)
+            if comment_end < 0:
+                break
+            position = comment_end + 3
+            continue
         end = document.find(">", start + 1)
         if end < 0:
             parts.append(document[start:])
@@ -113,7 +124,7 @@ def _extract(document: str, chrome_tags: Tuple[str, ...], chrome_roles: Tuple[st
                 break
             if name == "title":
                 title = title or document[position:close_start]
-                parts.append(" " + document[position:close_start] + " ")
+                parts.append("\n" + document[position:close_start] + "\n")
             close_end = document.find(">", close_start)
             if close_end < 0:
                 break

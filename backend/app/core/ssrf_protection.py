@@ -92,6 +92,14 @@ _dns_executors = {
 }
 class SSRFProtectionError(ValueError):
     pass
+class RemoteStatusError(ValueError):
+    def __init__(self, status_code: int):
+        super().__init__(f"遠端伺服器回傳非成功狀態碼: {status_code}")
+        self.status_code = status_code
+class UnsupportedContentTypeError(ValueError):
+    def __init__(self, content_type: str):
+        super().__init__(f"不支援的內容類型: {content_type or '未提供'}")
+        self.content_type = content_type
 def is_ip_disallowed(ip: Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]) -> Tuple[bool, str]:
     try:
         if isinstance(ip, str):
@@ -303,11 +311,11 @@ async def safe_fetch_text(
                         current_url = next_url
                         continue
                     if resp.status_code != 200:
-                        raise ValueError(f"遠端伺服器回傳非成功狀態碼: {resp.status_code}")
+                        raise RemoteStatusError(resp.status_code)
                     if is_content_type_allowed is not None:
                         content_type = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
                         if not is_content_type_allowed(content_type):
-                            raise ValueError(f"不支援的內容類型: {content_type or '未提供'}")
+                            raise UnsupportedContentTypeError(content_type)
                     content_length = resp.headers.get("Content-Length")
                     if content_length and content_length.isdigit():
                         if int(content_length) > max_size_bytes:

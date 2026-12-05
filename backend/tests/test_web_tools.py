@@ -4,7 +4,7 @@ import time
 import httpx
 import pytest
 from app.core.config import settings
-from app.core.html_text import extract_readable_text
+from app.core.html_text import extract_readable_text, extract_text_and_title
 from app.rag import tools as tools_module
 from app.rag import web_pages
 from app.rag.indices.bm25_store import rank_passages
@@ -195,9 +195,54 @@ def test_page_text_without_main_skips_page_chrome():
     assert extract_readable_text(page)[1] == "內文"
 def test_page_text_keeps_content_of_unclosed_chrome_elements():
     assert extract_readable_text("<nav><p>選單</p><p>內文</p>")[1] == "選單 內文"
+def test_page_text_reads_the_whole_page_when_main_misses_the_longest_block():
+    body = "神通資訊科技股份有限公司成立於2010年10月，傳承神通電腦的系統整合經驗。"
+    two_mains = (
+        "<header>網站名稱</header><main><div>首頁 ＞ 關於神通</div></main>"
+        f"<section><p>{body}</p></section><main><p>經營團隊</p></main><footer>版權所有</footer>"
+    )
+    contact_main = f"<nav>選單</nav><div class='slider'><p>{body}</p></div><main><p>地址 電話</p></main>"
+    assert extract_readable_text(two_mains)[1] == f"首頁 ＞ 關於神通 {body} 經營團隊"
+    assert extract_readable_text(contact_main)[1] == f"{body} 地址 電話"
+def test_page_text_keeps_main_when_only_the_title_is_longer():
+    page = (
+        "<html><head><title>神通資訊科技股份有限公司 - 關於神通 - 經營團隊與企業精神</title></head><body>"
+        "<main><ul><li>第一項說明</li><li>第二項說明</li></ul></main><div>頁尾</div></body></html>"
+    )
+    assert extract_readable_text(page)[1] == "第一項說明 第二項說明"
+def test_page_text_keeps_main_that_holds_most_of_the_text_even_without_the_longest_block():
+    items = "".join(f"<li>第 {number} 節：事件迴圈與工作排程</li>" for number in range(1, 9))
+    page = f"<main><ul>{items}</ul></main><div class='footer'>本頁內容以創用 CC 姓名標示 4.0 授權條款釋出，範例程式碼另以零條款 BSD 授權釋出，可自由使用。</div>"
+    text = extract_readable_text(page)[1]
+    assert text.startswith("第 1 節") and "授權" not in text
+def test_page_text_skips_html_comments():
+    page = "<head><!-- <link href='a.css'> --><!--[if IE]><p>舊版</p><![endif]--></head><p>內<!-- 註 -->文</p>"
+    assert extract_readable_text(page)[1] == "內文"
+    assert extract_text_and_title("<p>內文</p><!-- 沒有結尾 <p>不顯示</p>")[1] == "內文"
 def test_page_text_extraction_is_linear():
     assert_fast(extract_readable_text, "<nav>" * 100_000)
     assert_fast(extract_readable_text, "<nav>" * 100_000 + "</nav>")
     assert_fast(extract_readable_text, '<div role="navigation">' * 50_000)
     assert_fast(extract_readable_text, "<main>" * 100_000 + "</main>" * 3)
     assert_fast(extract_readable_text, "<article>" * 100_000 + "</article>")
+    assert_fast(extract_readable_text, "<!--" * 100_000)
+    assert_fast(extract_readable_text, "<!-- x -->" * 100_000)
+@pytest.mark.asyncio
+async def test_web_fetch_says_why_a_page_could_not_be_read(public_dns, upstream):
+    responses = {
+        "files.example.com/report.pdf": (200, "application/pdf"),
+        "files.example.com/data.zip": (200, "application/zip"),
+        "blocked.example.com/company": (403, "text/html"),
+    }
+    def handler(request):
+        status, content_type = responses[request.headers["host"] + request.url.path]
+        return httpx.Response(status, content=b"x", headers={"Content-Type": content_type}, request=request)
+    upstream["handler"] = handler
+    registry = ResearchToolRegistry()
+    pdf = await registry.web_fetch("https://files.example.com/report.pdf")
+    binary = await registry.web_fetch("https://files.example.com/data.zip")
+    forbidden = await registry.web_fetch("https://blocked.example.com/company")
+    assert "PDF" in pdf["error"] and "不是網頁" in pdf["error"]
+    assert "二進位檔案" in binary["error"] and "PDF" not in binary["error"]
+    assert "HTTP 403" in forbidden["error"]
+    assert all("安全防護" not in result["error"] and result["content"] == "" for result in (pdf, binary, forbidden))

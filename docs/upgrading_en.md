@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 11.0.0 to 11.0.1](#upgrading-from-1100-to-1101)
 - [Upgrading from 10.0.1 to 11.0.0](#upgrading-from-1001-to-1100)
   - [Incompatible chat API changes](#incompatible-chat-api-changes)
   - [Deployment and operations](#deployment-and-operations)
@@ -54,6 +55,10 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 11.0.0 to 11.0.1
+
+For upgrading from 11.0.0 to 11.0.1 (2026-12-05); see the [CHANGELOG](../CHANGELOG_en.md#1101---2026-12-05) for the full list of changes. This release fixes `web_fetch` and search results missing the body text of some pages, and reports PDFs and HTTP errors separately: no `.env` changes, and neither the database nor the API changes; with `deploy/`, rebuild the images as usual. Knowledge-base HTML uploads use the same conversion (HTML comments skipped, `<title>` on a line of its own); rebuild the index once if existing HTML documents should pick it up, though they keep working without it. To roll back to 11.0.0, switch back to the older code.
 
 ## Upgrading from 10.0.1 to 11.0.0
 
