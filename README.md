@@ -29,8 +29,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/screens/hero-chat-dark.webp">
-  <img src="site/assets/screens/hero-chat-light.webp" alt="AskMiao 聊天畫面：回答比較 NIST SP 800-63B-4 與公司密碼政策，句末以 [n] 標註出處，下方列出實際引用的網頁與文件段落" width="1440" height="900">
+  <img src="site/assets/screens/hero-chat-light.webp" alt="AskMiao 聊天畫面：回答比較 NIST SP 800-63B-4 與公司密碼政策，句末以 [n] 標註出處，下方列出實際引用的網頁與文件段落" width="1440">
 </picture>
+
+https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 > [!TIP]
 > 從舊版升級前請先閱讀 [升級指南](docs/upgrading.md)，每個主版本都有需要手動處理的變更；要部署到一台主機給團隊使用，見 [部署指南](docs/deployment.md)。

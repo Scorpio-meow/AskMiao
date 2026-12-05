@@ -3180,6 +3180,13 @@ pre,
     color: var(--ink-3);
     padding-top: 0.2em;
   }
+
+  p {
+    margin: 14px 0 0;
+    max-width: 52em;
+    font-size: 0.88rem;
+    color: var(--ink-3);
+  }
 }
 
 .flow {

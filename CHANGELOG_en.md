@@ -68,6 +68,14 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Changed
+
+- **The intro site's video is replaced by a new 88-second cut**: the product footage was captured from a running 11.0.1 demo instance and shows cited answers, two-track retrieval, honest no-result answers, agent mode, answers that keep generating after the tab is closed, and tool approval; the chapters and transcript match the new cut. The previous 75-second video moves to the Traditional Chinese README.
+
+### Fixed
+
+- **The README hero screenshot was squashed horizontally on GitHub**: the image set both width and height, so in layouts narrower than 1440px the width shrank while the height stayed at 900px. The height is removed and the screenshot keeps its aspect ratio.
+
 ## [11.0.1] - 2026-12-05
 
 ### Fixed

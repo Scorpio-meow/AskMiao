@@ -317,31 +317,30 @@
         <header class="section__head section__head--split reveal">
           <div>
             <p class="eyebrow">介紹影片</p>
-            <h2 id="film-title">75&nbsp;秒看一個問題怎麼被查證</h2>
+            <h2 id="film-title">88&nbsp;秒看一個問題怎麼被查證</h2>
           </div>
         </header>
         <div class="film__frame" data-film data-film-src="assets/film/askmiao-intro.mp4" data-film-poster="assets/film/askmiao-intro-poster.webp" data-film-label="AskMiao 介紹影片，文字稿在下方">
-          <img class="film__poster" src="assets/film/askmiao-intro-poster.webp" width="1920" height="1080" alt="AskMiao 介紹影片封面：蠍尾黑貓吉祥物與「開源 Agentic RAG 知識庫對話系統」字樣，旁邊的天蠍座星點標著引用編號 [1]、[2]、[3]" loading="lazy" decoding="async">
+          <img class="film__poster" src="assets/film/askmiao-intro-poster.webp" width="1920" height="1080" alt="AskMiao 介紹影片封面：蠍尾黑貓吉祥物、AskMiao 字樣與「會自己查證、答案附出處的企業知識庫對話系統」，右邊是正在檢索內部知識庫的對話畫面" loading="lazy" decoding="async">
           <button class="film__play" type="button" data-film-play>
             <span class="film__play-icon"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
             <span>播放介紹影片</span>
           </button>
         </div>
-        <ol class="chapters" aria-label="影片章節"><li><button class="chapters__jump" type="button" data-chapter="12"><span class="mono">0:12</span>提問，Agent 先查知識庫</button><a class="chapters__play" href="#how">到頁面上玩<span class="sr-only">：輸入框的查證與代理</span></a></li><li><button class="chapters__jump" type="button" data-chapter="18"><span class="mono">0:18</span>答案逐句標上 [n]</button><a class="chapters__play" href="#ask">到頁面上玩<span class="sr-only">：問問星圖</span></a></li><li><button class="chapters__jump" type="button" data-chapter="24"><span class="mono">0:24</span>點開 [1] 看原文段落</button><a class="chapters__play" href="#cite">到頁面上玩<span class="sr-only">：引用對回原文</span></a></li><li><button class="chapters__jump" type="button" data-chapter="30"><span class="mono">0:30</span>兩軌檢索、依名次融合</button><a class="chapters__play" href="#rrf">到頁面上玩<span class="sr-only">：RRF 融合與重排門檻</span></a></li><li><button class="chapters__jump" type="button" data-chapter="36"><span class="mono">0:36</span>改資料的工具先問你</button><a class="chapters__play" href="#approval">到頁面上玩<span class="sr-only">：核准卡片</span></a></li><li><button class="chapters__jump" type="button" data-chapter="48"><span class="mono">0:48</span>讀網頁前的九道檢查</button><a class="chapters__play" href="#ssrf">到頁面上玩<span class="sr-only">：網址安全檢查</span></a></li></ol>
+        <ol class="chapters" aria-label="影片章節"><li><button class="chapters__jump" type="button" data-chapter="12"><span class="mono">0:12</span>先查文件，論點附編號</button><a class="chapters__play" href="#ask">到頁面上玩<span class="sr-only">：問問星圖</span></a></li><li><button class="chapters__jump" type="button" data-chapter="15"><span class="mono">0:15</span>點編號看原文段落</button><a class="chapters__play" href="#cite">到頁面上玩<span class="sr-only">：引用對回原文</span></a></li><li><button class="chapters__jump" type="button" data-chapter="20"><span class="mono">0:20</span>兩軌檢索、依名次融合</button><a class="chapters__play" href="#rrf">到頁面上玩<span class="sr-only">：RRF 融合與重排門檻</span></a></li><li><button class="chapters__jump" type="button" data-chapter="32"><span class="mono">0:32</span>查不到就照實說</button><a class="chapters__play" href="#rrf">到頁面上玩<span class="sr-only">：RRF 示範裡的停車位問題</span></a></li><li><button class="chapters__jump" type="button" data-chapter="40"><span class="mono">0:40</span>代理：列計畫、子代理平行</button><a class="chapters__play" href="#how">到頁面上玩<span class="sr-only">：輸入框的查證與代理</span></a></li><li><button class="chapters__jump" type="button" data-chapter="51"><span class="mono">0:51</span>關掉分頁也會寫完</button></li><li><button class="chapters__jump" type="button" data-chapter="60"><span class="mono">1:00</span>改資料前先問你</button><a class="chapters__play" href="#approval">到頁面上玩<span class="sr-only">：核准卡片</span></a></li><li><button class="chapters__jump" type="button" data-chapter="68"><span class="mono">1:08</span>接上六家模型、MCP 與技能</button><a class="chapters__play" href="#features">到頁面上玩<span class="sr-only">：功能一覽</span></a></li></ol>
         <details class="film__transcript">
           <summary>影片文字稿</summary>
           <ol>
-            <li><b>0:00</b>AskMiao，開源的 Agentic RAG 知識庫對話系統。</li>
-            <li><b>0:06</b>AI 回答很快，但你敢直接拿去用嗎？AskMiao 讓每句結論都對得回原文。</li>
-            <li><b>0:12</b>提問：「下個月去東京出差，住宿和膳雜費上限各是多少？」Agent 先啟用 travel-checklist 技能，再檢索內部知識庫。</li>
-            <li><b>0:18</b>答案逐句標上 [n]：出發前 14 個工作日 [2]、每晚上限 5,500 元 [3]、每日美金 50 至 80 元 [1]。</li>
-            <li><b>0:24</b>點開 [1]，看到原文段落與相關度。</li>
-            <li><b>0:30</b>FAISS 向量與 BM25 兩軌檢索，以 RRF 依名次融合，Cross-Encoder 重排後只把過門檻的段落交給 Agent。</li>
-            <li><b>0:36</b>會改動外部系統的工具，執行前先問過你；按下拒絕，請求就不會送出。</li>
-            <li><b>0:42</b>Agent Skills：輸入 / 叫出專業做法，也能直接上傳整個技能資料夾；MCP 支援 stdio、HTTP 與 OAuth，OpenAPI 匯入一併帶上認證；每個帳號可以設定自己的 API 連線，管理員開放共用連線並指定系統模型。</li>
-            <li><b>0:48</b>Agent 讀取網頁前要先過九道檢查，另有登入失敗節流、改密碼即撤銷權杖與工具憑證加密存放。</li>
-            <li><b>0:54</b>六家模型共用一層介面，也能全部跑在自己的機器上；影片裡的回答都由本機 Ollama 的 nemotron-3.5-bolt 產生。</li>
-            <li><b>1:00</b>自主研究，答案有出處。github.com/Scorpio-meow/AskMiao，MIT 授權。</li>
+            <li><b>0:01</b>到職第一週，要完成哪些事？</li>
+            <li><b>0:06</b>AskMiao，會自己查證、答案附出處的企業知識庫對話系統。</li>
+            <li><b>0:12</b>它會先查公司文件再回答。每個論點都標上編號，點一下，就能核對原文段落。</li>
+            <li><b>0:20</b>每次查知識庫，語意和關鍵字兩種檢索都會跑，依名次融合，再由重排模型逐段打分。分數不到門檻的段落，不會交給模型。</li>
+            <li><b>0:32</b>知識庫裡沒有的事，它會照實說查不到，不拿不相關的段落硬湊答案。</li>
+            <li><b>0:40</b>切到代理模式，它會先列出計畫，一步一步執行。還能把子任務交給子代理平行研究，最後直接做出 Excel 或 Word 檔案。</li>
+            <li><b>0:51</b>交代下去的事，關掉分頁也沒關係。答案會在伺服器上繼續寫完，回來就看得到。</li>
+            <li><b>1:00</b>要送出申請、改動資料之前，它會先停下來問你。你不核准，請求就不會送出。</li>
+            <li><b>1:08</b>六家模型供應商、MCP、OpenAPI 與 Agent Skills 都接得上，也能整套跑在自己的機器上。</li>
+            <li><b>1:19</b>AskMiao，開源，MIT 授權。讓公司文件回答問題，也交代出處。</li>
           </ol>
         </details>
       </div>
