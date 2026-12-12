@@ -68,9 +68,14 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **The intro video has its own watch page at `film/`**: the player is on the page from the start, with chapters and the full transcript, and chapter links of the form `?t=seconds` start playback at that point. The video section on the intro page links to it, and the sitemap lists it. Deployment generates a `VideoObject` with a `Clip` per chapter for the watch page and reads the duration from the MP4 file; it fails if the watch page and the intro page disagree on the video, chapters, or transcript.
+
 ### Changed
 
 - **The intro site's video is replaced by a new 88-second cut**: the product footage was captured from a running 11.0.1 demo instance and shows cited answers, two-track retrieval, honest no-result answers, agent mode, answers that keep generating after the tab is closed, and tool approval; the chapters and transcript match the new cut. The previous 75-second video moves to the Traditional Chinese README.
+- **The intro page preloads the Geist Mono font**: like Geist, it starts downloading before the first paint, so the page no longer swaps fonts and re-lays out text after loading. In Lighthouse mobile runs with real 4x CPU throttling, four runs each, total blocking time drops from 629–669 ms to 409–468 ms; Lighthouse's default simulated measurement shows no clear difference. The intro page's video poster also has a 960-pixel-wide version that loads when a phone screen does not need the full size.
 
 ### Fixed
 

@@ -43,6 +43,7 @@
   }
   </script>
   <link rel="preload" href="assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/geist-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="visuals.css">
   <script src="main.js" defer></script>
@@ -319,9 +320,10 @@
             <p class="eyebrow">介紹影片</p>
             <h2 id="film-title">88&nbsp;秒看一個問題怎麼被查證</h2>
           </div>
+          <p class="section__lead"><a class="btn btn--quiet btn--sm" href="film/">在影片頁觀看，附章節與文字稿<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></p>
         </header>
         <div class="film__frame" data-film data-film-src="assets/film/askmiao-intro.mp4" data-film-poster="assets/film/askmiao-intro-poster.webp" data-film-label="AskMiao 介紹影片，文字稿在下方">
-          <img class="film__poster" src="assets/film/askmiao-intro-poster.webp" width="1920" height="1080" alt="AskMiao 介紹影片封面：蠍尾黑貓吉祥物、AskMiao 字樣與「會自己查證、答案附出處的企業知識庫對話系統」，右邊是正在檢索內部知識庫的對話畫面" loading="lazy" decoding="async">
+          <img class="film__poster" src="assets/film/askmiao-intro-poster.webp" srcset="assets/film/askmiao-intro-poster-960.webp 960w, assets/film/askmiao-intro-poster.webp 1920w" sizes="(min-width: 1300px) 1200px, 92vw" width="1920" height="1080" alt="AskMiao 介紹影片封面：蠍尾黑貓吉祥物、AskMiao 字樣與「會自己查證、答案附出處的企業知識庫對話系統」，右邊是正在檢索內部知識庫的對話畫面" loading="lazy" decoding="async">
           <button class="film__play" type="button" data-film-play>
             <span class="film__play-icon"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
             <span>播放介紹影片</span>

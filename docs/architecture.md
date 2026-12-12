@@ -212,7 +212,7 @@ AskMiao/
 │   ├── workflows/ci.yml                # 後端測試、前端檢查與建置、Docker 映像建置
 │   ├── workflows/release.yml           # 推送 vX.Y.Z 標籤後先跑 CI，通過才建立 GitHub Release
 │   ├── workflows/deploy-pages.yml      # 把 site/ 部署到 GitHub Pages
-│   ├── scripts/                        # release_notes.py（從 CHANGELOG 取發行說明）、stamp_site.py（介紹頁蓋上版本資訊）
+│   ├── scripts/                        # release_notes.py（從 CHANGELOG 取發行說明）、stamp_site.py（介紹頁蓋上版本資訊，影片觀看頁產生影片結構化資料）
 │   └── ISSUE_TEMPLATE/ 等              # Issue 範本、PR 範本、貢獻指南、安全政策、行為準則、無障礙聲明
 ├── llms.txt                            # 給 AI Agent 的專案導覽
 ├── CHANGELOG.md                        # 版本變更紀錄

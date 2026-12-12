@@ -3,14 +3,17 @@ import ast
 import json
 import math
 import re
+import struct
 import sys
 import textwrap
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGE = ROOT / "site" / "index.html"
+SITE = ROOT / "site"
+PAGE = SITE / "index.html"
+WATCH_PAGE = SITE / "film" / "index.html"
 CHANGELOG = ROOT / "CHANGELOG.md"
 VERSION_FILE = ROOT / "backend" / "app" / "__init__.py"
 ENV_EXAMPLE = ROOT / "backend" / ".env.example"
@@ -28,7 +31,12 @@ VERSION_LINE = re.compile(r'^__version__ = "([^"]+)"$', re.M)
 ABSOLUTE_TAG = re.compile(r"<(?:link|meta)\b[^>]*\sdata-absolute\b[^>]*>")
 URL_ATTRIBUTE = re.compile(r'\s(?:href|content)="([^"]*)"')
 JSON_LD_OPEN = '<script type="application/ld+json" data-stamp>'
+VIDEO_LD_OPEN = '<script type="application/ld+json" data-stamp-video>'
 SCRIPT_CLOSE = "</script>"
+VIDEO_TAG = re.compile(r"<video\b[^>]*>")
+HOME_CHAPTER = re.compile(r'<button class="chapters__jump" type="button" data-chapter="(\d+)"><span class="mono">[^<]+</span>([^<]+)</button>')
+WATCH_CHAPTER = re.compile(r'<a class="chapters__jump" href="\?t=(\d+)" data-chapter="\1"><span class="mono">[^<]+</span>([^<]+)</a>')
+TRANSCRIPT = re.compile(r'<details class="film__transcript"[^>]*>(.*?)</details>', re.S)
 
 
 def fail(message):
@@ -69,21 +77,135 @@ def fill_release(html, values):
     return html, count
 
 
-def stamp_structured_data(base, html, version, date):
-    start = html.find(JSON_LD_OPEN)
+def rewrite_json_ld(html, opener, update):
+    start = html.find(opener)
     end = html.find(SCRIPT_CLOSE, start) if start >= 0 else -1
     if end < 0:
-        fail(f"頁面沒有 {JSON_LD_OPEN}")
-    data = json.loads(html[start + len(JSON_LD_OPEN):end])
-    for key in ("url", "image"):
-        if key not in data:
-            fail(f"結構化資料缺少 {key}")
-        data[key] = urljoin(base, data[key])
-    data["version"] = version
-    data["dateModified"] = date
+        fail(f"頁面沒有 {opener}")
+    data = update(json.loads(html[start + len(opener):end]))
     body = textwrap.indent(json.dumps(data, ensure_ascii=False, indent=2), "  ")
     block = '<script type="application/ld+json">\n' + body + "\n  </script>"
     return html[:start] + block + html[end + len(SCRIPT_CLOSE):]
+
+
+def stamp_structured_data(base, html, version, date):
+    def update(data):
+        for key in ("url", "image"):
+            if key not in data:
+                fail(f"結構化資料缺少 {key}")
+            data[key] = urljoin(base, data[key])
+        data["version"] = version
+        data["dateModified"] = date
+        return data
+
+    return rewrite_json_ld(html, JSON_LD_OPEN, update)
+
+
+def page_attribute(html, name):
+    values = re.findall(rf'\s{name}="([^"]+)"', html)
+    if len(values) != 1:
+        fail(f"頁面要剛好有一個 {name}，找到 {len(values)} 個")
+    return values[0]
+
+
+def mp4_boxes(data, start, end):
+    while start + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", data, start)
+        header = 8
+        if size == 1:
+            size = struct.unpack_from(">Q", data, start + 8)[0]
+            header = 16
+        elif size == 0:
+            size = end - start
+        if size < header:
+            fail(f"MP4 的 {kind!r} 區塊大小不合理：{size}")
+        yield kind, start + header, start + size
+        start += size
+
+
+def film_seconds(path):
+    data = path.read_bytes()
+    for kind, body, end in mp4_boxes(data, 0, len(data)):
+        if kind != b"moov":
+            continue
+        for child, payload, _ in mp4_boxes(data, body, end):
+            if child != b"mvhd":
+                continue
+            if data[payload] == 1:
+                timescale, duration = struct.unpack_from(">IQ", data, payload + 20)
+            else:
+                timescale, duration = struct.unpack_from(">II", data, payload + 12)
+            return duration / timescale
+    fail(f"{path.name} 找不到 moov/mvhd，讀不到片長")
+
+
+def page_base(base, page):
+    folder = page.parent.relative_to(SITE).as_posix()
+    return base if folder == "." else urljoin(base, folder + "/")
+
+
+def site_file(page, relative):
+    path = (page.parent / relative).resolve()
+    if not path.is_relative_to(SITE.resolve()) or not path.is_file():
+        fail(f"{page.relative_to(SITE)} 指向的 {relative} 不在 site/ 裡或不存在")
+    return path
+
+
+def chapter_marks(pattern, html, source):
+    marks = [(int(seconds), unescape(label)) for seconds, label in pattern.findall(html)]
+    if not marks or len(marks) != html.count('class="chapters__jump"'):
+        fail(f"{source}的影片章節格式不對")
+    return marks
+
+
+def transcript(html, source):
+    found = TRANSCRIPT.findall(html)
+    if len(found) != 1:
+        fail(f"{source}要剛好有一份影片文字稿，找到 {len(found)} 份")
+    return re.sub(r">\s+<", "><", found[0]).strip()
+
+
+def iso_duration(total):
+    return f"PT{total // 60}M{total % 60}S"
+
+
+def stamp_watch_page(base, home):
+    html = WATCH_PAGE.read_text(encoding="utf-8")
+    watch_base = page_base(base, WATCH_PAGE)
+    html, _ = absolutize(watch_base, html)
+    videos = VIDEO_TAG.findall(html)
+    if len(videos) != 1:
+        fail(f"觀看頁要剛好有一個 <video>，找到 {len(videos)} 個")
+    src = urljoin(watch_base, page_attribute(videos[0], "src"))
+    poster = urljoin(watch_base, page_attribute(videos[0], "poster"))
+    if (src, poster) != (urljoin(base, page_attribute(home, "data-film-src")), urljoin(base, page_attribute(home, "data-film-poster"))):
+        fail("觀看頁與介紹頁的影片或封面不同")
+    marks = chapter_marks(WATCH_CHAPTER, html, "觀看頁")
+    if marks != chapter_marks(HOME_CHAPTER, home, "介紹頁"):
+        fail("觀看頁與介紹頁的影片章節不一致")
+    if transcript(html, "觀看頁") != transcript(home, "介紹頁"):
+        fail("觀看頁與介紹頁的影片文字稿不一致")
+    length = round(film_seconds(site_file(WATCH_PAGE, page_attribute(videos[0], "src"))))
+    starts = [start for start, _ in marks]
+    if starts != sorted(set(starts)) or starts[-1] >= length:
+        fail(f"影片章節的時間要遞增、不重複，且在片長 {length} 秒之內：{starts}")
+    clips = [
+        {"@type": "Clip", "name": label, "startOffset": start, "endOffset": end, "url": f"{watch_base}?t={start}"}
+        for (start, label), end in zip(marks, starts[1:] + [length])
+    ]
+
+    def update(data):
+        for key in ("name", "description", "uploadDate"):
+            if key not in data:
+                fail(f"影片結構化資料缺少 {key}")
+        data["contentUrl"] = src
+        data["thumbnailUrl"] = poster
+        data["duration"] = iso_duration(length)
+        data["hasPart"] = clips
+        return data
+
+    WATCH_PAGE.write_text(rewrite_json_ld(html, VIDEO_LD_OPEN, update), encoding="utf-8", newline="")
+    return len(clips)
 
 
 def releases(changelog):
@@ -219,8 +341,9 @@ def main():
     if declared.group(1) != version:
         fail(f"版本不一致：CHANGELOG 是 {version}，backend/app/__init__.py 是 {declared.group(1)}")
 
-    html = PAGE.read_text(encoding="utf-8")
-    html, absolute_count = absolutize(base, html)
+    home = PAGE.read_text(encoding="utf-8")
+    clip_count = stamp_watch_page(base, home)
+    html, absolute_count = absolutize(base, home)
     html, release_count = fill_release(html, {"version": version, "date": date})
     html = stamp_structured_data(base, html, version, date)
     html = stamp_rag_settings(html)
@@ -229,7 +352,7 @@ def main():
 
     print(f"version={version}")
     print(f"release_date={date}")
-    print(f"{version}（{date}）：絕對網址 {absolute_count} 處、版本欄位 {release_count} 處、結構化資料 1 處、檢索設定 1 處、版本星軌 {len(releases(changelog))} 個版本", file=sys.stderr)
+    print(f"{version}（{date}）：絕對網址 {absolute_count} 處、版本欄位 {release_count} 處、結構化資料 1 處、檢索設定 1 處、版本星軌 {len(releases(changelog))} 個版本；觀看頁影片章節 {clip_count} 段", file=sys.stderr)
 
 
 if __name__ == "__main__":

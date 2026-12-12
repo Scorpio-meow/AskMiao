@@ -14,6 +14,7 @@ on:
       - "backend/app/rag/indices/bm25_store.py"
       - "backend/app/rag/tokenizers.py"
       - ".github/scripts/stamp_site.py"
+      - ".github/scripts/test_stamp_site.py"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
@@ -43,6 +44,9 @@ jobs:
         id: pages
         uses: actions/configure-pages@v6
 
+      - name: Test the stamp script
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py"
+
       - name: Stamp release and absolute URLs
         id: stamp
         env:
@@ -56,7 +60,13 @@ jobs:
         run: |
           site_date="$(git log -1 --format=%cs -- site)"
           lastmod="$(printf '%s\n%s\n' "$site_date" "$RELEASE_DATE" | sort | tail -n 1)"
-          printf '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>%s/</loc>\n    <lastmod>%s</lastmod>\n  </url>\n</urlset>\n' "$SITE_URL" "$lastmod" > site/sitemap.xml
+          {
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            find site -name index.html -printf '%P\n' | sort | while read -r page; do
+              printf '  <url>\n    <loc>%s/%s</loc>\n    <lastmod>%s</lastmod>\n  </url>\n' "$SITE_URL" "${page%index.html}" "$lastmod"
+            done
+            printf '</urlset>\n'
+          } > site/sitemap.xml
           cat site/sitemap.xml
 
       - name: Upload site artifact

@@ -212,7 +212,7 @@ AskMiao/
 │   ├── workflows/ci.yml                # Backend tests, frontend checks and build, Docker image builds
 │   ├── workflows/release.yml           # Runs CI after a vX.Y.Z tag is pushed and creates a GitHub Release if it passes
 │   ├── workflows/deploy-pages.yml      # Deploys site/ to GitHub Pages
-│   ├── scripts/                        # release_notes.py (release notes from the CHANGELOG), stamp_site.py (version info on the intro site)
+│   ├── scripts/                        # release_notes.py (release notes from the CHANGELOG), stamp_site.py (version info on the intro site, video structured data on the watch page)
 │   └── ISSUE_TEMPLATE/ and more        # Issue and PR templates, contributing guide, security policy, code of conduct, accessibility statement
 ├── llms.txt                            # Project guide for AI agents
 ├── CHANGELOG.md                        # Release notes
