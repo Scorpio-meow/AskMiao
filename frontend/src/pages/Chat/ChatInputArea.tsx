@@ -34,12 +34,14 @@ const BUSY_ELSEWHERE_HINTS = {
 const BUSY_ELSEWHERE_GENERATING = '的回答仍在產生中，完成後才能傳送';
 const extensionOf = (filename: string): string => filename.split('.').pop()?.toLowerCase() || '';
 const carriesFiles = (event: DragEvent): boolean => Boolean(event.dataTransfer?.types.includes('Files'));
-const readAttachment = (file: File): Promise<ChatAttachment | null> =>
+let attachmentSequence = 0;
+export const readAttachment = (file: File): Promise<ChatAttachment | null> =>
   new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
+      attachmentSequence += 1;
       resolve({
-        id: crypto.randomUUID(),
+        id: `attachment-${attachmentSequence}`,
         filename: file.name,
         file_type: file.type || 'application/octet-stream',
         file_size: file.size,

@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [11.0.2](#1102---2026-12-16) | 2026-12-16 | Attachments can be added to a chat when AskMiao is opened over HTTP; the intro video is replaced by an 88-second cut with its own watch page, chapters and transcript |
 | [11.0.1](#1101---2026-12-05) | 2026-12-05 | Reading a web page no longer yields only breadcrumbs or contact details, and HTML comments no longer leave 「-->」 behind; a PDF that cannot be read and HTTP errors from the site are each explained |
 | [11.0.0](#1100---2026-12-05) | 2026-12-05 | Answers keep being generated on the server through a reload, a closed tab, or a dropped connection; closing the connection no longer stops an answer, which now takes a dedicated API; a dropped model connection no longer saves an error sentence as the answer; every conversation has its own URL, status markers, and draft |
 | [10.0.1](#1001---2026-12-05) | 2026-12-05 | The top navigation bar no longer shifts sideways when switching pages, and the current-page marker no longer grows taller while it slides |
@@ -68,6 +69,8 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [11.0.2] - 2026-12-16
+
 ### Added
 
 - **The intro video has its own watch page at `film/`**: the player is on the page from the start, with chapters and the full transcript, and chapter links of the form `?t=seconds` start playback at that point. The video section on the intro page links to it, and the sitemap lists it. Deployment generates a `VideoObject` with a `Clip` per chapter for the watch page and reads the duration from the MP4 file; it fails if the watch page and the intro page disagree on the video, chapters, or transcript.
@@ -79,6 +82,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ### Fixed
 
+- **Attachments could not be added to a chat when AskMiao was opened over HTTP**: choosing, dropping or pasting a file did nothing, and the browser console showed `crypto.randomUUID is not a function`. Browsers only provide `crypto.randomUUID` over HTTPS or on localhost, so it is missing when AskMiao is opened over HTTP at a LAN address. Attachment ids now come from an incrementing counter, so attachments work over HTTP too.
 - **The intro video lost its left and right edges in fullscreen**: the video kept the page's `object-fit: cover`, so on screens taller than 16:9 (such as 16:10) it was scaled to fill the height and cropped at the sides. In fullscreen it now shows the whole frame with bars above and below.
 - **The README hero screenshot was squashed horizontally on GitHub**: the image set both width and height, so in layouts narrower than 1440px the width shrank while the height stayed at 900px. The height is removed and the screenshot keeps its aspect ratio.
 

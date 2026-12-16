@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 11.0.1 to 11.0.2](#upgrading-from-1101-to-1102)
 - [Upgrading from 11.0.0 to 11.0.1](#upgrading-from-1100-to-1101)
 - [Upgrading from 10.0.1 to 11.0.0](#upgrading-from-1001-to-1100)
   - [Incompatible chat API changes](#incompatible-chat-api-changes)
@@ -55,6 +56,10 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 11.0.1 to 11.0.2
+
+For upgrading from 11.0.1 to 11.0.2 (2026-12-16); see the [CHANGELOG](../CHANGELOG_en.md#1102---2026-12-16) for the full list of changes. This release fixes attachments that could not be added to a chat when AskMiao was opened over HTTP, and only the frontend changes: no `.env` changes, and neither the database nor the API changes; with `deploy/`, rebuild the images as usual. The intro site and its video watch page are published through GitHub Pages and do not affect existing deployments. To roll back to 11.0.1, switch back to the older code.
 
 ## Upgrading from 11.0.0 to 11.0.1
 
