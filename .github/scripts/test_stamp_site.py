@@ -41,5 +41,16 @@ class FilmSecondsTest(unittest.TestCase):
         self.assertEqual([stamp_site.iso_duration(total) for total in (59, 88, 3600)], ["PT0M59S", "PT1M28S", "PT60M0S"])
 
 
+class TranscriptTest(unittest.TestCase):
+    def test_extracts_single_transcript(self):
+        html = '<p>x</p><details class="film__transcript" id="t">\n  <summary>稿</summary>\n  <p>一</p>\n</details><details>y</details>'
+        self.assertEqual(stamp_site.transcript(html, "頁"), "<summary>稿</summary><p>一</p>")
+
+    def test_fails_unless_exactly_one_complete_transcript(self):
+        for html in ("", '<details class="film__transcript"></details>' * 2, '<details class="film__transcript"><p>一</p>'):
+            with self.subTest(html=html), self.assertRaises(SystemExit):
+                stamp_site.transcript(html, "頁")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,7 +36,8 @@ SCRIPT_CLOSE = "</script>"
 VIDEO_TAG = re.compile(r"<video\b[^>]*>")
 HOME_CHAPTER = re.compile(r'<button class="chapters__jump" type="button" data-chapter="(\d+)"><span class="mono">[^<]+</span>([^<]+)</button>')
 WATCH_CHAPTER = re.compile(r'<a class="chapters__jump" href="\?t=(\d+)" data-chapter="\1"><span class="mono">[^<]+</span>([^<]+)</a>')
-TRANSCRIPT = re.compile(r'<details class="film__transcript"[^>]*>(.*?)</details>', re.S)
+TRANSCRIPT_OPEN = '<details class="film__transcript"'
+TRANSCRIPT_CLOSE = "</details>"
 
 
 def fail(message):
@@ -159,10 +160,14 @@ def chapter_marks(pattern, html, source):
 
 
 def transcript(html, source):
-    found = TRANSCRIPT.findall(html)
-    if len(found) != 1:
-        fail(f"{source}要剛好有一份影片文字稿，找到 {len(found)} 份")
-    return re.sub(r">\s+<", "><", found[0]).strip()
+    count = html.count(TRANSCRIPT_OPEN)
+    if count != 1:
+        fail(f"{source}要剛好有一份影片文字稿，找到 {count} 份")
+    start = html.find(">", html.find(TRANSCRIPT_OPEN)) + 1
+    end = html.find(TRANSCRIPT_CLOSE, start) if start else -1
+    if end < 0:
+        fail(f"{source}的影片文字稿沒有結尾的 {TRANSCRIPT_CLOSE}")
+    return re.sub(r">\s+<", "><", html[start:end]).strip()
 
 
 def iso_duration(total):
