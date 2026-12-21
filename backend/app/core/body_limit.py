@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -30,16 +31,21 @@ def _access_token_claims(headers: Dict[bytes, bytes]) -> Optional[Dict[str, Any]
     if scheme.lower() != "bearer" or not token:
         return None
     from app.core.jwt_auth import TokenManager
+    from app.core.token_revocation import is_revoked
+    from app.models import database
     try:
         payload = TokenManager.decode_token(token)
     except HTTPException:
         return None
-    return payload if TokenManager.verify_token_type(payload, "access") else None
-def body_limit_for(path: str, headers: Dict[bytes, bytes]) -> int:
+    if not TokenManager.verify_token_type(payload, "access"):
+        return None
+    with database.SessionLocal() as db:
+        return None if is_revoked(db, token) else payload
+async def body_limit_for(path: str, headers: Dict[bytes, bytes]) -> int:
     route = LARGE_BODY_ROUTES.get(path.rstrip("/"))
     if route is None:
         return MAX_REQUEST_BODY_BYTES
-    claims = _access_token_claims(headers)
+    claims = await asyncio.to_thread(_access_token_claims, headers)
     if claims is None or (route.admin_only and claims.get("is_admin") is not True):
         return MAX_REQUEST_BODY_BYTES
     return route.limit
@@ -51,7 +57,7 @@ class RequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         headers = dict(scope.get("headers") or [])
-        limit = body_limit_for(scope.get("path", ""), headers)
+        limit = await body_limit_for(scope.get("path", ""), headers)
         content_length = headers.get(b"content-length")
         if content_length is not None:
             try:

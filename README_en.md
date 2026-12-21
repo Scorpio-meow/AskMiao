@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-11.0.2-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-11.1.0-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -349,7 +349,7 @@ Open `http://localhost:3000`. Without `frontend/.env`, the frontend calls the re
 
 The knowledge base, AI tools, and admin dashboard pages are admin-only, and no admin account exists out of the box. The template's `ALLOW_REGISTRATION=false` keeps self-registration closed (the login page shows no sign-up link and `POST /api/auth/register` returns `403`), so an admin creates accounts with `scripts/create_user.py`:
 
-1. In `backend/` (with the virtual environment active), run the command below and enter the password twice when prompted. User names are 3 to 50 characters of Chinese characters, English letters, digits, underscores, and hyphens; passwords need at least 8 characters with an uppercase letter, a lowercase letter, and a digit.
+1. In `backend/` (with the virtual environment active), run the command below and enter the password twice when prompted. User names are 3 to 50 characters of Chinese characters, English letters, digits, underscores, and hyphens; passwords need at least 8 characters and must not be a common password.
 
    ```bash
    python scripts/create_user.py --username admin --email admin@example.com --admin
@@ -425,7 +425,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 11.0.2 (2026-12-16); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 11.1.0 (2026-12-21); see the [changelog](CHANGELOG_en.md).
 - **Policy**: [Semantic Versioning](https://semver.org/). Incompatible changes, such as new required settings or changes to API permissions or the index format, bump the major version.
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

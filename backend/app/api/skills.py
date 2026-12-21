@@ -208,11 +208,22 @@ def _install_and_record(
         )
         return skill, existing is not None
 @router.patch("/{skill_id}/toggle")
-def toggle_skill(skill_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_admin_user)):
+def toggle_skill(
+    skill_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin_user),
+):
     skill = _get_skill(db, skill_id)
     skill.is_enabled = not skill.is_enabled
     db.commit()
     db.refresh(skill)
+    log_security_event(
+        "ADMIN_SKILL_SETTINGS_UPDATED",
+        request=request,
+        user_id=current_user["user_id"],
+        details={"skill": skill.name, "is_enabled": bool(skill.is_enabled)},
+    )
     return {
         "status": "success",
         "is_enabled": skill.is_enabled,

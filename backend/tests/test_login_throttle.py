@@ -142,18 +142,16 @@ def test_refresh_token_can_be_used_only_once(client):
 def test_logout_with_an_expired_access_token_revokes_the_refresh_cookie(client):
     from datetime import timedelta
     from app.core.jwt_auth import TokenManager
-    from app.core.redis_client import TokenBlacklist
     http, _ = client
     login = http.post("/api/auth/login", json={"username": "member", "password": "Secret123"})
-    refresh_cookie = login.cookies["refresh_token"]
+    refresh_cookie = {"Cookie": f"refresh_token={login.cookies['refresh_token']}"}
     user_id = login.json()["user"]["id"]
     expired = TokenManager.create_access_token({"sub": str(user_id)}, expires_delta=timedelta(seconds=-60))
     assert http.post("/api/auth/logout").status_code in (401, 403)
-    assert not TokenBlacklist.is_blacklisted(refresh_cookie)
-    response = http.post("/api/auth/logout", headers={"Authorization": f"Bearer {expired}"})
+    response = http.post("/api/auth/logout", headers={"Authorization": f"Bearer {expired}", **refresh_cookie})
     assert response.status_code == 200
     assert 'refresh_token=""' in response.headers["set-cookie"]
-    assert TokenBlacklist.is_blacklisted(refresh_cookie)
+    assert http.post("/api/auth/refresh", headers=refresh_cookie).status_code == 401
 @pytest.mark.asyncio
 async def test_concurrent_wrong_passwords_stop_at_the_lockout(client, monkeypatch):
     http, _ = client

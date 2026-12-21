@@ -7,30 +7,30 @@ from test_llm_connections import env, personal
 def test_admin_creates_accounts_with_the_registration_rules(env):
     login, Session, ids = env
     root = login("root")
-    created = root.post("/api/admin/users", json={"username": "carol", "email": "carol@example.com", "password": "Secret123", "is_admin": False})
+    created = root.post("/api/admin/users", json={"username": "carol", "email": "carol@example.com", "password": "Kumquat-Lantern-8", "is_admin": False})
     assert created.status_code == 201
     assert created.json()["role"] == "user" and "hashed_password" not in created.text
     for payload, message in (
-        ({"username": "carol", "email": "other@example.com", "password": "Secret123"}, "使用者名稱已被使用"),
-        ({"username": "dave", "email": "carol@example.com", "password": "Secret123"}, "電子郵件已被使用"),
-        ({"username": "bad name", "email": "bad@example.com", "password": "Secret123"}, "使用者名稱只能包含"),
-        ({"username": "аdmin", "email": "cyrillic@example.com", "password": "Secret123"}, "使用者名稱只能包含"),
-        ({"username": "ａdmin", "email": "fullwidth@example.com", "password": "Secret123"}, "使用者名稱只能包含"),
-        ({"username": "alice\n", "email": "newline@example.com", "password": "Secret123"}, "使用者名稱只能包含"),
-        ({"username": "weak", "email": "weak@example.com", "password": "alllowercase1"}, "大寫"),
+        ({"username": "carol", "email": "other@example.com", "password": "Kumquat-Lantern-8"}, "使用者名稱已被使用"),
+        ({"username": "dave", "email": "carol@example.com", "password": "Kumquat-Lantern-8"}, "電子郵件已被使用"),
+        ({"username": "bad name", "email": "bad@example.com", "password": "Kumquat-Lantern-8"}, "使用者名稱只能包含"),
+        ({"username": "аdmin", "email": "cyrillic@example.com", "password": "Kumquat-Lantern-8"}, "使用者名稱只能包含"),
+        ({"username": "ａdmin", "email": "fullwidth@example.com", "password": "Kumquat-Lantern-8"}, "使用者名稱只能包含"),
+        ({"username": "alice\n", "email": "newline@example.com", "password": "Kumquat-Lantern-8"}, "使用者名稱只能包含"),
+        ({"username": "weak", "email": "weak@example.com", "password": "Password123"}, "太常見"),
     ):
         response = root.post("/api/admin/users", json={**payload, "is_admin": False})
         assert response.status_code == 400
         assert message in response.json()["detail"]
-    assert login("alice").post("/api/admin/users", json={"username": "eve", "email": "eve@example.com", "password": "Secret123", "is_admin": True}).status_code == 403
+    assert login("alice").post("/api/admin/users", json={"username": "eve", "email": "eve@example.com", "password": "Kumquat-Lantern-8", "is_admin": True}).status_code == 403
 def test_admin_resets_passwords_and_revokes_sessions(env):
     login, Session, ids = env
     with Session() as session:
         before = session.get(User, ids["alice"]).tokens_valid_after
     root = login("root")
     assert root.put(f"/api/admin/users/{ids['alice']}/password", json={"new_password": "weak"}).status_code == 400
-    assert root.put(f"/api/admin/users/{ids['root']}/password", json={"new_password": "Secret123"}).status_code == 400
-    assert root.put("/api/admin/users/999/password", json={"new_password": "Secret123"}).status_code == 404
+    assert root.put(f"/api/admin/users/{ids['root']}/password", json={"new_password": "Kumquat-Lantern-8"}).status_code == 400
+    assert root.put("/api/admin/users/999/password", json={"new_password": "Kumquat-Lantern-8"}).status_code == 404
     assert root.put(f"/api/admin/users/{ids['alice']}/password", json={"new_password": "NewSecret456"}).status_code == 200
     with Session() as session:
         alice = session.get(User, ids["alice"])

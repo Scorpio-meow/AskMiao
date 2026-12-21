@@ -3,7 +3,7 @@ import re
 from pydantic import BaseModel, EmailStr, Field, ConfigDict, validator
 from typing import Optional
 from datetime import datetime
-from app.core.limits import MAX_LOGIN_IDENTIFIER_CHARS, MAX_PASSWORD_CHARS
+from app.core.limits import MAX_LOGIN_IDENTIFIER_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS
 USERNAME_PATTERN = re.compile(r"[A-Za-z0-9_\-㐀-䶿一-鿿]+")
 def validate_username(value: str) -> str:
     if not USERNAME_PATTERN.fullmatch(value):
@@ -12,7 +12,7 @@ def validate_username(value: str) -> str:
 class UserRegister(BaseModel):
     username: str = Field(..., min_length=3, max_length=50, description="使用者名稱")
     email: EmailStr = Field(..., description="電子郵件地址")
-    password: str = Field(..., min_length=8, max_length=MAX_PASSWORD_CHARS, description="密碼")
+    password: str = Field(..., min_length=MIN_PASSWORD_CHARS, max_length=MAX_PASSWORD_CHARS, description="密碼")
     @validator('username')
     def username_alphanumeric(cls, v):
         return validate_username(v)
@@ -72,7 +72,7 @@ class UserUpdate(BaseModel):
         }
 class PasswordChange(BaseModel):
     current_password: str = Field(..., max_length=MAX_PASSWORD_CHARS, description="目前的密碼")
-    new_password: str = Field(..., min_length=8, max_length=MAX_PASSWORD_CHARS, description="新密碼")
+    new_password: str = Field(..., min_length=MIN_PASSWORD_CHARS, max_length=MAX_PASSWORD_CHARS, description="新密碼")
     confirm_password: str = Field(..., max_length=MAX_PASSWORD_CHARS, description="確認新密碼")
     
     @validator('confirm_password')

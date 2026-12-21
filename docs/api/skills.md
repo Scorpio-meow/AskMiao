@@ -72,7 +72,7 @@ Agent 以漸進揭露使用技能：有啟用且檔案存在的技能時，[`GET
 
 ## PATCH /api/skills/{skill_id}/toggle
 
-**回應**：`{"status": "success", "is_enabled": false, "message": "技能已停用"}`
+**回應**：`{"status": "success", "is_enabled": false, "message": "技能已停用"}`。成功時寫入安全事件 `ADMIN_SKILL_SETTINGS_UPDATED`（技能名稱與啟用狀態）。
 
 ## DELETE /api/skills/{skill_id}
 

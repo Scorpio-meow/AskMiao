@@ -142,8 +142,9 @@ async def test_delete_document_endpoint_removes_chunks_without_reembedding(rag, 
     encoded_before = rag.vector_store.local_embeddings.encoded_texts
     await documents_api.delete_document(
         1,
-        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt")),
-        current_user={"username": "admin"},
+        request=None,
+        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt", uploaded_by=None)),
+        current_user={"user_id": 1, "username": "admin"},
     )
     assert rag.vector_store.local_embeddings.encoded_texts == encoded_before
     assert [doc.metadata["document_id"] for doc in rag.documents] == [2]
@@ -157,8 +158,9 @@ async def test_admin_delete_document_endpoint_also_removes_chunks(rag, session_f
     monkeypatch.setattr(document_removal, "get_rag_system", lambda: rag)
     await admin_api.delete_document(
         1,
-        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt")),
-        current_user={"username": "admin"},
+        request=None,
+        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt", uploaded_by=None)),
+        current_user={"user_id": 1, "username": "admin"},
     )
     assert bm25_sources(rag, "approval") == []
     assert_indices_match_database(rag, session_factory)
@@ -177,7 +179,12 @@ async def test_rebuild_index_endpoint_regenerates_chunks(rag, session_factory, m
     rag.add_documents([Document(page_content="stale parking rules", metadata={"source": db_documents[0].filename, "document_id": 1})])
     monkeypatch.setattr(documents_api, "get_rag_system", lambda: rag)
     monkeypatch.setattr(documents_api.DocumentProcessor, "generate_document_summary_async", fake_summary)
-    result = await documents_api.rebuild_index(db=FakeSession(db_documents), current_user={"username": "admin"})
+    events = []
+    monkeypatch.setattr(documents_api, "log_security_event", lambda event, **kwargs: events.append((event, kwargs)))
+    result = await documents_api.rebuild_index(request=None, db=FakeSession(db_documents), current_user={"user_id": 1, "username": "admin"})
+    assert [(event, kwargs["severity"], kwargs["details"]) for event, kwargs in events] == [("ADMIN_INDEX_REBUILT", "INFO", {
+        "documents": 2, "chunks": result["chunk_count"], "failed_document_ids": [], "missing_source_files": 2,
+    })]
     assert len(rag.documents) == 2
     assert bm25_sources(rag, "parking") == []
     assert bm25_sources(rag, "seniority") == ["rag_test_missing_leave.txt"]
@@ -201,7 +208,7 @@ async def test_rebuild_index_reports_failed_documents_and_keeps_the_others_searc
         add_indexed_document(rag, session_factory, doc.id, doc.filename, doc.content)
     monkeypatch.setattr(documents_api, "get_rag_system", lambda: rag)
     monkeypatch.setattr(documents_api.DocumentProcessor, "generate_document_summary_async", summary_failing_for_leave)
-    result = await documents_api.rebuild_index(db=FakeSession(db_documents), current_user={"username": "admin"})
+    result = await documents_api.rebuild_index(request=None, db=FakeSession(db_documents), current_user={"user_id": 1, "username": "admin"})
     assert result["failed_documents"] == [{"document_id": 2, "filename": "rag_test_missing_leave.txt"}]
     assert len(rag.documents) == 2
     assert bm25_sources(rag, "approval") == ["rag_test_missing_overtime.txt"]
@@ -227,7 +234,7 @@ async def test_rebuild_index_reextracts_structured_files_into_record_chunks(rag,
     monkeypatch.setattr(documents_api, "get_rag_system", lambda: rag)
     monkeypatch.setattr(documents_api.DocumentProcessor, "generate_document_summary_async", fake_summary)
     monkeypatch.setattr(domain_profile, "record_label_fields", ["title"])
-    result = await documents_api.rebuild_index(db=FakeSession(db_documents), current_user={"username": "admin"})
+    result = await documents_api.rebuild_index(request=None, db=FakeSession(db_documents), current_user={"user_id": 1, "username": "admin"})
     assert result["records_detected"] == 2
     assert result["missing_source_files"] == []
     assert db_documents[0].content.startswith("[記錄 1]加班規定\ntitle: 加班規定")
@@ -249,24 +256,25 @@ async def test_rebuild_index_keeps_existing_summaries(rag, session_factory, monk
         add_db_document(session_factory, doc.id, doc.filename, doc.content)
     monkeypatch.setattr(documents_api, "get_rag_system", lambda: rag)
     monkeypatch.setattr(documents_api.DocumentProcessor, "generate_document_summary_async", fake_summary)
-    await documents_api.rebuild_index(db=FakeSession(db_documents), current_user={"username": "admin"})
+    await documents_api.rebuild_index(request=None, db=FakeSession(db_documents), current_user={"user_id": 1, "username": "admin"})
     assert [doc.description for doc in db_documents] == ["管理員修訂過的摘要", "summary of rag_test_missing_leave.txt"]
 @pytest.mark.asyncio
 async def test_second_rebuild_while_one_is_running_is_rejected(monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
+    done = {"message": "done", "document_count": 0, "chunk_count": 0, "missing_source_files": [], "failed_documents": []}
     async def slow_rebuild(db, current_user):
         started.set()
         await release.wait()
-        return {"message": "done"}
+        return done
     monkeypatch.setattr(documents_api, "_rebuild_all_documents", slow_rebuild)
     monkeypatch.setattr(documents_api, "_rebuild_lock", asyncio.Lock())
-    first = asyncio.create_task(documents_api.rebuild_index(db=None, current_user={"username": "admin"}))
+    first = asyncio.create_task(documents_api.rebuild_index(request=None, db=None, current_user={"user_id": 1, "username": "admin"}))
     await started.wait()
     with pytest.raises(HTTPException) as rejected:
-        await documents_api.rebuild_index(db=None, current_user={"username": "admin"})
+        await documents_api.rebuild_index(request=None, db=None, current_user={"user_id": 1, "username": "admin"})
     release.set()
     assert rejected.value.status_code == 409
-    assert await first == {"message": "done"}
+    assert await first == done
 def test_document_lists_leave_out_full_text(session_factory):
     add_db_document(session_factory, 1, "overtime.txt", OVERTIME)
     with session_factory() as session:

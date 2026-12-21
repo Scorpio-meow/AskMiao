@@ -319,7 +319,7 @@ const ProfilePage = () => {
                   setPasswordData({ ...passwordData, newPassword: e.target.value });
                   setMismatch(false);
                 }}
-                helperText="至少 8 個字元，需包含大寫字母、小寫字母和數字"
+                helperText="至少 8 個字元，不能是常見密碼"
                 disabled={submitting}
               />
               <TextField

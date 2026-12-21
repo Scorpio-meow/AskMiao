@@ -22,6 +22,8 @@
 
 > 本模組所有端點（含查詢）都需要**管理員**權限：工具由所有使用者的 Agent 共用，並以設定中的憑證呼叫外部 API（憑證加密存放，回應中以 `••••••••` 遮蔽）。詳見 [ADR-0004](../adr/0004-tool-admin-permissions-and-subprocess-isolation.md)。
 
+新增、修改、啟用或停用、刪除與匯入工具會寫入安全日誌並記錄操作的管理員：`ADMIN_API_TOOL_CREATED`、`ADMIN_API_TOOL_UPDATED`（`changed` 列出實際變更的欄位名稱，切換啟用狀態也寫入這個事件）、`ADMIN_API_TOOL_DELETED`、`ADMIN_API_TOOLS_IMPORTED`（新增與更新的數量、工具名稱）。事件只記工具 id、名稱、HTTP 方法、`is_enabled` 與 `requires_approval`，不記網址、標頭與驗證設定的內容；`PUT` 沒有實際變更時不寫入。
+
 ## 工具物件
 
 | 欄位 | 型態 | 說明 |

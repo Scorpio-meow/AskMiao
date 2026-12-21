@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **11.0.2**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **11.1.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -57,7 +57,7 @@ flowchart TB
         BM25["Whoosh BM25"]
         Files["data/uploads"]
         Skills["SKILLS_DIR<br/>skill files"]
-        Mem[("Process memory<br/>revocation list, rate and login failure counters, pending approvals, cache")]
+        Mem[("Process memory<br/>rate and login failure counters, pending approvals, cache")]
     end
 
     Client --> AccessLog --> BodyLimit --> CORS --> RateLimit --> SecHeaders
@@ -112,9 +112,10 @@ AskMiao/
 │   │   │   ├── lifespan.py             # Startup: create tables, initialize RAG, watch uploads
 │   │   │   ├── rag_manager.py          # Holds the single RAG system instance
 │   │   │   ├── llm_client.py           # One calling layer for six providers (tool calls, streaming)
-│   │   │   ├── jwt_auth.py             # RSA JWT, Argon2 password hashing, revocation checks
+│   │   │   ├── jwt_auth.py             # RSA JWT, Argon2 password hashing, password rules, revocation checks
+│   │   │   ├── common_passwords.txt    # Common passwords rejected at registration and password changes (source in common_passwords_NOTICE.md)
 │   │   │   ├── rsa_keys.py             # Generates and loads the RSA keys for JWT
-│   │   │   ├── redis_client.py         # In-memory token revocation list (TokenBlacklist)
+│   │   │   ├── token_revocation.py     # Token revocation list (revoked_tokens table)
 │   │   │   ├── user_context.py         # FastAPI dependency that returns the signed-in user's ID
 │   │   │   ├── login_throttle.py       # Login failure throttling (per login identifier and source address)
 │   │   │   ├── security.py             # Security response headers and per-IP rate limiting
@@ -126,6 +127,7 @@ AskMiao/
 │   │   │   ├── limits.py               # Resource limit constants
 │   │   │   ├── error_response.py       # Client-facing error codes
 │   │   │   ├── security_logging.py     # Two-layer log redaction
+│   │   │   ├── audit.py                # Which columns an edit changed, for security events (credentials compared decrypted)
 │   │   │   ├── cache.py                # In-process cache
 │   │   │   ├── html_text.py            # HTML-to-text and title extraction
 │   │   │   └── domain_profile.py       # Domain profile loading and validation
@@ -287,6 +289,10 @@ erDiagram
         datetime last_login
         datetime tokens_valid_after "tokens issued earlier are invalid"
     }
+    revoked_tokens {
+        string token_hash PK "SHA-256 of the token"
+        datetime expires_at "deleted after the token expires"
+    }
     conversations {
         int id PK
         int user_id FK
@@ -435,7 +441,7 @@ Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade
 
 ## Deployment and operations
 
-- **Single process**: the token revocation list, rate limit and login failure counters, answers in progress, the per-conversation claim and per-user slots, pending tool approvals, and statistics cache live in the backend process's memory. With several workers or hosts these states are not shared (each process throttles logins on its own counts), and the revocation list and login failure counts are cleared on restart.
+- **Single process**: the rate limit and login failure counters, answers in progress, the per-conversation claim and per-user slots, pending tool approvals, and statistics cache live in the backend process's memory. With several workers or hosts these states are not shared (each process throttles logins on its own counts), and the login failure counts are cleared on restart.
 - **Serving other devices**: `python main.py` listens on `HOST` (the template has `127.0.0.1`); change it to `0.0.0.0` only when a container or a reverse proxy on another host must connect, and set `COOKIE_SECURE` to `true` when serving over HTTPS. The Vite dev and preview servers listen on `localhost` only. To serve other devices, build with `bun run build` and let a real web server serve `frontend/build/`, send anti-framing headers, and reverse-proxy `/api`; if that proxy overwrites `X-Forwarded-For`, set its address as `FORWARDED_ALLOW_IPS` so rate limiting and per-address login throttling count real client IPs.
 - **Docker Compose deployment**: the Docker Compose setup in `deploy/` runs PostgreSQL, the backend, and nginx on one host; see the [deployment guide](deployment_en.md).
 - **PostgreSQL container**: `backend/docker-compose.yml` requires `POSTGRES_PASSWORD` (the superuser, for administration only) plus `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD` (the non-superuser account the backend connects with, used in `DATABASE_URL`), and binds `127.0.0.1:7690` only. A new data volume runs `10-init.sql` (`backend/init.sql`) and then `20-app-role.sh` (`backend/init-app-role.sh`); a volume initialized by an older release needs a one-time `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh` (safe to rerun).

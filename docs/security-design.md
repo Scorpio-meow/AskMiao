@@ -55,7 +55,7 @@ sequenceDiagram
     autonumber
     actor User as 使用者（前端）
     participant API as FastAPI
-    participant BL as 撤銷名單（記憶體）
+    participant BL as 撤銷名單（資料庫）
     participant DB as 資料庫
 
     User->>API: POST /api/auth/login（使用者名稱或電子郵件、密碼）
@@ -83,14 +83,14 @@ sequenceDiagram
 | 存取權杖 | 有效 `ACCESS_TOKEN_EXPIRE_MINUTES` 分鐘，內含 `sub`、`username`、`email`、`role`、`is_admin`、`iat` 與 `type: access` |
 | 帳號綁定 | 每次請求由 `resolve_token_user()` 依 `sub` 讀取帳號：不存在、已停用，或 `iat` 早於帳號的 `tokens_valid_after`（建立帳號時等於 `created_at`，防止帳號刪除後 id 被重用；變更密碼時更新為當下；`iat` 保留微秒，同一秒內稍早簽發的權杖同樣無效）時回傳 `401`；`username`、`role`、`is_admin` 取自資料庫而非權杖 |
 | 重新整理權杖 | 有效 `REFRESH_TOKEN_EXPIRE_DAYS` 天，只含 `sub` 與 `type: refresh`，存在 HttpOnly Cookie（路徑 `/api/auth`，`Secure` 由必填的 `COOKIE_SECURE` 決定，不再依 `ENVIRONMENT` 推導，`SameSite` 預設 `lax`）；只能使用一次，換發時撤銷舊權杖並重設 Cookie |
-| 密碼 | Argon2 雜湊；舊的 bcrypt 雜湊仍可驗證，登入成功時自動改存 Argon2。註冊與改密碼要求 8 至 256 字元並包含大小寫字母與數字；雜湊與驗證在執行緒中進行，同時最多 4 個 |
+| 密碼 | Argon2 雜湊；舊的 bcrypt 雜湊仍可驗證，登入成功時自動改存 Argon2。註冊、改密碼與管理員重設密碼要求 8 至 256 字元（前後的空白不計入下限），不限字元種類，但不能是常見密碼（英國 NCSC 公布的十萬個常用密碼中 8 字元以上的部分，不分大小寫比對，清單在 `core/common_passwords.txt`）；雜湊與驗證在執行緒中進行，同時最多 4 個 |
 | 變更密碼 | `POST /api/auth/change-password` 把 `tokens_valid_after` 更新為當下並清除重新整理權杖 Cookie：該帳號先前簽發的權杖（含其他裝置、可能已外洩者與目前這一個）全部失效，前端隨即清除登入狀態並導回登入頁 |
 | 登入節流 | `app/core/login_throttle.py` 對登入識別（不分大小寫、忽略前後空白）與來源位址分別計數：`LOGIN_FAILURE_WINDOW_SECONDS` 內失敗達 `LOGIN_MAX_FAILURES_PER_ACCOUNT` 或 `LOGIN_MAX_FAILURES_PER_ADDRESS` 次，該識別或位址的登入暫停 `LOGIN_LOCKOUT_SECONDS` 秒，期間不驗證密碼，直接回傳 `429` 與 `Retry-After`（`LOGIN_THROTTLED` 寫入安全日誌）。拿到密碼雜湊名額後會再檢查一次是否鎖定，失敗也在釋放名額前記錄，同時送出的大量請求在鎖定後最多只有已在驗證中的 4 個會完成。不存在或已停用的帳號同樣計數，並對假雜湊驗一次密碼，回應內容與時間都與存在的帳號相同；登入成功只清除該識別的紀錄。計數在行程記憶體中，追蹤的識別與位址各最多 10,000 個，最久沒有新失敗者先淘汰 |
 | 註冊 | `ALLOW_REGISTRATION=false` 時 `POST /api/auth/register` 回傳 `403` 並寫入安全日誌（`REGISTER_REJECTED`）；`GET /api/auth/registration`（不需登入）回傳 `{"enabled": bool}`，前端據此顯示或隱藏註冊入口。帳號（含第一位管理員）由 `backend/scripts/create_user.py` 建立，套用與註冊相同的規則，`--admin` 建立管理員，密碼以互動方式輸入；管理員也可以在管理後台以 `POST /api/admin/users` 建立帳號（安全日誌 `ADMIN_USER_CREATED`） |
 | 授權 | 管理員端點依資料庫中該帳號的 `is_admin` 判斷，變更後下一個請求就生效。`GET /api/admin/users` 與 `PUT /api/admin/users/{user_id}` 的回應只含 `UserProfile` 欄位，不含密碼雜湊；變更帳號權限、狀態與刪除帳號時寫入安全日誌（`ADMIN_USER_UPDATED`、`ADMIN_USER_DELETED`）。管理員以 `PUT /api/admin/users/{user_id}/password` 重設其他帳號的密碼（自己的密碼仍要在個人資料變更），同樣把 `tokens_valid_after` 更新為當下，並寫入安全日誌（`ADMIN_PASSWORD_RESET`） |
-| 撤銷 | 登出時把權杖的 SHA-256 雜湊（不是權杖本身）寫入行程內撤銷名單，保留到權杖到期，並自動清理過期項目；名單最多 100,000 筆，滿了先淘汰最早到期者。登出只驗存取權杖的簽章，存取權杖過期時仍能撤銷重新整理權杖並清除 Cookie，但仍要求 `Authorization` 標頭，跨站表單無法觸發登出 |
+| 撤銷 | 登出時把權杖的 SHA-256 雜湊（不是權杖本身）與到期時間寫入資料庫的 `revoked_tokens`，保留到權杖到期，寫入新項目時刪除已到期的項目；後端重啟後仍有效，多個行程共用。登出只驗存取權杖的簽章，存取權杖過期時仍能撤銷重新整理權杖並清除 Cookie，但仍要求 `Authorization` 標頭，跨站表單無法觸發登出 |
 
-**已知限制**：撤銷名單與登入失敗計數在後端重啟後清空，多行程部署時也不共享。詳見 [API 參考：已知限制](api.md#已知限制)。
+**已知限制**：登入失敗計數在後端重啟後清空，多行程部署時也不共享。詳見 [API 參考：已知限制](api.md#已知限制)。
 
 ## SSRF 防護
 

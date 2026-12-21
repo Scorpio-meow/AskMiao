@@ -1,7 +1,7 @@
 
 import calendar
-import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional, Dict, Any
 import logging
 import bcrypt as bcrypt_lib
@@ -12,7 +12,9 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.core.config import settings
+from app.core.limits import MIN_PASSWORD_CHARS
 from app.core.request_context import bind_request_user
+from app.core.token_revocation import is_revoked, record_revocation
 from app.models import User
 from app.models.database import get_db
 logger = logging.getLogger(__name__)
@@ -22,7 +24,7 @@ ALGORITHM = "RS256"
 from app.core.rsa_keys import rsa_manager
 RSA_PRIVATE_KEY = rsa_manager.get_private_key_pem()
 RSA_PUBLIC_KEY = rsa_manager.get_public_key_pem()
-from app.core.redis_client import TokenBlacklist
+COMMON_PASSWORDS = frozenset(Path(__file__).with_name("common_passwords.txt").read_text(encoding="utf-8").splitlines())
 password_hasher = PasswordHasher()
 security = HTTPBearer()
 def _numeric_date(moment: datetime) -> float:
@@ -99,19 +101,12 @@ class TokenManager:
     
     @staticmethod
     def decode_token(token: str) -> Dict[str, Any]:
-        if TokenBlacklist.is_blacklisted(token):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="權杖已被撤銷",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        
         try:
             return jwt.decode(
                 token,
                 RSA_PUBLIC_KEY,
                 algorithms=[ALGORITHM],
-                options={"verify_signature": True, "verify_exp": True}
+                options={"verify_signature": True, "verify_exp": True, "require": ["exp"]}
             )
         except jwt.PyJWTError:
             logger.exception("無效的認證權杖: 驗證失敗")
@@ -128,7 +123,7 @@ class TokenManager:
                 token,
                 RSA_PUBLIC_KEY,
                 algorithms=[ALGORITHM],
-                options={"verify_signature": True, "verify_exp": False}
+                options={"verify_signature": True, "verify_exp": False, "require": ["exp"]}
             )
         except jwt.PyJWTError:
             raise HTTPException(
@@ -167,6 +162,7 @@ def get_current_user_from_token(
 ) -> Dict[str, Any]:
     token = credentials.credentials
     payload = TokenManager.decode_token(token)
+    ensure_not_revoked(db, token)
     if not TokenManager.verify_token_type(payload, "access"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -212,9 +208,10 @@ def create_token_pair(user_data: Dict[str, Any]) -> Dict[str, str]:
         "refresh_token": refresh_token,
         "token_type": "bearer"
     }
-def verify_refresh_token(token: str) -> Dict[str, Any]:
+def verify_refresh_token(db: Session, token: str) -> Dict[str, Any]:
     payload = TokenManager.decode_token(token)
-    
+    ensure_not_revoked(db, token)
+
     if not TokenManager.verify_token_type(payload, "refresh"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -223,28 +220,23 @@ def verify_refresh_token(token: str) -> Dict[str, Any]:
     
     return payload
 def validate_password_strength(password: str) -> tuple[bool, str]:
-    if len(password) < 8:
-        return False, "密碼長度至少需要 8 個字元"
-    
-    if not any(c.isupper() for c in password):
-        return False, "密碼必須包含至少一個大寫字母"
-    
-    if not any(c.islower() for c in password):
-        return False, "密碼必須包含至少一個小寫字母"
-    
-    if not any(c.isdigit() for c in password):
-        return False, "密碼必須包含至少一個數字"
-    
+    stripped = password.strip()
+    if len(stripped) < MIN_PASSWORD_CHARS:
+        return False, f"密碼長度至少需要 {MIN_PASSWORD_CHARS} 個字元，前後的空白不算"
+    if stripped.lower() in COMMON_PASSWORDS:
+        return False, "這個密碼太常見，容易被猜中，請換一個"
     return True, ""
-def revoke_token(token: str):
+def ensure_not_revoked(db: Session, token: str) -> None:
+    if is_revoked(db, token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="權杖已被撤銷",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+def revoke_token(db: Session, token: str) -> bool:
     try:
-        payload = TokenManager.decode_token(token)
-        exp = payload.get("exp")
-        if exp:
-            expires_in = max(int(exp - time.time()), 0)
-        else:
-            expires_in = 86400
-        return TokenBlacklist.add_token(token, expires_in)
-    except Exception as e:
-        print(f"撤銷 Token 失敗: {e}")
+        payload = TokenManager.decode_token_ignoring_expiry(token)
+    except HTTPException:
         return False
+    expires_at = datetime.fromtimestamp(payload["exp"], timezone.utc).replace(tzinfo=None)
+    return record_revocation(db, token, expires_at)

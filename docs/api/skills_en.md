@@ -72,7 +72,7 @@ Skills are installed one by one: a skill that is invalid, has the same name as a
 
 ## PATCH /api/skills/{skill_id}/toggle
 
-**Response**: `{"status": "success", "is_enabled": false, "message": "技能已停用"}`
+**Response**: `{"status": "success", "is_enabled": false, "message": "技能已停用"}`. Success writes the security event `ADMIN_SKILL_SETTINGS_UPDATED` (skill name and enabled state).
 
 ## DELETE /api/skills/{skill_id}
 

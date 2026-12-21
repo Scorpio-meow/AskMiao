@@ -18,6 +18,8 @@
 
 > 本模組所有端點都需要**管理員**權限。
 
+上傳成功、修訂或重新生成摘要、刪除文件與重建索引會寫入安全日誌並記錄操作的管理員：`ADMIN_DOCUMENT_UPLOADED`（每份文件一筆：文件 id、檔名、類型與切塊數）、`ADMIN_DOCUMENT_SUMMARY_UPDATED`（文件 id、檔名、是否為重新生成）、`ADMIN_DOCUMENT_DELETED`（文件 id、檔名與上傳者）、`ADMIN_INDEX_REBUILT`（文件數、向量塊數、失敗的文件 id 與遺失原檔的份數；有文件失敗時層級為 `WARNING`）；刪除途中出錯寫入 `ADMIN_DOCUMENT_DELETE_FAILED`（層級 `WARNING`，附例外類別，資料庫紀錄可能已經刪除），重建索引回傳 `500` 時寫入 `ADMIN_INDEX_REBUILD_FAILED`（層級 `ERROR`）。`DELETE /api/admin/documents/{document_id}` 同樣寫入 `ADMIN_DOCUMENT_DELETED`。
+
 ## POST /api/documents/upload
 
 上傳文件至知識庫。每個檔案依序經過：檔名與副檔名檢查 → 大小檢查 → 擷取文字（PDF 空白或亂碼頁以視覺模型 OCR）→ 重複內容檢查 → 生成 AI 摘要 → 存入 `documents` → 切塊並寫入 `rag_chunks`、FAISS 與 BM25。

@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [11.1.0](#1110---2026-12-21) | 2026-12-21 | The security log covers knowledge-base, API tool and MCP changes; passwords reject common ones instead of requiring upper- and lowercase letters and a digit; the token revocation list is stored in the database and survives restarts |
 | [11.0.2](#1102---2026-12-16) | 2026-12-16 | Attachments can be added to a chat when AskMiao is opened over HTTP; the intro video is replaced by an 88-second cut with its own watch page, chapters and transcript |
 | [11.0.1](#1101---2026-12-05) | 2026-12-05 | Reading a web page no longer yields only breadcrumbs or contact details, and HTML comments no longer leave 「-->」 behind; a PDF that cannot be read and HTTP errors from the site are each explained |
 | [11.0.0](#1100---2026-12-05) | 2026-12-05 | Answers keep being generated on the server through a reload, a closed tab, or a dropped connection; closing the connection no longer stops an answer, which now takes a dedicated API; a dropped model connection no longer saves an error sentence as the answer; every conversation has its own URL, status markers, and draft |
@@ -68,6 +69,17 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [11.1.0] - 2026-12-21
+
+### Added
+
+- **The security log now covers knowledge-base, API tool and MCP changes**: uploading documents, editing or regenerating summaries, deleting documents and rebuilding the index write `ADMIN_DOCUMENT_UPLOADED`, `ADMIN_DOCUMENT_SUMMARY_UPDATED`, `ADMIN_DOCUMENT_DELETED` and `ADMIN_INDEX_REBUILT`, with `ADMIN_DOCUMENT_DELETE_FAILED` and `ADMIN_INDEX_REBUILD_FAILED` when a deletion or rebuild fails; creating, editing, enabling or disabling, deleting and importing custom API tools and MCP servers write `ADMIN_API_TOOL_*`, `ADMIN_API_TOOLS_IMPORTED` and `ADMIN_MCP_SERVER_*`; clearing MCP OAuth authorization writes `ADMIN_MCP_OAUTH_REVOKED`, and enabling or disabling a skill writes `ADMIN_SKILL_SETTINGS_UPDATED`. Edit events list only the names of the fields that changed, never URLs, headers, environment variables or credentials. Before, these actions left only the request path in `app.log`, and a deleted document did not show who deleted it.
+
+### Security
+
+- **Passwords no longer need upper- and lowercase letters and a digit; common passwords are rejected instead**: registration, password changes, and admin account creation and password resets accept any 8 to 256 characters (leading and trailing spaces do not count toward the minimum) unless the password is in the UK NCSC list of the 100,000 most used passwords (only its 46,483 entries of 8 or more characters, compared case-insensitively), meeting OWASP ASVS 5.0 requirements 6.2.4 and 6.2.5 (L1). Existing passwords are not affected.
+- **The token revocation list is stored in the database and survives restarts**: logged-out tokens and used refresh tokens are recorded in a new `revoked_tokens` table (SHA-256 hashes and expiry times only), created automatically at startup. The list used to live in process memory, so a backend restart such as a deployment emptied it and logged-out tokens worked again until they expired (ASVS requirement 7.4.1, L1). `MAX_REVOKED_TOKENS` is removed and `MIN_PASSWORD_CHARS` is added.
 
 ## [11.0.2] - 2026-12-16
 

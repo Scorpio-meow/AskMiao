@@ -25,6 +25,8 @@
 
 > 本模組除了 OAuth 回呼（[`GET /api/mcp/oauth/callback`](#get-apimcpoauthcallback)）與 Client ID Metadata Document（[`GET /api/mcp/oauth/client-metadata.json`](#get-apimcpoauthclient-metadatajson)）以外的所有端點（含查詢）都需要**管理員**權限：`stdio` 模式會在主機上執行指定的指令，伺服器設定也含環境變數與標頭等憑證（加密存放，回應中以 `••••••••` 遮蔽）。
 
+新增、修改、啟用或停用、刪除伺服器與清除 OAuth 授權會寫入安全日誌並記錄操作的管理員：`ADMIN_MCP_SERVER_CREATED`、`ADMIN_MCP_SERVER_UPDATED`（`changed` 列出實際變更的欄位名稱，切換啟用狀態也寫入這個事件）、`ADMIN_MCP_SERVER_DELETED`、`ADMIN_MCP_OAUTH_REVOKED`；完成授權寫入 `ADMIN_MCP_OAUTH_AUTHORIZED`。事件只記伺服器 id、名稱、傳輸方式、`is_enabled` 與 `requires_approval`，不記指令參數、網址、環境變數、標頭與 OAuth 設定的內容；`PUT` 沒有實際變更時不寫入。
+
 ## 伺服器物件
 
 | 欄位 | 型態 | 說明 |

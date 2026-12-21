@@ -10,11 +10,9 @@ from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from app.api import auth as auth_api
 from app.api import chat as chat_api
-from app.core import redis_client
 from app.core import security as security_module
 from app.core.rsa_keys import RSAKeyManager
 from app.core.limits import MAX_LOG_FIELD_CHARS, MAX_LOGIN_IDENTIFIER_CHARS
-from app.core.redis_client import TokenBlacklist
 from app.core.security_logging import SingleLineMessageFormatter, security_logger, truncate_log_value
 from app.core.user_context import get_current_user_id
 from app.rag import tokenizers
@@ -22,27 +20,6 @@ from app.rag import tools as tools_module
 from app.rag.tools import ResearchToolRegistry
 from app.schemas.auth import UserLogin
 from app.services.mcp_service import McpStdioClient
-@pytest.fixture
-def empty_blacklist(monkeypatch):
-    monkeypatch.setattr(TokenBlacklist, "_blacklist", {})
-    monkeypatch.setattr(TokenBlacklist, "_expiry_heap", [])
-def test_token_blacklist_is_bounded_and_keyed_by_hash(empty_blacklist, monkeypatch):
-    monkeypatch.setattr(redis_client, "MAX_REVOKED_TOKENS", 3)
-    for index in range(5):
-        TokenBlacklist.add_token(f"token-{index}", expires_in=100 + index)
-    assert len(TokenBlacklist._blacklist) == 3
-    assert all(len(key) == 64 and "token" not in key for key in TokenBlacklist._blacklist)
-    assert not TokenBlacklist.is_blacklisted("token-0")
-    assert TokenBlacklist.is_blacklisted("token-4")
-def test_expired_tokens_leave_the_blacklist(empty_blacklist, monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(redis_client.time, "time", lambda: now[0])
-    TokenBlacklist.add_token("short", expires_in=10)
-    TokenBlacklist.add_token("long", expires_in=1000)
-    now[0] += 20
-    assert not TokenBlacklist.is_blacklisted("short")
-    assert TokenBlacklist.is_blacklisted("long")
-    assert len(TokenBlacklist._blacklist) == 1
 def test_security_log_fields_are_truncated_and_not_duplicated():
     long_name = "a" * 10_000
     truncated = truncate_log_value({"details": {"username": long_name}})

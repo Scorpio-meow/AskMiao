@@ -213,9 +213,13 @@ async def refresh_token(
                 detail="找不到重新整理權杖"
             )
         
-        payload = verify_refresh_token(refresh_token_value)
+        payload = verify_refresh_token(db, refresh_token_value)
         user = resolve_token_user(db, payload)
-        revoke_token(refresh_token_value)
+        if not revoke_token(db, refresh_token_value):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="權杖已被撤銷"
+            )
         tokens = create_token_pair({
             "user_id": user.id,
             "username": user.username,
@@ -324,7 +328,8 @@ async def change_password(
 async def logout(
     request: Request,
     response: Response,
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db)
 ):
     payload = TokenManager.decode_token_ignoring_expiry(credentials.credentials)
     if not TokenManager.verify_token_type(payload, "access"):
@@ -333,10 +338,10 @@ async def logout(
             detail="權杖類型無效",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    revoke_token(credentials.credentials)
+    revoke_token(db, credentials.credentials)
     refresh_token_value = request.cookies.get(REFRESH_COOKIE_NAME)
     if refresh_token_value:
-        revoke_token(refresh_token_value)
+        revoke_token(db, refresh_token_value)
     _clear_refresh_cookie(response)
     log_security_event("USER_LOGOUT", request=request, details={"sub": payload.get("sub")})
     return MessageResponse(message="登出成功")

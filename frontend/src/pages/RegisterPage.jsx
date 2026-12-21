@@ -23,10 +23,7 @@ const RegisterPage = () => {
   const registrationOpen = useRegistrationStatus();
   useDocumentTitle('註冊');
   const passwordRequirements = [
-    { key: 'length', label: '至少 8 個字元', met: formData.password.length >= 8 },
-    { key: 'uppercase', label: '包含大寫字母', met: /[A-Z]/.test(formData.password) },
-    { key: 'lowercase', label: '包含小寫字母', met: /[a-z]/.test(formData.password) },
-    { key: 'number', label: '包含數字', met: /[0-9]/.test(formData.password) },
+    { key: 'length', label: '至少 8 個字元', met: formData.password.trim().length >= 8 },
     {
       key: 'match',
       label: '兩次密碼輸入一致',

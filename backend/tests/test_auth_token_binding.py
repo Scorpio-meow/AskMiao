@@ -21,9 +21,9 @@ from app.core.jwt_auth import (
     revoke_token,
     verify_refresh_token,
 )
-from app.core.redis_client import TokenBlacklist
+from app.core.token_revocation import record_revocation, token_hash, utc_now
 from app.crud import crud_user
-from app.models import Document, RagChunk, User
+from app.models import Document, RagChunk, RevokedToken, User
 from app.models.database import Base, upgrade_schema
 @pytest.fixture
 def db():
@@ -131,7 +131,7 @@ def test_password_change_revokes_previously_issued_tokens(db, monkeypatch):
     assert user.tokens_valid_after == changed_at
     assert_rejected(db, tokens["access_token"])
     with pytest.raises(HTTPException) as exc_info:
-        resolve_token_user(db, verify_refresh_token(tokens["refresh_token"]))
+        resolve_token_user(db, verify_refresh_token(db, tokens["refresh_token"]))
     assert exc_info.value.status_code == 401
     monkeypatch.setattr(jwt_auth, "datetime", frozen_utcnow(changed_at + timedelta(seconds=1)))
     fresh = create_token_pair({"user_id": user.id, "username": user.username})
@@ -145,7 +145,7 @@ def test_tokens_from_the_same_second_as_a_password_change_are_revoked(db, monkey
     crud_user.update_user_password(db, user.id, "NewSecret123")
     assert_rejected(db, earlier["access_token"])
     with pytest.raises(HTTPException) as exc_info:
-        resolve_token_user(db, verify_refresh_token(earlier["refresh_token"]))
+        resolve_token_user(db, verify_refresh_token(db, earlier["refresh_token"]))
     assert exc_info.value.status_code == 401
     monkeypatch.setattr(jwt_auth, "datetime", frozen_utcnow(second.replace(microsecond=900_000)))
     later = create_token_pair({"user_id": user.id, "username": user.username})
@@ -178,17 +178,39 @@ def test_accounts_created_without_tokens_valid_after_are_backfilled_on_every_sta
     old.dispose()
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="需要 time.tzset 切換時區")
 @pytest.mark.parametrize("zone", ["UTC", "Asia/Taipei", "America/Los_Angeles"])
-def test_revocation_lasts_until_the_token_expires_in_any_timezone(monkeypatch, zone):
+def test_revocation_lasts_until_the_token_expires_in_any_timezone(db, monkeypatch, zone):
     monkeypatch.setenv("TZ", zone)
     time.tzset()
     try:
         token = TokenManager.create_access_token({"sub": "1"}, expires_delta=timedelta(minutes=30))
-        assert revoke_token(token)
-        expires_at = TokenBlacklist._blacklist[TokenBlacklist._key(token)]
-        assert abs(expires_at - (time.time() + 30 * 60)) < 5
+        assert revoke_token(db, token)
+        expires_at = db.get(RevokedToken, token_hash(token)).expires_at
+        assert abs((expires_at - utc_now()).total_seconds() - 30 * 60) < 5
     finally:
         monkeypatch.undo()
         time.tzset()
+def test_revoked_tokens_stay_revoked_for_a_new_session(db):
+    user = add_user(db, "member")
+    tokens = create_token_pair({"user_id": user.id, "username": user.username})
+    assert revoke_token(db, tokens["access_token"])
+    assert revoke_token(db, tokens["refresh_token"])
+    with sessionmaker(bind=db.get_bind())() as fresh:
+        assert_rejected(fresh, tokens["access_token"])
+        with pytest.raises(HTTPException) as exc_info:
+            verify_refresh_token(fresh, tokens["refresh_token"])
+    assert exc_info.value.status_code == 401
+def test_a_token_is_revoked_only_once(db):
+    token = TokenManager.create_refresh_token({"sub": "1"})
+    assert revoke_token(db, token)
+    assert not revoke_token(db, token)
+    assert not revoke_token(db, "not-a-token")
+def test_revocation_keeps_only_the_hash_and_drops_expired_rows(db):
+    now = utc_now()
+    db.add(RevokedToken(token_hash=token_hash("stale-token"), expires_at=now - timedelta(seconds=1)))
+    db.commit()
+    assert not record_revocation(db, "already-expired", now - timedelta(seconds=1))
+    assert record_revocation(db, "live-token", now + timedelta(minutes=5))
+    assert [row.token_hash for row in db.query(RevokedToken).all()] == [token_hash("live-token")]
 def test_refresh_token_cannot_be_used_as_access_token(db):
     user = add_user(db, "member")
     refresh = TokenManager.create_refresh_token({"sub": str(user.id)})

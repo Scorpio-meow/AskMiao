@@ -23,7 +23,7 @@
 | GET | `/api/admin/users` | 所有使用者，每筆為 `UserProfile`（`id`、`username`、`email`、`role`、`is_active`、`is_admin`、`created_at`、`last_login`），不含 `hashed_password` |
 | PUT | `/api/admin/users/{user_id}` | 更新 `username`、`email`、`is_active`、`is_admin`（只需帶入要變更的欄位）；名稱或電子郵件重複時回傳 `400`（`使用者名稱已存在`、`電子郵件已存在`） |
 | POST | `/api/admin/users` | 新增使用者：主體 `username`、`email`、`password`、`is_admin`，套用與自行註冊相同的規則；不符或重複時回傳 `400` 與原因，超過長度上限（`username` 50、`email` 254、`password` 256 字元）時回傳 `422`，成功回傳 `201` 與 `UserProfile` |
-| PUT | `/api/admin/users/{user_id}/password` | 重設密碼：主體 `{"new_password": "..."}`，須符合密碼強度規則；成功後該帳號已簽發的權杖全部失效。不能用來變更自己的密碼（`400`，請改用 [`POST /api/auth/change-password`](auth.md#post-apiauthchange-password)） |
+| PUT | `/api/admin/users/{user_id}/password` | 重設密碼：主體 `{"new_password": "..."}`，須符合註冊時的密碼規則（至少 8 字元、不能是常見密碼）；成功後該帳號已簽發的權杖全部失效。不能用來變更自己的密碼（`400`，請改用 [`POST /api/auth/change-password`](auth.md#post-apiauthchange-password)） |
 | GET | `/api/admin/users/{user_id}/llm-connections` | `{"personal": [...], "shared": [...]}`：該帳號的個人連線，以及每個共用連線另帶 `all_users`（開放給所有帳號）與 `allowed`（這個帳號能否使用） |
 | PUT | `/api/admin/users/{user_id}/llm-connections` | 主體 `{"shared_connection_ids": [...]}`：把帳號加入列出的限定帳號共用連線，並從其餘限定帳號的共用連線移除；開放給所有帳號的連線不受影響，不存在的連線 ID 回傳 `400`。回傳與 GET 相同的格式 |
 | DELETE | `/api/admin/users/{user_id}` | 刪除使用者，連同所有對話與個人 API 連線；該帳號上傳的文件與建立的工具保留，建立者欄位改為空值；該帳號從技能的 `allowed_user_ids` 與共用連線的名單中移除（見 [`PATCH /api/skills/{skill_id}/settings`](skills.md#patch-apiskillsskill_idsettings)） |

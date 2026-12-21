@@ -18,6 +18,8 @@
 
 > Every endpoint in this module requires **admin** access.
 
+Successful uploads, summary edits and regenerations, deletions and index rebuilds write a security event that records the admin: `ADMIN_DOCUMENT_UPLOADED` (one per document: id, filename, type and chunk count), `ADMIN_DOCUMENT_SUMMARY_UPDATED` (id, filename, whether it was regenerated), `ADMIN_DOCUMENT_DELETED` (id, filename and uploader) and `ADMIN_INDEX_REBUILT` (document count, vector chunk count, ids of failed documents and how many source files were missing; level `WARNING` when a document failed); an error partway through a deletion writes `ADMIN_DOCUMENT_DELETE_FAILED` (level `WARNING`, with the exception class; the database row may already be gone), and a rebuild that returns `500` writes `ADMIN_INDEX_REBUILD_FAILED` (level `ERROR`). `DELETE /api/admin/documents/{document_id}` also writes `ADMIN_DOCUMENT_DELETED`.
+
 ## POST /api/documents/upload
 
 Upload documents to the knowledge base. Each file goes through: name and extension checks → size check → text extraction (blank or garbled PDF pages are OCR'd by a vision model) → duplicate check → AI summary → saved to `documents` → chunked into `rag_chunks`, FAISS, and BM25.

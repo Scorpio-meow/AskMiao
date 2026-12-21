@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **11.0.2** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **11.1.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -57,7 +57,7 @@ flowchart TB
         BM25["Whoosh BM25"]
         Files["data/uploads"]
         Skills["SKILLS_DIR<br/>技能檔案"]
-        Mem[("行程記憶體<br/>撤銷名單、速率與登入失敗計數、待核准項目、快取")]
+        Mem[("行程記憶體<br/>速率與登入失敗計數、待核准項目、快取")]
     end
 
     Client --> AccessLog --> BodyLimit --> CORS --> RateLimit --> SecHeaders
@@ -112,9 +112,10 @@ AskMiao/
 │   │   │   ├── lifespan.py             # 啟動流程：建表、初始化 RAG、上傳檔監看
 │   │   │   ├── rag_manager.py          # 持有 RAG 系統的單一實例
 │   │   │   ├── llm_client.py           # 六家供應商的統一呼叫層（工具呼叫、串流）
-│   │   │   ├── jwt_auth.py             # RSA JWT、Argon2 密碼雜湊、撤銷名單檢查
+│   │   │   ├── jwt_auth.py             # RSA JWT、Argon2 密碼雜湊、密碼規則、撤銷名單檢查
+│   │   │   ├── common_passwords.txt    # 註冊與改密碼時拒絕的常見密碼（來源見 common_passwords_NOTICE.md）
 │   │   │   ├── rsa_keys.py             # JWT 用 RSA 金鑰的產生與載入
-│   │   │   ├── redis_client.py         # 行程記憶體中的權杖撤銷名單（TokenBlacklist）
+│   │   │   ├── token_revocation.py     # 權杖撤銷名單（revoked_tokens 資料表）
 │   │   │   ├── user_context.py         # FastAPI 相依項：回傳目前登入使用者的 ID
 │   │   │   ├── login_throttle.py       # 登入失敗節流（依登入識別與來源位址）
 │   │   │   ├── security.py             # 安全回應標頭與依 IP 的速率限制
@@ -126,6 +127,7 @@ AskMiao/
 │   │   │   ├── limits.py               # 資源上限常數
 │   │   │   ├── error_response.py       # 對外錯誤代碼
 │   │   │   ├── security_logging.py     # 日誌雙層遮蔽
+│   │   │   ├── audit.py                # 安全事件比對實際變更的欄位（憑證欄位解密後比較）
 │   │   │   ├── cache.py                # 行程內快取
 │   │   │   ├── html_text.py            # HTML 轉純文字與標題擷取
 │   │   │   └── domain_profile.py       # 領域設定檔載入與驗證
@@ -287,6 +289,10 @@ erDiagram
         datetime last_login
         datetime tokens_valid_after "早於此時刻簽發的權杖無效"
     }
+    revoked_tokens {
+        string token_hash PK "權杖的 SHA-256"
+        datetime expires_at "權杖到期後刪除"
+    }
     conversations {
         int id PK
         int user_id FK
@@ -435,7 +441,7 @@ erDiagram
 
 ## 部署與維運
 
-- **單一行程**：權杖撤銷名單、速率限制與登入失敗計數、正在產生的回答、對話的佔用與每位使用者的名額、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。以多個 worker 或多台主機部署時，這些狀態不會共享（登入節流在每個行程各自計數），撤銷名單與登入失敗計數在重啟後也會清空。
+- **單一行程**：速率限制與登入失敗計數、正在產生的回答、對話的佔用與每位使用者的名額、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。以多個 worker 或多台主機部署時，這些狀態不會共享（登入節流在每個行程各自計數），登入失敗計數在重啟後也會清空。
 - **對外提供**：後端以 `python main.py` 啟動時監聽 `HOST`（範本為 `127.0.0.1`），只有容器或其他主機上的反向代理需要連入時才改為 `0.0.0.0`；以 HTTPS 提供服務時 `COOKIE_SECURE` 必須為 `true`。Vite 開發與預覽伺服器只監聽 `localhost`。讓其他裝置使用時，請以 `bun run build` 建置，由正式的網頁伺服器提供 `frontend/build/`、送出反框架標頭並反向代理 `/api`；該代理會覆寫 `X-Forwarded-For` 時，可把它的位址設為 `FORWARDED_ALLOW_IPS`，速率限制與依位址的登入節流才會以真實用戶端 IP 計算。
 - **Docker Compose 部署**：以 `deploy/` 的 Docker Compose 在一台主機上執行 PostgreSQL、後端與 nginx，見 [部署指南](deployment.md)。
 - **PostgreSQL 容器**：`backend/docker-compose.yml` 需要 `POSTGRES_PASSWORD`（超級使用者，只供管理用途）與 `POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD`（後端連線用的非超級使用者，`DATABASE_URL` 使用這組帳號），且只綁定 `127.0.0.1:7690`。資料庫的 volume 第一次初始化時依序執行 `10-init.sql`（`backend/init.sql`）與 `20-app-role.sh`（`backend/init-app-role.sh`）；以舊版初始化的 volume 要執行一次 `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh`（可重複執行）。

@@ -13,6 +13,7 @@ from app.models import (
     McpServerUpdate,
     McpToolTestRequest,
 )
+from app.core.audit import changed_columns, column_values
 from app.core.jwt_auth import get_current_admin_user
 from app.core.ssrf_protection import SSRFProtectionError
 from app.services import mcp_oauth
@@ -22,6 +23,12 @@ from app.core.error_response import SafeClientError, log_and_get_error_id, forma
 from app.core.tool_secrets import decrypt_for_display, decrypt_json, encrypt_json, is_any_key, is_secret_header, mask, merge_masked
 logger = logging.getLogger(__name__)
 router = APIRouter()
+MCP_SERVER_SECRET_COLUMNS = frozenset({"env_vars", "headers", "oauth_config", "oauth_tokens"})
+def _log_server_updated(request: Request, current_user: dict, server: McpServer, changed: List[str]) -> None:
+    log_security_event("ADMIN_MCP_SERVER_UPDATED", request=request, user_id=current_user["user_id"], details={
+        "server_id": server.id, "server": server.name, "changed": changed,
+        "is_enabled": bool(server.is_enabled), "requires_approval": bool(server.requires_approval),
+    })
 oauth_callback_router = APIRouter()
 OAUTH_CLIENT_KEYS = ("client_id", "client_secret", "scope")
 def _serialize_mcp_server(server: McpServer) -> Dict[str, Any]:
@@ -136,6 +143,7 @@ async def get_all_servers(
 @router.post("/servers")
 async def create_server(
     server_data: McpServerCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -164,6 +172,10 @@ async def create_server(
     db.add(new_server)
     db.commit()
     db.refresh(new_server)
+    log_security_event("ADMIN_MCP_SERVER_CREATED", request=request, user_id=current_user["user_id"], details={
+        "server_id": new_server.id, "server": new_server.name, "transport_type": new_server.transport_type,
+        "is_enabled": bool(new_server.is_enabled), "requires_approval": bool(new_server.requires_approval),
+    })
     try:
         server_dict = _serialize_mcp_server(new_server)
         tools, init_info, catalog = await McpManager.discover_server_tools(server_dict)
@@ -206,12 +218,14 @@ async def get_server_detail(
 async def update_server(
     server_id: int,
     server_data: McpServerUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     server = db.query(McpServer).filter(McpServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="找不到該 MCP 伺服器")
+    before = column_values(server, MCP_SERVER_SECRET_COLUMNS)
     if server_data.display_name is not None:
         server.display_name = server_data.display_name
     if server_data.description is not None:
@@ -250,6 +264,9 @@ async def update_server(
         server.timeout = server_data.timeout
     db.commit()
     db.refresh(server)
+    changed = changed_columns(before, server, MCP_SERVER_SECRET_COLUMNS)
+    if changed:
+        _log_server_updated(request, current_user, server, changed)
     return {
         "status": "success",
         "message": "MCP 伺服器設定更新成功",
@@ -258,14 +275,19 @@ async def update_server(
 @router.delete("/servers/{server_id}")
 async def delete_server(
     server_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     server = db.query(McpServer).filter(McpServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="找不到該 MCP 伺服器")
+    name = server.name
     db.delete(server)
     db.commit()
+    log_security_event("ADMIN_MCP_SERVER_DELETED", request=request, user_id=current_user["user_id"], details={
+        "server_id": server_id, "server": name,
+    })
     return {
         "status": "success",
         "message": "MCP 伺服器已成功刪除"
@@ -325,6 +347,7 @@ async def start_oauth(
 @router.delete("/servers/{server_id}/oauth")
 async def revoke_oauth(
     server_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -333,6 +356,7 @@ async def revoke_oauth(
         raise HTTPException(status_code=404, detail="找不到該 MCP 伺服器")
     server.oauth_tokens = None
     db.commit()
+    log_security_event("ADMIN_MCP_OAUTH_REVOKED", request=request, user_id=current_user["user_id"], details={"server": server.name})
     return {"status": "success", "message": "已清除 OAuth 授權", "server": _server_response(server)}
 @oauth_callback_router.get("/oauth/client-metadata.json", name="mcp_oauth_client_metadata")
 async def oauth_client_metadata(request: Request):
@@ -419,6 +443,7 @@ async def discover_server_tools(
 @router.patch("/servers/{server_id}/toggle")
 async def toggle_server(
     server_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -428,6 +453,7 @@ async def toggle_server(
     server.is_enabled = not server.is_enabled
     db.commit()
     db.refresh(server)
+    _log_server_updated(request, current_user, server, ["is_enabled"])
     return {
         "status": "success",
         "is_enabled": server.is_enabled,

@@ -12,12 +12,13 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 from app.api import chat as chat_api
 from app.api.documents import split_faq
 from app.core import body_limit
 from app.core.body_limit import RequestBodyLimitMiddleware
 from app.core.config import settings
-from app.core.jwt_auth import create_token_pair
+from app.core.jwt_auth import create_token_pair, revoke_token
 from app.core.limits import (
     ADMIN_UPLOAD_EXTRACTION_LIMITS,
     CHAT_ATTACHMENT_EXTRACTION_LIMITS,
@@ -30,6 +31,7 @@ from app.core.limits import (
     MIB,
 )
 from app.models import Conversation, FileAttachment, LlmConnection, Message, MessageCreate
+from app.models import database
 from app.models.database import Base
 from app.rag import agent as agent_module
 from app.rag.research_session import ResearchSession
@@ -77,12 +79,21 @@ def test_valid_access_token_raises_limit_for_large_body_routes(monkeypatch):
     assert client.post("/api/chat/send", content=payload, headers={"Authorization": "Bearer member"}).json() == {"size": 2 * MIB}
     assert client.post("/api/documents/upload", content=payload, headers={"Authorization": "Bearer member"}).status_code == 413
     assert client.post("/api/documents/upload", content=payload, headers={"Authorization": "Bearer admin"}).json() == {"size": 2 * MIB}
-def test_access_token_check_requires_signed_access_token():
+def test_access_token_check_requires_signed_unrevoked_access_token(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", Session)
     token = create_token_pair({"user_id": 1, "username": "u", "is_admin": True})
-    claims = body_limit._access_token_claims({b"authorization": f"Bearer {token['access_token']}".encode()})
+    header = {b"authorization": f"Bearer {token['access_token']}".encode()}
+    claims = body_limit._access_token_claims(header)
     assert claims["sub"] == "1" and claims["is_admin"] is True
     assert body_limit._access_token_claims({b"authorization": f"Bearer {token['refresh_token']}".encode()}) is None
     assert body_limit._access_token_claims({b"authorization": b"Bearer not-a-token"}) is None
+    with Session() as db:
+        assert revoke_token(db, token["access_token"])
+    assert body_limit._access_token_claims(header) is None
+    engine.dispose()
 @pytest.mark.parametrize("url", [
     "https://attacker.example/pixel.png",
     "http://169.254.169.254/latest/meta-data/",

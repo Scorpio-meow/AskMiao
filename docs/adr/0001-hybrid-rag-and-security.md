@@ -64,3 +64,4 @@ AskMiao 是智慧對話與多 Agent 協作系統，在知識庫檢索與安全�
 - **2026-09-01｜出站請求安全防護**：外部呼叫的安全設計改由 [ADR-0002](./0002-external-tools-and-outbound-safety.md) 規範。
 - **2026-09-24｜分數正規化融合已被取代**：檢索融合改為兩軌必跑的標準 RRF，相關性門檻改套在重排模型的機率上，重排模型成為必要元件，詳見 [ADR-0003](./0003-rrf-relevance-citations-and-tool-trust.md)。實測 CPU 重排每對約 0.2 至 0.4 秒，遠高於上文估計的數十毫秒。
 - **2026-09-24｜片段改以資料庫 chunk_id 為準**：片段存在 `rag_chunks` 資料表，FAISS 改用 `IndexIDMap2`，並與 BM25 一起以 chunk_id 對應，啟動時依資料庫校正，取代依清單位置對齊的 `documents.pkl`，詳見 [ADR-0005](./0005-chunk-id-index-and-database-source-of-truth.md)。
+- **2026-12-21｜Token 撤銷名單改存資料庫**：撤銷名單改存 `revoked_tokens` 資料表（權杖的 SHA-256 與到期時間），由 `app/core/token_revocation.py` 讀寫，取代 2026-08-24 的行程內實作。原因：OWASP ASVS 5.0 第 7.4.1 項（L1）要求登出後的權杖不能再用，行程內名單在重啟後清空，部署一次就讓已登出的權杖重新有效。權衡：每個需要登入的請求多一次以主鍵查詢的資料庫讀取；多行程部署也共用同一份名單。

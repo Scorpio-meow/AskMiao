@@ -22,6 +22,8 @@ Register external HTTP APIs as tools the agent can call. Enabled tools are loade
 
 > Every endpoint in this module, including reads, requires **admin** access: tools are shared by every user's agent and call external APIs with the configured credentials (stored encrypted and shown as `••••••••` in responses). See [ADR-0004](../adr/0004-tool-admin-permissions-and-subprocess-isolation_en.md).
 
+Creating, editing, enabling or disabling, deleting and importing tools write a security event that records the admin: `ADMIN_API_TOOL_CREATED`, `ADMIN_API_TOOL_UPDATED` (`changed` lists the names of the fields that actually changed; toggling also writes this event), `ADMIN_API_TOOL_DELETED` and `ADMIN_API_TOOLS_IMPORTED` (counts of new and updated tools, and their names). Events record only the tool id, name, HTTP method, `is_enabled` and `requires_approval`, never the URL, headers or auth settings; a `PUT` that changes nothing writes no event.
+
 ## Tool object
 
 | Field | Type | Description |

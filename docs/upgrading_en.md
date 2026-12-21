@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 11.0.2 to 11.1.0](#upgrading-from-1102-to-1110)
 - [Upgrading from 11.0.1 to 11.0.2](#upgrading-from-1101-to-1102)
 - [Upgrading from 11.0.0 to 11.0.1](#upgrading-from-1100-to-1101)
 - [Upgrading from 10.0.1 to 11.0.0](#upgrading-from-1001-to-1100)
@@ -56,6 +57,10 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 11.0.2 to 11.1.0
+
+For upgrading from 11.0.2 to 11.1.0 (2026-12-21); see the [CHANGELOG](../CHANGELOG_en.md#1110---2026-12-21) for the full list of changes. This release needs no `.env` changes and the API format does not change; with `deploy/`, rebuild the images as usual. At startup the backend creates the `revoked_tokens` table, which holds the hashes of revoked tokens. The old revocation list lived in memory, so the restart during the upgrade empties it one last time: tokens logged out before the upgrade work again until their original expiry. To invalidate an account's tokens right away, change or reset that account's password. The new password rules apply only to passwords set from now on, and existing passwords keep working. To roll back to 11.0.2, switch back to the older code; the `revoked_tokens` table stays but is no longer used.
 
 ## Upgrading from 11.0.1 to 11.0.2
 

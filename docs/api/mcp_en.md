@@ -25,6 +25,8 @@ Manage Model Context Protocol servers. The client speaks MCP `2026-07-28` first:
 
 > Every endpoint in this module except the OAuth callback ([`GET /api/mcp/oauth/callback`](#get-apimcpoauthcallback)) and the Client ID Metadata Document ([`GET /api/mcp/oauth/client-metadata.json`](#get-apimcpoauthclient-metadatajson)), including reads, requires **admin** access: `stdio` servers run the configured command on the host, and server settings include credentials such as environment variables and headers (stored encrypted and shown as `••••••••` in responses).
 
+Creating, editing, enabling or disabling and deleting servers, and clearing OAuth authorization, write a security event that records the admin: `ADMIN_MCP_SERVER_CREATED`, `ADMIN_MCP_SERVER_UPDATED` (`changed` lists the names of the fields that actually changed; toggling also writes this event), `ADMIN_MCP_SERVER_DELETED` and `ADMIN_MCP_OAUTH_REVOKED`; completing authorization writes `ADMIN_MCP_OAUTH_AUTHORIZED`. Events record only the server id, name, transport, `is_enabled` and `requires_approval`, never the command arguments, URL, environment variables, headers or OAuth settings; a `PUT` that changes nothing writes no event.
+
 ## Server object
 
 | Field | Type | Description |

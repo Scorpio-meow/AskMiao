@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from app.models.database import get_db
@@ -8,6 +8,7 @@ from app.services.document_removal import remove_document
 from app.core.user_context import get_current_user_id
 from app.core.jwt_auth import get_current_admin_user
 from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, MAX_FILENAME_BYTES, MAX_FILES_PER_UPLOAD
+from app.core.security_logging import log_security_event
 from app.rag.tools import invalidate_knowledge_base_description
 from app.services.conversation_files import ConversationFileError
 from app.services.document_processor import DocumentProcessor, DocumentRejected
@@ -177,6 +178,7 @@ async def index_unprocessed_documents(db: Session) -> None:
         logger.warning(f"以下文件的原始檔已遺失，改以資料庫內容補建索引，請重新上傳: {missing_source_files}")
 @router.post("/upload")
 async def upload_document(
+    request: Request,
     file: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
@@ -337,6 +339,9 @@ async def upload_document(
             db.commit()
             invalidate_knowledge_base_description()
             logger.info(f"文件 {safe_filename} 成功入庫並完成向量索引 (共 {added_chunks} 塊)")
+            log_security_event("ADMIN_DOCUMENT_UPLOADED", request=request, user_id=user_id, details={
+                "document_id": document.id, "filename": safe_filename, "content_type": up.content_type, "chunks": added_chunks,
+            })
             results.append({
                 "filename": safe_filename,
                 "status": "success",
@@ -427,9 +432,24 @@ async def document_page(
         except ConversationFileError:
             raise HTTPException(status_code=404, detail="找不到這一頁")
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+def _log_summary_updated(request: Request, current_user: dict, document: DBDocument, regenerated: bool) -> None:
+    log_security_event("ADMIN_DOCUMENT_SUMMARY_UPDATED", request=request, user_id=current_user["user_id"], details={
+        "document_id": document.id, "filename": document.filename, "regenerated": regenerated,
+    })
+async def delete_document_and_log(db: Session, document: DBDocument, request: Optional[Request], current_user: dict) -> None:
+    details = {"document_id": document.id, "filename": document.filename, "uploaded_by": document.uploaded_by}
+    try:
+        await remove_document(db, document)
+    except Exception as e:
+        log_security_event("ADMIN_DOCUMENT_DELETE_FAILED", request=request, user_id=current_user["user_id"], severity="WARNING", details={
+            **details, "error": type(e).__name__,
+        })
+        raise
+    log_security_event("ADMIN_DOCUMENT_DELETED", request=request, user_id=current_user["user_id"], details=details)
 @router.post("/{document_id}/regenerate-summary")
 async def regenerate_document_summary(
     document_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -445,6 +465,7 @@ async def regenerate_document_summary(
     db.commit()
     invalidate_knowledge_base_description()
     db.refresh(document)
+    _log_summary_updated(request, current_user, document, regenerated=True)
     return {
         "message": "文件大綱與摘要重新生成成功",
         "document_id": document.id,
@@ -454,6 +475,7 @@ async def regenerate_document_summary(
 async def update_document_summary(
     document_id: int,
     payload: DocumentSummaryUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -465,6 +487,7 @@ async def update_document_summary(
     db.commit()
     invalidate_knowledge_base_description()
     db.refresh(document)
+    _log_summary_updated(request, current_user, document, regenerated=False)
     return {
         "message": "文件大綱更新成功",
         "document_id": document.id,
@@ -473,24 +496,36 @@ async def update_document_summary(
 @router.delete("/{document_id}")
 async def delete_document(
     document_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     document = db.query(DBDocument).filter(DBDocument.id == document_id).first()
     if not document:
         raise HTTPException(status_code=404, detail="文件不存在")
-    await remove_document(db, document)
+    await delete_document_and_log(db, document, request, current_user)
     return {"message": "文件刪除成功"}
 _rebuild_lock = asyncio.Lock()
 @router.post("/rebuild-index")
 async def rebuild_index(
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     if _rebuild_lock.locked():
         raise HTTPException(status_code=409, detail="索引重建正在進行中，請等待完成後再試")
     async with _rebuild_lock:
-        return await _rebuild_all_documents(db, current_user)
+        try:
+            result = await _rebuild_all_documents(db, current_user)
+        except HTTPException:
+            log_security_event("ADMIN_INDEX_REBUILD_FAILED", request=request, user_id=current_user["user_id"], severity="ERROR")
+            raise
+        failed = [item["document_id"] for item in result["failed_documents"]]
+        log_security_event("ADMIN_INDEX_REBUILT", request=request, user_id=current_user["user_id"], severity="WARNING" if failed else "INFO", details={
+            "documents": result["document_count"], "chunks": result["chunk_count"],
+            "failed_document_ids": failed, "missing_source_files": len(result["missing_source_files"]),
+        })
+        return result
 async def _rebuild_all_documents(db: Session, current_user: dict):
     try:
         logger.info(f"管理員 {current_user.get('username', 'unknown')} 觸發完整索引重建（含重新切塊與補齊摘要）")

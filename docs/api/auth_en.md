@@ -40,7 +40,7 @@ Registration is open only when the required setting `ALLOW_REGISTRATION` is `tru
 |---|---|---|---|
 | `username` | string | Yes | 3–50 characters: Chinese characters, ASCII letters, digits, underscores, and hyphens only (other scripts and full-width letters are rejected) |
 | `email` | string | Yes | A valid email address |
-| `password` | string | Yes | 8–256 characters with an uppercase letter, a lowercase letter, and a digit |
+| `password` | string | Yes | 8–256 characters (leading and trailing spaces do not count toward the minimum), not a common password (compared case-insensitively) |
 
 **Response**: `201 Created`
 
@@ -68,7 +68,7 @@ Registration is open only when the required setting `ALLOW_REGISTRATION` is `tru
 
 | Status | When |
 |---|---|
-| `400` | The username or email is taken (`使用者名稱已被使用`, `電子郵件已被使用`), or the password is too weak (for example `密碼必須包含至少一個大寫字母`, "must contain an uppercase letter") |
+| `400` | The username or email is taken (`使用者名稱已被使用`, `電子郵件已被使用`), or the password is too common (`這個密碼太常見，容易被猜中，請換一個`, "this password is too common and easy to guess; choose another") |
 | `403` | `目前不開放註冊，請聯絡管理員建立帳號` ("registration is closed; ask an administrator for an account"), when `ALLOW_REGISTRATION=false` |
 | `422` | Field format errors (length, characters, email format) |
 
@@ -76,7 +76,7 @@ Registration is open only when the required setting `ALLOW_REGISTRATION` is `tru
 
 Sign in with a username **or** an email address.
 
-**Request body**: `{"username": "miao_user", "password": "Secret123"}` (`username` at most 254 characters, `password` at most 256)
+**Request body**: `{"username": "miao_user", "password": "kumquat lantern river"}` (`username` at most 254 characters, `password` at most 256)
 
 **Response**: `200 OK` with the same shape as registration (`message` is `登入成功`), and `last_login` is updated. Passwords stored as legacy bcrypt hashes are re-hashed with Argon2 on a successful sign-in.
 
@@ -98,7 +98,7 @@ Sign in with a username **or** an email address.
 
 ## POST /api/auth/refresh
 
-Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub` (the account must exist and be active, and the token must not be older than `tokens_valid_after`), and the used refresh token is revoked immediately, so reusing it returns `401`.
+Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub` (the account must exist and be active, and the token must not be older than `tokens_valid_after`), and the used refresh token is revoked immediately, so reusing it returns `401` (if the same token is sent twice at once, only one request succeeds).
 
 **Response**: `200 OK`
 
@@ -137,7 +137,7 @@ Update the email; change the password with [`POST /api/auth/change-password`](#p
 | `new_password` | string | Yes | New password, same rules as registration |
 | `confirm_password` | string | Yes | Must equal `new_password`, otherwise `422` |
 
-**Response**: `200 OK` `{"message": "密碼修改成功，所有裝置都需要以新密碼重新登入", "success": true}` ("password changed; every device must sign in again with the new password"); a wrong current password returns `400` `目前的密碼錯誤`; a new password shorter than 8 or longer than 256 characters fails field validation with `422`, and one missing an uppercase letter, a lowercase letter, or a digit returns `400` with a password strength message.
+**Response**: `200 OK` `{"message": "密碼修改成功，所有裝置都需要以新密碼重新登入", "success": true}` ("password changed; every device must sign in again with the new password"); a wrong current password returns `400` `目前的密碼錯誤`; a new password shorter than 8 or longer than 256 characters fails field validation with `422`, and a common password returns `400` `這個密碼太常見，容易被猜中，請換一個`.
 
 After a successful change, every token issued to the account, including the access token used for this request and sessions on other devices, stops working at once; the response also clears the refresh token cookie, and the client must sign in again with the new password (see [Token model](#token-model)).
 
@@ -154,7 +154,7 @@ Only the access token's signature and type are verified; its expiry, revocation,
 | `401` | No `Authorization` header (`Not authenticated`), an invalid signature (`認證權杖無效：驗證失敗`), or not an access token (`權杖類型無效`, "invalid token type") |
 
 > [!NOTE]
-> The revocation list lives in the backend process's memory (at most 100,000 entries; when full, the entries expiring soonest are evicted first). It is cleared when the backend restarts, and unexpired tokens become valid again. Invalidation caused by a password change is checked against `tokens_valid_after` in the database and survives restarts.
+> The revocation list is stored in the database's `revoked_tokens` table (only each token's SHA-256 hash and expiry; expired rows are deleted whenever a new one is written), so it survives restarts and every backend process shares it. Invalidation caused by a password change is checked against `tokens_valid_after`.
 
 ## POST /api/auth/validate-token
 

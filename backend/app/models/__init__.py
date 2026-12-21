@@ -29,6 +29,10 @@ class User(Base):
     tokens_valid_after = Column(DateTime, nullable=False)
     
     conversations = relationship("Conversation", back_populates="user")
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+    token_hash = Column(String(64), primary_key=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
 class Conversation(Base):
     __tablename__ = "conversations"
     

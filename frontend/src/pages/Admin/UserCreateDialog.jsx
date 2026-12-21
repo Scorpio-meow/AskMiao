@@ -4,7 +4,7 @@ import { Alert, Button, Dialog, DialogActions, DialogContent, DialogForm, Dialog
 import { requestErrorMessage } from '../../components/LlmConnections/requestErrorMessage';
 import styles from '../AdminDashboard.module.css';
 const EMPTY_FORM = { username: '', email: '', password: '', confirmPassword: '', is_admin: false };
-export const PASSWORD_HINT = '至少 8 個字元，需包含大寫字母、小寫字母和數字';
+export const PASSWORD_HINT = '至少 8 個字元，不能是常見密碼';
 export default function UserCreateDialog({ onClose, onSaved }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [showPassword, setShowPassword] = useState(false);

@@ -6,7 +6,7 @@ import time
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import quote
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from app.models.database import get_db
 from app.models import (
@@ -18,6 +18,7 @@ from app.models import (
     OAUTH2_CLIENT_CREDENTIALS,
     ToolTestRequest,
 )
+from app.core.audit import changed_columns, column_values
 from app.core.jwt_auth import get_current_admin_user
 from app.core.limits import MAX_TOOL_NAME_CHARS
 from app.core.ssrf_protection import DnsPool, SSRFProtectionError, SSRFSafeTransport, same_origin, send_following_redirects
@@ -36,6 +37,7 @@ from app.services.api_tool_request import (
 )
 from app.rag.tool_approval import SAFE_HTTP_METHODS, default_requires_approval
 from app.core.error_response import SafeClientError, log_and_get_error_id, format_client_error, format_ssrf_rejection
+from app.core.security_logging import log_security_event
 from app.core.tool_secrets import (
     NON_SECRET_HEADER_NAMES,
     decrypt_for_display,
@@ -48,6 +50,12 @@ from app.core.tool_secrets import (
 )
 logger = logging.getLogger(__name__)
 router = APIRouter()
+API_TOOL_SECRET_COLUMNS = frozenset({"headers", "auth_config"})
+def _log_tool_updated(request: Request, current_user: dict, tool: CustomApiTool, changed: List[str]) -> None:
+    log_security_event("ADMIN_API_TOOL_UPDATED", request=request, user_id=current_user["user_id"], details={
+        "tool_id": tool.id, "tool": tool.name, "changed": changed,
+        "is_enabled": bool(tool.is_enabled), "requires_approval": bool(tool.requires_approval),
+    })
 def _serialize_tool_model(tool: CustomApiTool) -> Dict[str, Any]:
     headers = decrypt_json(tool.headers)
     auth_config = decrypt_json(tool.auth_config)
@@ -509,6 +517,7 @@ def _import_requires_approval(item) -> bool:
 @router.post("/import")
 async def import_openapi_tools(
     import_data: OpenApiImportRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -577,6 +586,9 @@ async def import_openapi_tools(
             db.add(new_tool)
             imported_count += 1
     db.commit()
+    log_security_event("ADMIN_API_TOOLS_IMPORTED", request=request, user_id=current_user["user_id"], details={
+        "imported": imported_count, "updated": updated_count, "tools": [item.name for item in import_data.tools],
+    })
     return {
         "status": "success",
         "message": f"成功匯入 {imported_count} 個新工具，更新 {updated_count} 個既有工具。",
@@ -613,6 +625,7 @@ async def get_all_api_tools(
 @router.post("")
 async def create_api_tool(
     tool_data: CustomApiToolCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -653,6 +666,10 @@ async def create_api_tool(
     db.add(new_tool)
     db.commit()
     db.refresh(new_tool)
+    log_security_event("ADMIN_API_TOOL_CREATED", request=request, user_id=current_user["user_id"], details={
+        "tool_id": new_tool.id, "tool": new_tool.name, "method": new_tool.method,
+        "is_enabled": bool(new_tool.is_enabled), "requires_approval": bool(new_tool.requires_approval),
+    })
     return {
         "status": "success",
         "message": "自訂 API 工具建立成功",
@@ -675,12 +692,14 @@ async def get_api_tool_detail(
 async def update_api_tool(
     tool_id: int,
     tool_data: CustomApiToolUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     tool = db.query(CustomApiTool).filter(CustomApiTool.id == tool_id).first()
     if not tool:
         raise HTTPException(status_code=404, detail="找不到該自訂 API 工具")
+    before = column_values(tool, API_TOOL_SECRET_COLUMNS)
     if tool_data.display_name is not None:
         tool.display_name = tool_data.display_name
     if tool_data.description is not None:
@@ -724,6 +743,9 @@ async def update_api_tool(
         tool.timeout = tool_data.timeout
     db.commit()
     db.refresh(tool)
+    changed = changed_columns(before, tool, API_TOOL_SECRET_COLUMNS)
+    if changed:
+        _log_tool_updated(request, current_user, tool, changed)
     return {
         "status": "success",
         "message": "自訂 API 工具更新成功",
@@ -732,6 +754,7 @@ async def update_api_tool(
 @router.patch("/{tool_id}/toggle")
 async def toggle_api_tool(
     tool_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -741,6 +764,7 @@ async def toggle_api_tool(
     tool.is_enabled = not tool.is_enabled
     db.commit()
     db.refresh(tool)
+    _log_tool_updated(request, current_user, tool, ["is_enabled"])
     return {
         "status": "success",
         "is_enabled": tool.is_enabled,
@@ -749,14 +773,19 @@ async def toggle_api_tool(
 @router.delete("/{tool_id}")
 async def delete_api_tool(
     tool_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     tool = db.query(CustomApiTool).filter(CustomApiTool.id == tool_id).first()
     if not tool:
         raise HTTPException(status_code=404, detail="找不到該自訂 API 工具")
+    name = tool.name
     db.delete(tool)
     db.commit()
+    log_security_event("ADMIN_API_TOOL_DELETED", request=request, user_id=current_user["user_id"], details={
+        "tool_id": tool_id, "tool": name,
+    })
     return {
         "status": "success",
         "message": "自訂 API 工具已成功刪除"

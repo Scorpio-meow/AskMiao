@@ -14,9 +14,8 @@ from app.core.cache import cache_response, invalidate_cache
 from app.core.security_logging import log_security_event
 from app.services.agent_instructions import delete_user_instructions, get_instructions, set_instructions
 from app.services.conversation_files import delete_files_for_conversations
-from app.services.document_removal import remove_document
 from app.services.llm_connections import remove_user_connections, set_user_shared_access, user_connection_access
-from app.api.documents import DOCUMENT_LIST_COLUMNS
+from app.api.documents import DOCUMENT_LIST_COLUMNS, delete_document_and_log
 from app.schemas.auth import UserProfile, validate_username
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
@@ -236,13 +235,14 @@ def get_documents(
 @router.delete("/documents/{document_id}")
 async def delete_document(
     document_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     document = db.query(Document).filter(Document.id == document_id).first()
     if not document:
         raise HTTPException(status_code=404, detail="文件不存在")
-    await remove_document(db, document)
+    await delete_document_and_log(db, document, request, current_user)
     return {"message": "文件刪除成功"}
 @router.put("/users/{user_id}", response_model=AdminUserUpdateResponse)
 async def update_user(

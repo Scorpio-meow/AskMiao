@@ -76,7 +76,7 @@ def docx_bytes(text):
 async def upload(session_factory, *files):
     with session_factory() as db:
         response = await documents_api.upload_document(
-            file=list(files), db=db, user_id=1, current_user={"username": "admin"}
+            file=list(files), request=None, db=db, user_id=1, current_user={"user_id": 1, "username": "admin"}
         )
     return response["results"]
 def stored_documents(session_factory):
@@ -94,7 +94,7 @@ async def test_delete_endpoints_remove_upload_file(delete_endpoint, served_rag, 
     add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
     add_indexed_document(served_rag, session_factory, 2, "leave.txt", LEAVE)
     with session_factory() as db:
-        await delete_endpoint(1, db=db, current_user={"username": "admin"})
+        await delete_endpoint(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
     assert [path.name for path in upload_dir.iterdir()] == ["leave.txt"]
     assert [doc_id for doc_id, _, _ in stored_documents(session_factory)] == [2]
     assert bm25_sources(served_rag, "approval") == []
@@ -105,12 +105,17 @@ async def test_delete_endpoint_fails_when_index_removal_fails(served_rag, make_r
     add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
     def locked_writer(index):
         raise OSError("bm25 index is locked")
+    events = []
+    monkeypatch.setattr(documents_api, "log_security_event", lambda event, **kwargs: events.append((event, kwargs)))
     with monkeypatch.context() as patched:
         patched.setattr(bm25_store_module, "AsyncWriter", locked_writer)
         patched.setattr(bm25_store_module.time, "sleep", lambda seconds: None)
         with session_factory() as db:
             with pytest.raises(OSError, match="bm25 index is locked"):
-                await documents_api.delete_document(1, db=db, current_user={"username": "admin"})
+                await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert [(event, kwargs["severity"], kwargs["details"]["error"]) for event, kwargs in events] == [
+        ("ADMIN_DOCUMENT_DELETE_FAILED", "WARNING", "OSError")
+    ]
     assert stored_documents(session_factory) == []
     assert list(upload_dir.iterdir()) == []
     served_rag.bm25_store.bm25_searcher.close()
@@ -148,11 +153,14 @@ async def test_upload_failure_after_commit_removes_row_chunks_and_upload_file(
         index_documents(docs)
         raise RuntimeError("index save failed")
     monkeypatch.setattr(served_rag, "add_documents", index_then_fail)
+    events = []
+    monkeypatch.setattr(documents_api, "log_security_event", lambda event, **kwargs: events.append(event))
     with session_factory() as db:
         response = await documents_api.upload_document(
-            file=[text_upload("overtime.txt", OVERTIME)], db=db, user_id=1, current_user={"username": "admin"}
+            file=[text_upload("overtime.txt", OVERTIME)], request=None, db=db, user_id=1, current_user={"user_id": 1, "username": "admin"}
         )
     assert [(item["status"], item["http_status"]) for item in response["results"]] == [("failed", 500)]
+    assert events == []
     assert list(upload_dir.iterdir()) == []
     assert stored_documents(session_factory) == []
     with session_factory() as session:
@@ -169,12 +177,15 @@ async def test_upload_failure_keeps_upload_file_of_earlier_document(
             raise RuntimeError("validator crashed")
         return validate_file_type(content_type, filename)
     monkeypatch.setattr(documents_api.DocumentProcessor, "validate_file_type", validate_or_crash)
+    events = []
+    monkeypatch.setattr(documents_api, "log_security_event", lambda event, **kwargs: events.append((event, kwargs["details"]["filename"])))
     with session_factory() as db:
         response = await documents_api.upload_document(
             file=[text_upload("overtime.txt", OVERTIME), text_upload("broken.txt", LEAVE)],
-            db=db, user_id=1, current_user={"username": "admin"},
+            request=None, db=db, user_id=1, current_user={"user_id": 1, "username": "admin"},
         )
     assert [(item["status"], item["http_status"]) for item in response["results"]] == [("success", 201), ("failed", 500)]
+    assert events == [("ADMIN_DOCUMENT_UPLOADED", "overtime.txt")]
     assert [path.name for path in upload_dir.iterdir()] == ["overtime.txt"]
     assert [(filename, is_processed) for _, filename, is_processed in stored_documents(session_factory)] == [
         ("overtime.txt", True)
