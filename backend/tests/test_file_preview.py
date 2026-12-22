@@ -119,19 +119,35 @@ def test_web_pages_open_only_through_a_short_lived_sandboxed_link(client, sessio
     http, current = client
     page = add(session_factory, "首頁.html", "<h1>首頁</h1><script>1</script>".encode())
     notes = add(session_factory, "筆記.md", b"# x")
-    assert http.post(f"/api/chat/files/{notes.id}/view-token").status_code == 400
-    token = http.post(f"/api/chat/files/{page.id}/view-token").json()["token"]
-    view = http.get(f"/api/chat/files/{page.id}/view", params={"token": token})
+    def open_page(run_scripts):
+        token = http.post(f"/api/chat/files/{page.id}/view-token", json={"run_scripts": run_scripts}).json()["token"]
+        return token, http.get(f"/api/chat/files/{page.id}/view", params={"token": token})
+    assert http.post(f"/api/chat/files/{notes.id}/view-token", json={"run_scripts": False}).status_code == 400
+    token, view = open_page(False)
     assert view.status_code == 200 and view.text == "<h1>首頁</h1><script>1</script>"
     policy = view.headers["content-security-policy"]
-    assert policy.startswith("sandbox allow-scripts; default-src 'none'") and "frame-ancestors 'self'" in policy
+    assert (view.headers["referrer-policy"], view.headers["x-dns-prefetch-control"]) == ("no-referrer", "off")
+    assert policy.startswith("sandbox; script-src 'none'; default-src 'none'") and "frame-ancestors 'self'" in policy
+    assert open_page(True)[1].headers["content-security-policy"].startswith("sandbox allow-scripts; script-src 'unsafe-inline'; default-src 'none'")
     assert "x-frame-options" not in view.headers
     assert http.get(f"/api/chat/files/{page.id}").headers["x-frame-options"] == "DENY"
     assert http.get(f"/api/chat/files/{notes.id}/view", params={"token": token}).status_code == 403
     assert http.get(f"/api/chat/files/{page.id}/view", params={"token": "forged"}).status_code == 403
-    assert http.get(f"/api/chat/files/{page.id}/view", params={"token": files.view_token(2, page.id)}).status_code == 404
+    assert http.get(f"/api/chat/files/{page.id}/view", params={"token": files.view_token(2, page.id, False)}).status_code == 404
     monkeypatch.setattr(files, "FILE_VIEW_TOKEN_SECONDS", -1)
     assert http.get(f"/api/chat/files/{page.id}/view", params={"token": token}).status_code == 403
+def test_web_page_previews_drop_the_tags_that_open_outside_connections():
+    page = (
+        b'<head><LINK\trel="preconnect" href="https://a.example"><link/rel=dns-prefetch href=//b.example><title>t</title></head>'
+        b'<iframe srcdoc="&lt;link rel=preconnect href=https://c.example&gt;"></iframe><IFrame src=https://d.example></IFRAME><frame src=//e.example>'
+    )
+    cleaned = file_preview.without_outside_connections(page).lower()
+    assert not any(tag in cleaned for tag in (b"<link", b"<iframe", b"</iframe", b"<frame"))
+    kept = b"<style>a{}</style><linked-list></linked-list><p>link iframe</p><frameset></frameset>"
+    assert file_preview.without_outside_connections(kept) == kept
+    assert file_preview.without_outside_connections("<p>中文</p>".encode("big5")) == "<p>中文</p>".encode("utf-8")
+    with pytest.raises(file_builders.ConversationFileError):
+        file_preview.without_outside_connections('<link rel="preconnect" href="https://a.example">'.encode("utf-16"))
 def test_knowledge_base_preview_is_admin_only_and_falls_back_to_stored_text(session_factory, tmp_path, monkeypatch):
     monkeypatch.setattr(documents_api, "UPLOAD_DIR", str(tmp_path))
     (tmp_path / "規章.pdf").write_bytes(file_builders.build_file(".pdf", {"content": MARKDOWN}))

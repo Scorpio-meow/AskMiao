@@ -512,6 +512,14 @@ describe('file preview', () => {
     expect(textOf(html)).toContain('載入網頁…');
     expect(textOf(renderPreview(page))).toContain('無法開啟網頁預覽');
   });
+  it('offers to run scripts only when the web page has some', () => {
+    const runButton = (text: string, truncated = false) =>
+      buttons(renderPreview({ type: 'html', text, truncated })).some((button) => button.text === '執行腳本');
+    expect(runButton('<h1>首頁</h1><p>JavaScript 教學</p>')).toBe(false);
+    expect(runButton('<script>draw()</script>')).toBe(true);
+    expect(runButton('<button onclick="next()">下一頁</button>')).toBe(true);
+    expect(runButton('<h1>首頁</h1>', true)).toBe(true);
+  });
   it('scales the desktop layout down to the panel width and leaves wide panels alone', () => {
     expect(desktopFrame(640, 400)).toEqual({ width: '1280px', height: '800px', transform: 'scale(0.5)' });
     expect(desktopFrame(1600, 900)).toBeUndefined();

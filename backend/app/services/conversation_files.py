@@ -1,6 +1,6 @@
 import asyncio
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, undefer
@@ -159,13 +159,13 @@ def delete_file(db: Session, file_id: int, user_id: int, conversation_id: Option
     db.delete(file)
     db.commit()
     return removed
-def view_token(user_id: int, file_id: int) -> str:
-    return seal({"purpose": VIEW_TOKEN_PURPOSE, "user_id": user_id, "file_id": file_id})
-def view_token_owner(token: str, file_id: int) -> Optional[int]:
+def view_token(user_id: int, file_id: int, run_scripts: bool) -> str:
+    return seal({"purpose": VIEW_TOKEN_PURPOSE, "user_id": user_id, "file_id": file_id, "run_scripts": run_scripts})
+def view_grant(token: str, file_id: int) -> Optional[Tuple[int, bool]]:
     payload = unseal(token, FILE_VIEW_TOKEN_SECONDS)
     if not payload or payload.get("purpose") != VIEW_TOKEN_PURPOSE or payload.get("file_id") != file_id:
         return None
-    return payload.get("user_id")
+    return payload["user_id"], payload.get("run_scripts") is True
 def delete_files_for_conversations(db: Session, conversation_ids: Iterable[int]) -> None:
     ids = list(conversation_ids)
     if ids:

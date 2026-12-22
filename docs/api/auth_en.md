@@ -98,7 +98,7 @@ Sign in with a username **or** an email address.
 
 ## POST /api/auth/refresh
 
-Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub` (the account must exist and be active, and the token must not be older than `tokens_valid_after`), and the used refresh token is revoked immediately, so reusing it returns `401` (if the same token is sent twice at once, only one request succeeds).
+Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub` (the account must exist and be active, and the token must not be older than `tokens_valid_after`), and the used refresh token is revoked immediately, so reusing it returns `401` (if the same token is sent twice at once, only one request succeeds) and writes `REFRESH_TOKEN_REUSED` to the security log. The event can mean a leaked token, or just two tabs refreshing at the same time.
 
 **Response**: `200 OK`
 

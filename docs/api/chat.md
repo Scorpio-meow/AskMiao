@@ -391,19 +391,24 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 
 ## POST /api/chat/files/{file_id}/view-token
 
-為自己的網頁檔（`.html`、`.htm`）取得預覽用的短效權杖，回應為 `{"token": "…", "expires_in": 300}`。其他格式回傳 `400` `只有網頁檔（.html）可以預覽成網頁`。權杖以 `TOOL_SECRETS_KEY` 加密，只對這個檔案與這位使用者有效，5 分鐘後失效。
+為自己的網頁檔（`.html`、`.htm`）取得預覽用的短效權杖。
+
+**請求主體**：`{"run_scripts": false}`，必填；`true` 時以這個權杖開啟的網頁可以執行腳本，缺少時回傳 `422`
+
+回應為 `{"token": "…", "expires_in": 300}`。其他格式回傳 `400` `只有網頁檔（.html）可以預覽成網頁`。權杖以 `TOOL_SECRETS_KEY` 加密，只對這個檔案與這位使用者有效，5 分鐘後失效。
 
 ## GET /api/chat/files/{file_id}/view
 
-以 `?token=` 開啟網頁檔，給前端的 `<iframe sandbox="allow-scripts">` 使用，不需要 `Authorization` 標頭。權杖無效、過期、不是這個檔案或帳號已停用時回傳 `403` `預覽連結無效或已過期，請重新開啟預覽`。回應為 `text/html`，並帶：
+以 `?token=` 開啟網頁檔，給前端的 `<iframe>` 使用（`sandbox` 屬性平時為空，允許腳本時為 `allow-scripts`），不需要 `Authorization` 標頭。權杖無效、過期、不是這個檔案或帳號已停用時回傳 `403` `預覽連結無效或已過期，請重新開啟預覽`，無法辨識文字編碼時回傳 `400`。回應為 `text/html`，一律轉成 UTF-8，其中的 `<link>`、`<iframe>` 與 `<frame>` 換成沒有作用的標籤，並帶：
 
 | 標頭 | 值 |
 |---|---|
-| `Content-Security-Policy` | `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' <ALLOWED_ORIGINS>` |
+| `Content-Security-Policy` | `sandbox; script-src 'none'; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' <ALLOWED_ORIGINS>`；權杖允許腳本時，開頭改為 `sandbox allow-scripts; script-src 'unsafe-inline'` |
 | `Cache-Control` | `private, no-store` |
 | `Referrer-Policy` | `no-referrer` |
+| `X-DNS-Prefetch-Control` | `off` |
 
-網頁在獨立的 opaque origin 中執行：腳本可以運作，但讀不到 AskMiao 的 Cookie 與 `localStorage`，也不能連線、送出表單或載入外部資源。這個回應有 `frame-ancestors`，因此不帶 `X-Frame-Options: DENY`；其他回應照常帶。
+網頁在獨立的 opaque origin 中顯示，讀不到 AskMiao 的 Cookie 與 `localStorage`，也不能送出表單或載入外部資源。允許腳本時，CSP 擋得住 `fetch` 等連線，但擋不住 WebRTC，網頁仍可能把自己的內容傳到外部。這個回應有 `frame-ancestors`，因此不帶 `X-Frame-Options: DENY`；其他回應照常帶。
 
 ## POST /api/chat/questions/{question_id}
 

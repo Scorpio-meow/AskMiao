@@ -64,7 +64,7 @@ BACKEND_MEMORY_LIMIT=6g \
 
 `gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`，以及上表的五個值。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
 
-這份檔案同時是 compose 的變數來源與後端容器的環境變數。其他設定（例如 `MAX_FILE_SIZE_MB`、`ALLOW_REGISTRATION`）可以直接編輯 `deploy/.env`，各項說明見 [設定參考](configuration.md)。
+這份檔案同時是 compose 的變數來源與後端容器的環境變數；後端用不到的 `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD` 與 `SEARXNG_SECRET` 在後端容器中會被設為空值。其他設定（例如 `MAX_FILE_SIZE_MB`、`ALLOW_REGISTRATION`）可以直接編輯 `deploy/.env`，各項說明見 [設定參考](configuration.md)。
 
 > [!IMPORTANT]
 > 請把 `deploy/.env` 與資料庫備份分開、妥善保存。`TOOL_SECRETS_KEY` 遺失或更換後，已儲存的自訂 API 工具、MCP 伺服器憑證與 API 連線金鑰都無法解密，需要重新輸入。

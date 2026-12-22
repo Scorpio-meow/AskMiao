@@ -44,7 +44,9 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [backend/app/core/limits.py](backend/app/core/limits.py): resource limit constants and `ExtractionLimits` (one parsing budget for admin uploads, one for chat attachments); [backend/app/core/body_limit.py](backend/app/core/body_limit.py): request body limit middleware
 - [backend/app/core/html_text.py](backend/app/core/html_text.py): linear-time HTML text extraction
 - [backend/app/core/error_response.py](backend/app/core/error_response.py): client-facing error codes and `SafeClientError`
-- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): two-layer log redaction
+- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): two-layer log redaction, control character escapes, and stack trace prefixes
+- [backend/app/core/untrusted_text.py](backend/app/core/untrusted_text.py): prepares tool results, attachments, and the knowledge-base catalog before they reach the model (hidden characters, forged markers, model role tokens)
+- [backend/app/core/personal_llm_transport.py](backend/app/core/personal_llm_transport.py): size and time limits for replies on non-admins' personal LLM connections
 - [backend/app/services/mcp_service.py](backend/app/services/mcp_service.py): MCP stdio / HTTP clients, `build_stdio_env`, `INHERITED_ENV_VARS`, built-in presets, and subprocess tree termination
 - [backend/app/models/database.py](backend/app/models/database.py): the engine and `upgrade_schema()` (adds and backfills columns on existing tables, then encrypts plaintext tool credentials)
 - [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0 and OpenAPI 3.0–3.2 parsing and tool name generation; `openapi_documents.py` (loading, external `$ref`, YAML aliases rejected), `openapi_schema.py` (schema normalization), `openapi_overlay.py` (Overlays), `jsonpath.py` (RFC 9535), `arazzo.py` (Arazzo workflow import and execution), `api_tool_request.py` (style-aware parameter and body serialization)

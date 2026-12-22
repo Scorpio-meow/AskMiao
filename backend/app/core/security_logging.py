@@ -12,13 +12,17 @@ from app.core.limits import LOG_FILE_BACKUP_COUNT, LOG_FILE_MAX_BYTES, MAX_LOG_F
 from app.core.request_context import current_request_id
 LOG_FORMAT = '%(asctime)s - %(name)s - %(levelname)s - [%(request_id)s] %(message)s'
 LOG_DATE_FORMAT = '%Y-%m-%d %H:%M:%S'
+CONTROL_CHARACTER_ESCAPES = {code: f"\\u{code:04x}" for code in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)}
+CONTROL_CHARACTER_ESCAPES.update({ord("\t"): "\\t", ord("\n"): "\\n", ord("\r"): "\\r"})
+TRACEBACK_LINE_PREFIX = "    | "
 class SingleLineMessageFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         if not hasattr(record, "request_id"):
             record.request_id = current_request_id()
-        return super().format(record)
+        message, *traceback_lines = super().format(record).split("\n")
+        return "\n".join([message, *(TRACEBACK_LINE_PREFIX + line.translate(CONTROL_CHARACTER_ESCAPES) for line in traceback_lines)])
     def formatMessage(self, record: logging.LogRecord) -> str:
-        return super().formatMessage(record).replace("\r", "\\r").replace("\n", "\\n")
+        return super().formatMessage(record).translate(CONTROL_CHARACTER_ESCAPES)
 def log_formatter() -> SingleLineMessageFormatter:
     return SingleLineMessageFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 def configure_log_handler(handler: logging.Handler) -> logging.Handler:

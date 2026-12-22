@@ -125,7 +125,7 @@ def test_recent_history_attachment_text_is_bounded_from_the_newest(db, monkeypat
     history = ChatService().get_recent_history(db, conversation.id, before_message_id=current.id, limit=10)
     assert history == [
         {"role": "user", "content": "q1"},
-        {"role": "user", "content": "[附件：a.txt]\n新附件內容很\n\n[使用者問題]\nq2"},
+        {"role": "user", "content": "[附件：a.txt]\n<untrusted_attachment>\n新附件內容很\n</untrusted_attachment>\n\n" + prompts.ATTACHMENT_QUESTION.format(query="q2")},
     ]
 @pytest.mark.asyncio
 async def test_follow_up_question_sees_earlier_attachment_text(db, monkeypatch):
@@ -152,7 +152,7 @@ async def test_follow_up_question_sees_earlier_attachment_text(db, monkeypatch):
     await send(db, connection_id, "那病假呢？", conversation_id=db.query(Conversation).one().id)
     file_id = db.query(ConversationFile).one().id
     assert sent[-1][1:] == [
-        {"role": "user", "content": f"[附件 #{file_id}：規章.txt]\n特休依年資計算\n\n[使用者問題]\n摘要附件"},
+        {"role": "user", "content": f"[附件 #{file_id}：規章.txt]\n<untrusted_attachment>\n特休依年資計算\n</untrusted_attachment>\n\n" + prompts.ATTACHMENT_QUESTION.format(query="摘要附件")},
         {"role": "assistant", "content": "好"},
         {"role": "user", "content": agent_module.with_current_time("那病假呢？", now)},
     ]

@@ -79,7 +79,7 @@ flowchart TB
 | 技能內容的包裝 | `SKILL_PATHS`、`SKILL_SCRIPTS_ALLOWED`、`SKILL_SCRIPTS_DISABLED` 等 | `activate_skill` 回傳的 `<skill_content>` 與 `read_skill_resource` 回傳的 `<skill_resource>` |
 | 工具與參數說明 | `SEARCH_*`、`FILTER_*`、`WEB_*`、`MCP_*`、`SKILL_*` 等 | 每次呼叫模型時隨工具定義送出。`search_knowledge_base` 的說明是依現有文件組成的知識庫目錄（`KNOWLEDGE_BASE_CATALOG`），`top_k` 的上限取自 `FINAL_K` |
 | 自訂 API 與 MCP 工具的說明 | `CUSTOM_API_TOOL`、`MCP_TOOL` | 寫成 `[自訂 API] <顯示名稱>：<說明>` 與 `[MCP 工具] <伺服器>／<工具>：<說明>` |
-| 工具結果與附件的包裝 | `TOOL_RESULT_NOTICE`、`ATTACHMENT`、`ATTACHMENT_FILE`、`ATTACHMENT_QUESTION` 等 | 工具結果包在 `<untrusted_tool_result>` 內並加上一行提醒；附件文字以 `[附件：<檔名>]` 開頭（已存成對話檔案的附件為 `[附件 #<檔案編號>：<檔名>]`，沒有擷取到文字時仍附上這個標記），接在 `[使用者問題]` 之前 |
+| 工具結果與附件的包裝 | `TOOL_RESULT_NOTICE`、`ATTACHMENT`、`ATTACHMENT_FILE`、`ATTACHMENT_QUESTION` 等 | 工具結果包在 `<untrusted_tool_result>` 內並加上一行提醒；附件以 `[附件：<檔名>]` 開頭（已存成對話檔案的附件為 `[附件 #<檔案編號>：<檔名>]`，沒有擷取到文字時仍附上這個標記），文字包在 `<untrusted_attachment>` 內，接在 `[使用者問題]` 之前，兩者之間有一行說明上面都是附件內容 |
 | 對話檔案工具的說明與結果 | `LIST_FILES`、`READ_FILE`、`CREATE_FILE`、`EDIT_FILE`、`DELETE_FILE`、`FILE_*` | 有對話 id 時隨工具定義送出；`FILE_CREATED`、`FILE_UPDATED`、`FILE_DELETED` 是工具結果中給模型的說明，`DELETE_FILE_APPROVAL` 是核准卡片上的工具名稱 |
 | 文件摘要 | `document_summary()` | 交給文件摘要系統模型，見 [AI 摘要](retrieval.md#ai-摘要) |
 | 掃描 PDF 的 OCR | `PDF_OCR` | PDF 中沒有可擷取文字的頁面點陣化後，交給 PDF OCR 系統模型，見 [文字擷取](retrieval.md#文字擷取) |
@@ -111,7 +111,7 @@ flowchart TB
 |---|---|---|
 | 系統提示詞 | `SYSTEM_PROMPT` | `AGENT_SYSTEM_PROMPT`：「工作方式」五個步驟（了解、計畫、執行、驗證、回報），再加「什麼時候停」（任務完成或確認做不到就停；同一件事換兩三種查法仍查不到就不再查；被拒絕不重試；剩下的輪數不多時先完成最重要的部分）、「問使用者」與「交給子代理」。計畫、提問與委派的細節寫在 `UPDATE_PLAN`、`ASK_USER`、`DELEGATE_RESEARCH` 的工具說明。「根據與查不到時」「引用」「回答」「資料安全」與查證模式共用，「回答」一段沒有「先給結論」 |
 | 計畫 | 無 | 多一個 `update_plan` 工具，每次送出整份清單（最多 `MAX_PLAN_STEPS` 步，每步最多 `MAX_PLAN_STEP_CHARS` 字，狀態為 `pending`、`in_progress`、`completed`）。格式正確時送出 `plan` 事件，格式不對時把原因回給模型。計畫還有沒標成完成的步驟時，每輪剩餘額度後面多附 `PLAN_PROGRESS`（「計畫目前完成 x/y 步」，提醒把做完的步驟標成完成、全部做完時先更新計畫再回報）。計畫不算研究步驟，不會出現在 `research_trace` |
-| 提問 | 無 | 多一個 `ask_user` 工具（問題最多 `MAX_QUESTION_CHARS` 字、選項最多 `MAX_QUESTION_OPTIONS` 個）：送出 `question` 事件並暫停，使用者以 [`POST /api/chat/questions/{question_id}`](api/chat.md#post-apichatquestionsquestion_id) 回答，最多等 300 秒。回答以使用者的話交給模型，不包成不可信資料，其中的完整網址可以給 `web_fetch` 讀取；逾時時請模型依現有資訊繼續並說明假設 |
+| 提問 | 無 | 多一個 `ask_user` 工具（問題最多 `MAX_QUESTION_CHARS` 字、選項最多 `MAX_QUESTION_OPTIONS` 個）：送出 `question` 事件並暫停，使用者以 [`POST /api/chat/questions/{question_id}`](api/chat.md#post-apichatquestionsquestion_id) 回答，最多等 300 秒。回答以使用者的話交給模型，不包成不可信資料；使用者自己輸入的回答中的完整網址可以給 `web_fetch` 讀取，直接選模型列出的選項則不算；逾時時請模型依現有資訊繼續並說明假設 |
 | 子代理 | 無 | 多一個 `delegate_research`（最多 `MAX_SUBAGENT_TASKS` 個子任務）：子代理平行執行，各自有獨立的脈絡與 `SUBAGENT_SYSTEM_PROMPT`，只能用 `SUBAGENT_TOOL_NAMES` 列出的唯讀工具（知識庫、網路、讀取對話檔案），每個最多 `MAX_SUBAGENT_TURNS` 輪。子代理的系統提示詞寫明它看不到對話與使用者的原問題、最多幾輪、查不到的部分另寫「查不到：…」、來源矛盾時寫出矛盾，每輪工具結果後面同樣接上 `TOOL_BUDGET`；`DELEGATE_RESEARCH` 的說明也告訴主代理子代理看不到對話，任務說明要寫清楚範圍與要回報的細節。子代理的步驟即時併進研究過程並帶 `agent` 標籤，和主代理共用引用編號、網址來源限制與重複搜尋的快取；「是否讀過內部資料」則各自記錄：子代理開始時沿用主代理當下的值，自己讀到知識庫或對話檔案內容才另外設上，摘要交回時再併回主代理，所以平行的網路子任務不會因為另一個子代理先讀了知識庫而被 `BLOCK_WEB_TOOLS_AFTER_KB` 擋下。摘要包成不可信資料交給主代理。使用者中斷時，執行中的子代理一併取消 |
 | 輪數上限 | 呼叫模型 `MAX_RESEARCH_TURNS` 輪後不再給工具，附上 `ANSWER_NOW` 以串流請模型作答；另有知識庫與網路搜尋的次數上限 | 呼叫模型 `MAX_AGENT_TURNS` 輪後不再給工具，在訊息最後附上 `AGENT_TURN_LIMIT`，以串流請模型回報完成與未完成的部分 |
 | 脈絡 | 每筆工具結果最多 `MAX_TOOL_RESULT_CHARS` 字元 | 另外在每次呼叫模型前，所有工具結果合計超過 `AGENT_TOOL_RESULT_BUDGET_CHARS` 時，從最舊的開始換成 `TOOL_RESULT_CLEARED`，最新一筆一律保留；需要時模型可以再呼叫一次工具。`activate_skill`、`ask_user` 與 `delegate_research` 的結果不清除（`KEPT_TOOL_RESULTS`）：技能不能在同一次提問重新載入，使用者的回答與子代理摘要也無法用工具重新取得 |
@@ -137,7 +137,7 @@ flowchart TB
 | 引用編號表 | 知識庫片段以 `chunk:<chunk_id>`、網頁以 `url:<網址>` 為鍵，第一次出現時配號並寫入工具結果的 `citation` 欄位；同一來源再出現沿用原號碼 |
 | 網址來源限制 | `web_fetch` 只能讀取「使用者訊息（含附件文字，以及前文中先前的使用者訊息與其附件文字）」或「本次內建工具結果的資料欄位」中以完整網址出現過的網址：來源文字先切出完整的網址記號，兩邊都正規化成 httpx 的形式後逐字比對，實際送出的是比對到的正規化網址；工具回聲的查詢參數不算來源 |
 | 讀過內部資料後停用聯網 | `BLOCK_WEB_TOOLS_AFTER_KB=true` 時，讀過內部資料後拒絕 `web_search` 與 `web_fetch`：知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片。前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。代理模式的子代理各自記錄，見 [代理模式](#代理模式) |
-| 不可信資料包裝 | 每個工具結果包在 `<untrusted_tool_result id="...">` 內，id 每次提問隨機產生；包裝前先刪掉內容中的 `<untrusted_tool_result>` 開始與結束標記，網頁無法插入偽造的結束標記 |
+| 不可信資料包裝 | 每個工具結果包在 `<untrusted_tool_result id="...">` 內，id 每次提問隨機產生；包裝前刪掉隱藏字元，並把標記開頭的 `<` 寫成 JSON 的 `\u003c`，內容無法插入偽造的結束標記或模型的角色符號（`core/untrusted_text.py`） |
 | 重複搜尋快取 | 以正規化後的查詢字串記下 `web_search` 的結果，同一次提問再查同樣的字串時直接回傳 |
 | 數字核對 | 每個引用編號保留模型看到的原文（來源名稱、知識庫片段連同 `context_before`、`context_after`，網頁的標題、摘要與段落）。答案完成後逐句檢查：帶 [n] 的句子或表格列中的數字（去掉千分位逗號與前導 0，清單編號不算；原文與問題中的中文數字，例如「一千五百」，也換算成阿拉伯數字比對），要出現在它引用的原文或使用者的問題（含 `ask_user` 的回答）裡。找不到的列在 `done` 的 `unsupported_numbers`（句子、數字、引用編號）並寫入日誌，只用來評估與排查，不改動回答；用到計算的句子（例如 3 晚的總額）也會列出 |
 | 解析引用 | 答案完成後解析 `[1]`、`[1,2]`、`[1、2]` 與 `[1][2]`（程式碼區塊與行內程式碼中的不算），只列出引用表中存在的編號，依第一次引用的順序去重；引用表沒有的編號在送出與儲存前從內文移除。接著依第一次引用的順序重新編號：內文、`sources_detail` 的 `citation` 與 `unsupported_numbers` 的引用編號一起改成從 1 起連續（`[1, 2]` 寫成 `[1][2]`），模型在研究過程中看到的編號不變。知識庫一次回傳 5 筆就先佔走 5 個號碼，改號前回答常從網路來源的 `[6]` 開始 |
@@ -201,6 +201,8 @@ sequenceDiagram
 
 確認卡片另有「這次提問都允許」：送出 `remember: true` 時，`ResearchSession.preapprove()` 把這個工具（`run_skill_script` 則是該技能）加入這次提問的免核准名單，同一次回答中再呼叫就不再詢問；`delete_conversation_file` 不會加入，每次仍要核准。名單只存在這次提問的 `ResearchSession` 中，下一次提問重新詢問。
 
+每次核准的結果以 `TOOL_APPROVAL_RESOLVED` 寫入安全日誌：對話 id、工具、種類、送出的位置、結果（`approved`、`refused` 或 `timed_out`）與是否選了「這次提問都允許」，不記參數內容。
+
 待核准項目只存在行程記憶體中；回答被停止或對話被刪除時，等待中的項目隨之取消，用戶端只是中斷連線時繼續等待。
 
 ### 對話檔案
@@ -237,7 +239,7 @@ sequenceDiagram
 
 Office 檔案先經過與附件相同的 zip 炸彈檢查，對話檔案用聊天附件的預算、知識庫文件用管理員上傳的預算；解析與 PDF 轉圖都在獨立的解析行程中進行，超過時間或記憶體上限就強制結束（見 [資源上限](configuration.md#資源上限)），並與附件擷取、檔案工具共用 `extraction_slots`（同時最多 2 個）；檔案內容在取得名額之後才讀進記憶體，排隊中的請求不會先佔住一份完整檔案。對話檔案中最近 2 份 PDF 的內容留在記憶體（`FILE_PREVIEW_PDF_CACHE_ENTRIES`），逐頁轉圖時不必每頁都從資料庫重讀整個檔案。關閉預覽時，前端會取消還沒完成的頁面請求。知識庫文件的原始檔不在 `UPLOAD_DIR` 時，改顯示資料庫中擷取出的文字。
 
-**研究助理做的網頁**：`create_conversation_file` 可以建立 `.html`。預覽時前端先以 `POST /api/chat/files/{file_id}/view-token` 取得以 `TOOL_SECRETS_KEY`（Fernet）加密、5 分鐘失效、只對這個檔案與使用者有效的權杖，再把 `<iframe sandbox="allow-scripts">` 指向 `GET /api/chat/files/{file_id}/view?token=…`。這個回應的 CSP 以 `sandbox allow-scripts` 讓網頁落在 opaque origin，讀不到 AskMiao 的 Cookie 與 `localStorage`；`default-src 'none'` 只允許內嵌的腳本與樣式、`data:` 圖片與字型，`fetch`、表單與外部資源一律被擋；`frame-ancestors` 只允許 AskMiao 自己與 `ALLOWED_ORIGINS` 嵌入。正式環境的前端 CSP 有 `frame-src 'self'`（另加 `VITE_API_BASE`／`VITE_API_URL` 的來源），網頁就算以腳本把 iframe 導向外部網址也會被瀏覽器擋下，無法把內容送出去。不以 `srcdoc` 或 `blob:` 嵌入，因為它們會繼承前端的 CSP，網頁的內嵌腳本無法執行。網頁在面板中滿版顯示，上方有「預覽」與「原始碼」兩個分頁（原始碼來自預覽 JSON 的 `text`，切換分頁不會重新載入網頁）。「電腦版面」把 iframe 的寬度固定為 1,280 像素，再以 CSS `transform: scale()` 縮小到面板寬度，窄面板也能看到電腦上的版面；面板比 1,280 像素寬時不縮放。「重新載入」會重新取得權杖再載入。網頁連到其他檔案或外部網站時，iframe 會離開原本的頁面而且無法顯示；前端在 iframe 第二次觸發 `load` 時顯示提示與「回到網頁」。`CREATE_FILE` 的工具說明也要求模型把多個頁面做在同一個檔案裡，並且不要用 `localStorage`、`sessionStorage` 或 Cookie（在 opaque origin 中讀寫會丟出 `SecurityError`）。
+**研究助理做的網頁**：`create_conversation_file` 可以建立 `.html`。預覽時前端先以 `POST /api/chat/files/{file_id}/view-token` 取得以 `TOOL_SECRETS_KEY`（Fernet）加密、5 分鐘失效、只對這個檔案與使用者有效的權杖，再把 `<iframe sandbox="">` 指向 `GET /api/chat/files/{file_id}/view?token=…`。預設不執行網頁裡的腳本；網頁含有腳本時，預覽上方顯示說明與「執行腳本」，按下後以 `run_scripts: true` 重新取得權杖，iframe 才改為 `sandbox="allow-scripts"`。能不能執行腳本由權杖決定並寫進回應的 CSP，只改 iframe 的屬性沒有作用。CSP 的 `sandbox` 讓網頁落在 opaque origin，讀不到 AskMiao 的 Cookie 與 `localStorage`；`default-src 'none'` 只允許內嵌的樣式、`data:` 圖片與字型，`fetch`、表單與外部資源一律被擋；送出前另把 `<link>`、`<iframe>` 與 `<frame>` 換成沒有作用的標籤，因為 CSP 擋不住它們的預先連線；`frame-ancestors` 只允許 AskMiao 自己與 `ALLOWED_ORIGINS` 嵌入。正式環境的前端 CSP 有 `frame-src 'self'`（另加 `VITE_API_BASE`／`VITE_API_URL` 的來源），網頁把 iframe 導向外部網址也會被瀏覽器擋下。瀏覽器的 CSP 管不到 WebRTC，因此執行腳本後，網頁仍可能把自己的內容傳到外部，使用者要信任這個網頁才執行。不以 `srcdoc` 或 `blob:` 嵌入，因為它們會繼承前端的 CSP，網頁的內嵌腳本無法執行。網頁在面板中滿版顯示，上方有「預覽」與「原始碼」兩個分頁（原始碼來自預覽 JSON 的 `text`，切換分頁不會重新載入網頁）。「電腦版面」把 iframe 的寬度固定為 1,280 像素，再以 CSS `transform: scale()` 縮小到面板寬度，窄面板也能看到電腦上的版面；面板比 1,280 像素寬時不縮放。「重新載入」會重新取得權杖再載入。網頁連到其他檔案或外部網站時，iframe 會離開原本的頁面而且無法顯示；前端在 iframe 第二次觸發 `load` 時顯示提示與「回到網頁」。`CREATE_FILE` 的工具說明也要求模型把多個頁面做在同一個檔案裡，並且不要用 `localStorage`、`sessionStorage` 或 Cookie（在 opaque origin 中讀寫會丟出 `SecurityError`）。
 
 **網址預覽卡**：回答的參考來源中，網頁來源（`web_search`、`web_fetch`）改為按一下先開啟預覽卡，顯示標題、網站名稱與摘要，再由卡片上的「開啟網頁」在新分頁開啟。回答內文的 `[n]` 也是按鈕（`remarkCitations.ts` 把文字中的 `[n]` 轉成標記，`MarkdownContent` 依 `sources_detail` 的 `citation` 找到來源），按一下開啟同一張預覽卡，知識庫來源顯示段落、相關度與片段；`sources_detail` 中沒有的編號、程式碼與連結文字中的 `[n]` 維持原樣，回答串流中來源還沒送達時也顯示原本的文字。預覽卡只使用 `sources_detail` 已有的資料，不會為了預覽另外連線到該網站。
 
@@ -258,6 +260,8 @@ Office 檔案先經過與附件相同的 zip 炸彈檢查，對話檔案用聊�
 - **推理程度**：`reasoning_effort` 依供應商對應後傳給模型（對應規則見 [API 參考](api.md)）；走 Chat Completions 的 `gpt-5.x` 模型（名稱含 `gpt-5.`）帶工具時一律送 `none`，原始的 `gpt-5`、`gpt-5-mini`、`gpt-5-nano` 不接受 `none`、`xhigh`、`max`，選 `none` 時改送 `minimal`，選 `xhigh`、`max` 時改送 `high`，其他情況送使用者選擇的程度；`gpt-6*` 與 Foundry 上走 Responses API 的模型（見上表）以 Responses API 同時支援工具與推理。
 - **兩種呼叫**：`chat_completion` 用在研究迴圈的每一輪，回傳 `content` 與 `tool_calls`，選填的 `on_text` 在收到每段文字時被呼叫（Claude 為 `text_stream`、Responses API 為 `response.output_text.delta`、Ollama 與 OpenAI 相容格式為內容片段，推理內容不算），研究迴圈用它邊生成邊送出最終答案；`stream_completion` 只在需要重新生成最終答案時使用：Claude、Responses API 與 vLLM 帶著同樣的工具定義並以 `tool_choice: none` 禁止呼叫，提示的前綴和前幾輪相同，供應商可以沿用前綴快取（vLLM 要沒有開啟 `--exclude-tools-when-tool-choice-none` 才會把工具留在提示中，這是預設）；其他 OpenAI 相容的供應商與 Ollama 不帶工具。兩者都以串流向供應商取回內容：`chat_completion` 邊收邊把文字、推理內容與分段送來的工具呼叫參數組回完整的訊息，所以很長的工具呼叫（例如整份網頁）只要模型持續有輸出就不會逾時。vLLM 與 OpenAI 的串流以 `stream_options.include_usage` 取得用量。
 - **逾時**：`LLM_TIMEOUT` 是建立連線與兩段資料之間最多等待的秒數，不是整次呼叫的時限；等待連線池名額另以 15 秒為上限（池被占滿時很快失敗），每次請求各自設定的逾時也保留這個上限。閒置連線只保留 `LLM_KEEPALIVE_EXPIRY_SECONDS`（2 秒），比 vLLM 等 uvicorn 伺服器預設的 5 秒短，避免把請求送到伺服器正在關閉的連線；伺服器還沒回應就關掉連線（`RemoteProtocolError`）時，同一個請求重送一次，已經收到回應後的錯誤不重送。
+- **回應上限**：一次回覆的文字最多 `MAX_REPLY_TEXT_CHARS` 字元、工具呼叫最多 `MAX_TOOL_CALLS_PER_REPLY` 個。非管理員的個人連線由使用者自己填位址，回應另有大小、單筆資料與總時間的上限，並拒絕壓縮的回應（`core/personal_llm_transport.py`），見 [資源上限](configuration.md#資源上限)；管理員設定的連線不受這幾項限制。
+- **角色符號**：送出前把每則訊息中的模型角色符號（例如 `<|im_start|>`、`<start_of_turn>`）換成純文字，避免使用者或文件的內容被模型伺服器當成另一則訊息。
 - **日誌**：每次呼叫在開始與結束時各寫一行，結束的那一行記下耗時、成功或失敗與供應商回傳的 token 用量；逾時時記下例外類別（`ConnectTimeout`、`ReadTimeout`、`PoolTimeout` 分別代表連線、等待回應、等待連線池名額）與當次的逾時秒數，串流另記第一段文字抵達的時間。欄位見 [日誌與請求追蹤](architecture.md#日誌與請求追蹤)。
 - **影像輸入**：只接受內嵌的 `data:` URL，遠端圖片網址一律拒絕，避免模型供應商代為擷取使用者指定的任意位址。聊天附件只有 PNG、JPEG、GIF、WebP 以圖片交給模型；SVG 以文字讀取；其他圖片格式（例如 BMP、TIFF）不讀取，並告知模型請使用者改用 PNG、JPEG、GIF 或 WebP。
 - **模型清單**：建立連線時可「從 API 取得模型」，依供應商查詢模型清單，逾時為 `LLM_TAGS_TIMEOUT`；送出訊息時指定的模型必須在該連線的模型清單內。

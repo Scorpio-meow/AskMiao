@@ -44,7 +44,9 @@
 - [backend/app/core/limits.py](backend/app/core/limits.py): 資源上限常數與 `ExtractionLimits`（管理員上傳與聊天附件各一組解析預算）；[backend/app/core/body_limit.py](backend/app/core/body_limit.py): 請求本文上限中介層
 - [backend/app/core/html_text.py](backend/app/core/html_text.py): 線性時間的 HTML 文字抽取
 - [backend/app/core/error_response.py](backend/app/core/error_response.py): 對外錯誤代碼與 `SafeClientError`
-- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): 日誌雙層遮蔽
+- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): 日誌雙層遮蔽、控制字元跳脫與堆疊前綴
+- [backend/app/core/untrusted_text.py](backend/app/core/untrusted_text.py): 工具結果、附件與知識庫目錄交給模型前的處理（隱藏字元、偽造標記、模型角色符號）
+- [backend/app/core/personal_llm_transport.py](backend/app/core/personal_llm_transport.py): 非管理員個人 LLM 連線的回應大小與時間上限
 - [backend/app/services/mcp_service.py](backend/app/services/mcp_service.py): MCP stdio / HTTP 用戶端、`build_stdio_env`、`INHERITED_ENV_VARS`、內建範本與子行程樹終止
 - [backend/app/models/database.py](backend/app/models/database.py): 引擎與 `upgrade_schema()`（替既有資料表補欄位並回填，再加密明文的工具憑證）
 - [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0、OpenAPI 3.0～3.2 解析與工具名稱產生；`openapi_documents.py`（載入、外部 `$ref`、拒絕 YAML 別名）、`openapi_schema.py`（schema 正規化）、`openapi_overlay.py`（Overlay）、`jsonpath.py`（RFC 9535）、`arazzo.py`（Arazzo 工作流程匯入與執行）、`api_tool_request.py`（依 style 序列化參數與本文）

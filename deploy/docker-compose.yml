@@ -3,6 +3,8 @@ services:
   postgres:
     image: postgres:17.12
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: chatbot
       POSTGRES_USER: postgres
@@ -28,9 +30,17 @@ services:
       dockerfile: deploy/Dockerfile.backend
     restart: unless-stopped
     mem_limit: ${BACKEND_MEMORY_LIMIT:?BACKEND_MEMORY_LIMIT is required}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: .env
     environment:
       TZ: Asia/Taipei
+      POSTGRES_PASSWORD: ""
+      POSTGRES_APP_USER: ""
+      POSTGRES_APP_PASSWORD: ""
+      SEARXNG_SECRET: ""
     depends_on:
       postgres:
         condition: service_healthy
@@ -51,6 +61,8 @@ services:
   searxng:
     image: searxng/searxng:2026.12.3-44427d4a8
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET is required}
       TZ: Asia/Taipei
@@ -63,6 +75,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       backend:
         condition: service_healthy

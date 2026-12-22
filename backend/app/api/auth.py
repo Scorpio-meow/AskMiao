@@ -21,7 +21,7 @@ from app.core.jwt_auth import (
     create_token_pair, verify_refresh_token,
     get_current_active_user,
     validate_password_strength,
-    PasswordManager, TokenManager, revoke_token, resolve_token_user
+    PasswordManager, RevokedTokenError, TokenManager, revoke_token, resolve_token_user
 )
 from app.core.config import settings
 from app.core.limits import MAX_CONCURRENT_PASSWORD_HASHES
@@ -216,10 +216,7 @@ async def refresh_token(
         payload = verify_refresh_token(db, refresh_token_value)
         user = resolve_token_user(db, payload)
         if not revoke_token(db, refresh_token_value):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="權杖已被撤銷"
-            )
+            raise RevokedTokenError()
         tokens = create_token_pair({
             "user_id": user.id,
             "username": user.username,
@@ -238,6 +235,10 @@ async def refresh_token(
             refresh_token=""
         )
         
+    except RevokedTokenError:
+        owner = TokenManager.decode_token_ignoring_expiry(refresh_token_value)["sub"]
+        log_security_event("REFRESH_TOKEN_REUSED", request=request, user_id=int(owner), severity="WARNING")
+        raise
     except HTTPException:
         raise
     except Exception as e:

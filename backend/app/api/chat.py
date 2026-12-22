@@ -13,8 +13,8 @@ from app.services.conversation_files import (
     list_files,
     storage_lock,
     summary,
+    view_grant,
     view_token,
-    view_token_owner,
 )
 from app.core.rag_manager import get_rag_system
 from app.core.user_context import get_current_user_id
@@ -31,7 +31,7 @@ import json
 from app.core.config import settings
 from app.core.limits import CHAT_ATTACHMENT_EXTRACTION_LIMITS, CONVERSATION_BUSY_GRACE_SECONDS, FILE_VIEW_TOKEN_SECONDS, MAX_CONCURRENT_CHAT_STREAMS_PER_USER, MAX_QUESTION_ANSWER_CHARS
 from app.services.file_builders import extraction_slots
-from app.services.file_preview import HTML_EXTENSIONS, build_preview, recent_pdfs, render_pdf_page
+from app.services.file_preview import HTML_EXTENSIONS, build_preview, recent_pdfs, render_pdf_page, without_outside_connections
 from app.rag.tool_approval import approval_broker
 from app.services.llm_connections import chat_option, connections_for_user, resolve_chat_endpoint
 from app.services.agent_instructions import get_instructions, instructions_prompt, set_instructions
@@ -464,10 +464,11 @@ def _preview_bytes(file) -> bytes:
     if extension_of(file.filename) == ".pdf":
         return recent_pdfs.get((file.id, str(file.created_at)), lambda: file.data)
     return file.data
-def html_view_policy() -> str:
+def html_view_policy(run_scripts: bool) -> str:
     ancestors = " ".join(["'self'", *settings.allowed_origins_list])
+    scripts = "sandbox allow-scripts; script-src 'unsafe-inline'" if run_scripts else "sandbox; script-src 'none'"
     return (
-        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        f"{scripts}; default-src 'none'; style-src 'unsafe-inline'; "
         f"img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
     )
 @router.get("/files/{file_id}")
@@ -511,31 +512,40 @@ async def conversation_file_page(
         except ConversationFileError:
             raise HTTPException(status_code=404, detail="找不到這一頁")
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+class HtmlViewRequest(BaseModel):
+    run_scripts: bool
 @router.post("/files/{file_id}/view-token")
 def create_conversation_file_view_token(
     file_id: int,
+    view: HtmlViewRequest,
     db: Session = Depends(get_db),
     user_id: int = Depends(get_current_user_id)
 ):
     file = _owned_file(db, file_id, user_id, with_data=False)
     if extension_of(file.filename) not in HTML_EXTENSIONS:
         raise HTTPException(status_code=400, detail="只有網頁檔（.html）可以預覽成網頁")
-    return {"token": view_token(user_id, file.id), "expires_in": FILE_VIEW_TOKEN_SECONDS}
+    return {"token": view_token(user_id, file.id, view.run_scripts), "expires_in": FILE_VIEW_TOKEN_SECONDS}
 @router.get("/files/{file_id}/view")
 def view_conversation_file(file_id: int, token: str, db: Session = Depends(get_db)):
-    owner = view_token_owner(token, file_id)
-    if owner is None or not db.query(User.id).filter(User.id == owner, User.is_active.is_(True)).first():
+    grant = view_grant(token, file_id)
+    if grant is None or not db.query(User.id).filter(User.id == grant[0], User.is_active.is_(True)).first():
         raise HTTPException(status_code=403, detail="預覽連結無效或已過期，請重新開啟預覽")
+    owner, run_scripts = grant
     file = _owned_file(db, file_id, owner, with_data=True)
     if extension_of(file.filename) not in HTML_EXTENSIONS:
         raise HTTPException(status_code=404, detail="找不到這個檔案")
+    try:
+        page = without_outside_connections(file.data)
+    except ConversationFileError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return Response(
-        content=file.data,
+        content=page,
         media_type="text/html; charset=utf-8",
         headers={
-            "Content-Security-Policy": html_view_policy(),
+            "Content-Security-Policy": html_view_policy(run_scripts),
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
+            "X-DNS-Prefetch-Control": "off",
             "X-Content-Type-Options": "nosniff",
         },
     )

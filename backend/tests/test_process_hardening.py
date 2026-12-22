@@ -34,11 +34,14 @@ def test_log_messages_cannot_forge_extra_lines():
     record = logging.LogRecord("app", logging.INFO, __file__, 1, "model %s", ("gpt\n2026-10-31 - app - ERROR - forged",), None)
     assert formatter.format(record) == "INFO - model gpt\\n2026-10-31 - app - ERROR - forged"
     try:
-        raise ValueError("boom")
+        raise ValueError("boom\n2026-10-31 - app - ERROR - forged\r\x1b[2K\u2028x")
     except ValueError:
         record = logging.LogRecord("app", logging.ERROR, __file__, 1, "failed", (), sys.exc_info())
-    assert formatter.format(record).splitlines()[0] == "ERROR - failed"
-    assert "Traceback" in formatter.format(record)
+    first, *traceback_lines = formatter.format(record).splitlines()
+    assert first == "ERROR - failed"
+    assert traceback_lines[0] == "    | Traceback (most recent call last):"
+    assert all(line.startswith("    | ") for line in traceback_lines)
+    assert traceback_lines[-1] == "    | 2026-10-31 - app - ERROR - forged\\r\\u001b[2K\\u2028x"
 @pytest.mark.anyio
 async def test_password_hashing_runs_off_the_event_loop(monkeypatch):
     loop_thread = threading.get_ident()

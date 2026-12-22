@@ -205,7 +205,7 @@ Unexpected server exceptions **never** return exception messages or stack traces
 
 The `error_id` field appears only in the chat stream's `error` event (see [`POST /api/chat/send`](api/chat_en.md#post-apichatsend)), the `partial` response of [`GET /api/chat/tools`](api/chat_en.md#get-apichattools), and tool results (the `result` of [`POST /api/api-tools/{tool_id}/test`](api/api-tools_en.md#post-apiapi-toolstool_idtest) and [`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp_en.md#post-apimcpserversserver_idtoolstool_nametest), and the tool results the agent receives), with the same value as the code in the message.
 
-Responses carry an `X-Request-ID` header, and the chat stream's `error` event and the tool list's `partial` response also include the same `request_id`. Only the `500` for an uncaught exception has no `X-Request-ID`: Starlette's outermost `ServerErrorMiddleware` produces it without passing through the middleware that adds the header. Once the error code leads you to a log line, search for the request ID in that line's brackets to see the request's access entry and its model and tool calls (see [Architecture: logging](architecture_en.md#logging-and-request-tracing)).
+Responses carry an `X-Request-ID` header, and the chat stream's `error` event and the tool list's `partial` response also include the same `request_id`. The `500` for an uncaught exception, the rate limit's `429`, and CORS preflight responses have no `X-Request-ID`: middleware further out produces them, so they never pass through the one that adds the header. Once the error code leads you to a log line, search for the request ID in that line's brackets to see the request's access entry and its model and tool calls (see [Architecture: logging](architecture_en.md#logging-and-request-tracing)).
 
 Validation errors that only describe the user's own input (such as an invalid OpenAPI spec) return an actionable message instead. SSRF rejection reasons can contain intranet IPs resolved on the server or redirect targets, so `parse-spec`, custom API tools, and `web_fetch` only report "SSRF 防護拒絕連線" (connection rejected by the SSRF guard) with an error code, and the full reason goes to the server log.
 
@@ -228,7 +228,7 @@ Custom API tool results (from the [`POST /api/api-tools/{tool_id}/test`](api/api
 
 Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: geolocation=(), microphone=(), camera=()`, and the `Server` header is removed.
 
-The middleware runs from outside in as AccessLog (adds `X-Request-ID`) → BodyLimit → CORS → RateLimit → SecurityHeaders, so responses sent before SecurityHeaders lack the headers above: the rate limit's `429`, the `413` decided from `Content-Length`, and CORS preflight (`OPTIONS`) responses. The `500` for an uncaught exception comes from Starlette's `ServerErrorMiddleware`, further out still, and has neither these headers nor `X-Request-ID`.
+The middleware runs from outside in as CORS → RateLimit → AccessLog (adds `X-Request-ID`) → BodyLimit → SecurityHeaders, so responses sent before SecurityHeaders lack the headers above: the rate limit's `429`, the `413` decided from `Content-Length`, and CORS preflight (`OPTIONS`) responses. The `500` for an uncaught exception comes from Starlette's `ServerErrorMiddleware`, further out still, and has neither these headers nor `X-Request-ID`.
 
 ## Known limitations
 

@@ -72,6 +72,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- **安全日誌補上對話、向量庫與核准的紀錄**：管理員列出、查看或刪除他人對話寫入 `ADMIN_CONVERSATIONS_LISTED`、`ADMIN_CONVERSATION_READ`、`ADMIN_CONVERSATION_DELETED`（不記標題與內容），清空或重新索引向量庫寫入 `ADMIN_VECTOR_STORE_CLEARED`、`ADMIN_VECTOR_STORE_REINDEXED`；非管理員呼叫管理端點寫入 `ADMIN_ACCESS_DENIED`，重複使用重新整理權杖寫入 `REFRESH_TOKEN_REUSED`，工具呼叫的核准結果寫入 `TOOL_APPROVAL_RESOLVED`。
+
+### Changed
+
+- **網頁檔預覽預設不執行腳本**：網頁含有腳本時，預覽上方會說明並提供「執行腳本」，信任這個網頁再按。`POST /api/chat/files/{file_id}/view-token` 的主體新增必填的 `run_scripts`，自行呼叫這個端點的程式要一併修改。
+
+### Security
+
+- **附件、網頁與知識庫的內容更難冒充系統或使用者的話**：附件與知識庫目錄也包上不可信標記，內容中的隱藏字元、偽造標記與模型角色符號在交給模型前處理掉；直接選研究助理列出的選項時，選項中的網址不再算是使用者提供的網址。
+- **網頁檔預覽的隔離更完整**：不執行腳本時，網頁不會連到任何外部網站。
+- **個人 API 連線的回應加上大小與時間上限**：非管理員自己設定的連線，一次回應最多 32 MiB、30 分鐘，並拒絕壓縮的回應；所有連線的一次回覆最多 2,000,000 字元、128 個工具呼叫。各項上限見 [資源上限](docs/configuration.md#資源上限)。
+- **日誌不能被偽造，也更難被沖掉**：訊息中的控制字元一律跳脫，例外堆疊的每一行加上前綴；無效的認證權杖只寫一行，被速率限制擋下的請求不再逐筆寫入存取紀錄。
+- **容器權限收緊**：`deploy/docker-compose.yml` 的四個容器都禁止取得新權限，後端移除所有 Linux capabilities，也不再拿到用不到的資料庫管理密碼與 SearXNG 金鑰。`deploy/.env` 不需要修改。
+
 ## [12.0.0] - 2026-12-22
 
 > [!IMPORTANT]

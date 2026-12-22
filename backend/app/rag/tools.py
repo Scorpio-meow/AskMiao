@@ -31,6 +31,7 @@ from app.core.security_logging import log_fields
 from app.rag.file_tools import FILE_TOOL_NAMES, execute_file_tool, file_tool_approval, file_tool_definitions
 from app.rag.dates import DateValue, date_alternation, forms_for
 from app.rag.retrievers.hybrid import is_text_chunk, matches_target_document
+from app.core.untrusted_text import untrusted_text
 from app.rag.web_pages import is_text, is_web_page, read_page, relevant_passages, split_passages
 from app.services import agent_skills
 from app.services.structured_data import merge_record_parts
@@ -436,7 +437,7 @@ class ResearchToolRegistry:
         filenames: List[str] = []
         catalog_chars = 0
         for idx, (filename, desc) in enumerate(doc_items, start=1):
-            line = prompts.KNOWLEDGE_BASE_ENTRY.format(index=idx, filename=filename, description=desc)
+            line = prompts.KNOWLEDGE_BASE_ENTRY.format(index=idx, filename=untrusted_text(filename), description=untrusted_text(desc))
             catalog_chars += len(line)
             if catalog_chars > MAX_KB_CATALOG_CHARS:
                 doc_descriptions.append(prompts.KNOWLEDGE_BASE_UNLISTED.format(count=len(doc_items) - idx + 1))
@@ -873,7 +874,7 @@ class ResearchToolRegistry:
         user_id: Optional[int] = None,
         conversation_id: Optional[int] = None,
     ) -> Any:
-        fields = {"tool": name, "kind": _tool_kind(name), "arg_keys": ",".join(map(str, arguments)) or None}
+        fields = {"tool": name, "kind": _tool_kind(name), "user": user_id, "arg_keys": ",".join(map(str, arguments)) or None}
         started = time.perf_counter()
         try:
             result = await self._dispatch_tool(name, arguments, user_id, conversation_id)

@@ -1,21 +1,24 @@
 import json
 from datetime import datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from app.api import admin as admin_api
 from app.api import api_tools as api_tools_api
+from app.api import auth as auth_api
 from app.api import documents as documents_api
 from app.api import mcp as mcp_api
 from app.api import skills as skills_api
+from app.core import jwt_auth
 from app.core.jwt_auth import get_current_admin_user
 from app.core.security_logging import sanitize_sensitive_data
 from app.core.tool_secrets import SECRET_MASK
 from app.core.user_context import get_current_user_id
-from app.models import AgentSkill, Document
+from app.models import AgentSkill, Conversation, Document, Message, User
 from app.models.database import Base, get_db
 ADMIN = {"user_id": 99, "username": "root", "is_admin": True}
 @pytest.fixture
@@ -33,6 +36,7 @@ def client(session_factory):
         finally:
             session.close()
     app = FastAPI()
+    app.include_router(admin_api.router, prefix="/api/admin")
     app.include_router(api_tools_api.router, prefix="/api/api-tools")
     app.include_router(mcp_api.router, prefix="/api/mcp")
     app.include_router(documents_api.router, prefix="/api/documents")
@@ -44,12 +48,67 @@ def client(session_factory):
 @pytest.fixture
 def events(monkeypatch):
     captured = []
-    for module in (api_tools_api, mcp_api, documents_api, skills_api):
+    for module in (admin_api, api_tools_api, mcp_api, documents_api, skills_api):
         monkeypatch.setattr(module, "log_security_event", lambda event, **kwargs: captured.append((event, kwargs)))
     yield captured
     for _, kwargs in captured:
         assert kwargs["user_id"] == ADMIN["user_id"]
-        assert sanitize_sensitive_data(kwargs["details"]) == kwargs["details"]
+        assert sanitize_sensitive_data(kwargs.get("details")) == kwargs.get("details")
+def test_reading_and_deleting_someone_elses_conversation_is_audited(client, events, session_factory):
+    with session_factory() as db:
+        conversation = Conversation(user_id=7, title="薪資問題")
+        db.add(conversation)
+        db.flush()
+        conversation_id = conversation.id
+        db.add(Message(conversation_id=conversation_id, is_user=True, content="我的薪水是多少"))
+        db.commit()
+    subject = {"conversation_id": conversation_id, "owner_user_id": 7, "messages": 1}
+    assert client.get("/api/admin/conversations").status_code == 200
+    assert client.get(f"/api/admin/conversations/{conversation_id}/messages").status_code == 200
+    assert client.delete(f"/api/admin/conversations/{conversation_id}").status_code == 200
+    assert client.delete(f"/api/admin/conversations/{conversation_id}").status_code == 404
+    assert [(event, kwargs["details"]) for event, kwargs in events] == [
+        ("ADMIN_CONVERSATIONS_LISTED", {"conversations": 1}),
+        ("ADMIN_CONVERSATION_READ", subject),
+        ("ADMIN_CONVERSATION_DELETED", subject),
+    ]
+    assert "薪" not in str([kwargs["details"] for _, kwargs in events])
+def test_vector_store_operations_are_audited(client, events, monkeypatch):
+    rag_system = Mock()
+    rag_system.get_vector_store_info.return_value = {}
+    rag_system.force_reindex.side_effect = [True, False, RuntimeError("disk full")]
+    monkeypatch.setattr(admin_api, "get_rag_system", lambda: rag_system)
+    assert client.delete("/api/admin/vector-store/clear").status_code == 200
+    assert [client.post("/api/admin/vector-store/reindex").status_code for _ in range(3)] == [200, 200, 500]
+    assert [(event, kwargs["severity"]) for event, kwargs in events] == [
+        ("ADMIN_VECTOR_STORE_CLEARED", "WARNING"),
+        ("ADMIN_VECTOR_STORE_REINDEXED", "INFO"),
+        ("ADMIN_VECTOR_STORE_REINDEXED", "WARNING"),
+        ("ADMIN_VECTOR_STORE_REINDEX_FAILED", "ERROR"),
+    ]
+def test_non_admins_calling_admin_endpoints_are_audited(client, monkeypatch):
+    denied = []
+    monkeypatch.setattr(jwt_auth, "log_security_event", lambda event, **kwargs: denied.append((event, kwargs)))
+    del client.app.dependency_overrides[get_current_admin_user]
+    client.app.dependency_overrides[jwt_auth.get_current_active_user] = lambda: {"user_id": 7, "username": "member", "is_admin": False}
+    assert client.get("/api/admin/users").status_code == 403
+    [(event, kwargs)] = denied
+    assert (event, kwargs["user_id"], kwargs["request"].url.path) == ("ADMIN_ACCESS_DENIED", 7, "/api/admin/users")
+def test_reusing_a_revoked_refresh_token_is_audited(client, session_factory, monkeypatch):
+    captured = []
+    monkeypatch.setattr(auth_api, "log_security_event", lambda event, **kwargs: captured.append((event, kwargs["user_id"])))
+    client.app.include_router(auth_api.router)
+    with session_factory() as db:
+        db.add(User(id=7, username="member", email="member@example.com", hashed_password="x", is_active=True, is_admin=False,
+                    role="user", created_at=datetime(2026, 1, 1), tokens_valid_after=datetime(2026, 1, 1)))
+        db.commit()
+    cookie = {"Cookie": f"{auth_api.REFRESH_COOKIE_NAME}={jwt_auth.TokenManager.create_refresh_token({'sub': '7'})}"}
+    client.cookies.clear()
+    assert client.post("/api/auth/refresh", headers=cookie).status_code == 200
+    client.cookies.clear()
+    replayed = client.post("/api/auth/refresh", headers=cookie)
+    assert (replayed.status_code, replayed.json()["detail"]) == (401, "權杖已被撤銷")
+    assert captured == [("TOKEN_REFRESHED", 7), ("REFRESH_TOKEN_REUSED", 7)]
 def test_api_tool_changes_are_audited_without_secret_values(client, events):
     created = client.post("/api/api-tools", json={
         "name": "weather", "display_name": "天氣", "description": "d", "method": "GET",

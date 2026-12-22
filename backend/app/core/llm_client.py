@@ -9,9 +9,11 @@ import httpx
 from urllib.parse import urlparse
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple, Union
 from app.core.config import settings
-from app.core.limits import MAX_DISCOVERED_MODELS, VLLM_MODEL_LENGTH_CACHE_SECONDS
+from app.core.limits import MAX_DISCOVERED_MODELS, MAX_REPLY_TEXT_CHARS, MAX_TOOL_CALLS_PER_REPLY, VLLM_MODEL_LENGTH_CACHE_SECONDS
+from app.core.personal_llm_transport import PersonalLlmHttpx2Transport, PersonalLlmTransport
 from app.core.security_logging import log_fields
-from app.core.ssrf_protection import DnsPool, SSRFSafeHttpx2Transport, SSRFSafeTransport
+from app.core.ssrf_protection import DnsPool
+from app.core.untrusted_text import without_role_tokens
 logger = logging.getLogger(__name__)
 _http_client: Optional[httpx.AsyncClient] = None
 _public_http_client: Optional[httpx.AsyncClient] = None
@@ -72,7 +74,7 @@ async def get_llm_http_client(public_only: bool) -> httpx.AsyncClient:
     async with _client_lock:
         if public_only:
             if _public_http_client is None or _public_http_client.is_closed:
-                _public_http_client = _new_llm_http_client(SSRFSafeTransport(DnsPool.USER_URL))
+                _public_http_client = _new_llm_http_client(PersonalLlmTransport(DnsPool.USER_URL))
             return _public_http_client
         if _http_client is None or _http_client.is_closed:
             _http_client = _new_llm_http_client(None)
@@ -231,6 +233,14 @@ class _LlmCallLog:
         self._log(logging.INFO, "LLM 呼叫中止", "cancelled")
 def _public_message(message: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in message.items() if not key.startswith("_")}
+def _content_without_role_tokens(content: Any) -> Any:
+    if isinstance(content, str):
+        return without_role_tokens(content)
+    if isinstance(content, list):
+        return [{**part, "text": without_role_tokens(part["text"])} if isinstance(part.get("text"), str) else part for part in content]
+    return content
+def _messages_without_role_tokens(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{**message, "content": _content_without_role_tokens(message.get("content"))} for message in messages]
 def _parse_image_url(url: str) -> Tuple[str, str]:
     if url.startswith("data:") and "," in url:
         header, data = url.split(",", 1)
@@ -362,14 +372,21 @@ def _merge_delta(target: Dict[str, Any], delta: Dict[str, Any]) -> None:
         elif isinstance(value, dict):
             _merge_delta(target.setdefault(key, {}), value)
         elif key in STREAMED_TEXT_FIELDS and isinstance(value, str):
-            target[key] = (target.get(key) or "") + value
+            text = target.get(key) or ""
+            if len(text) + len(value) > MAX_REPLY_TEXT_CHARS:
+                raise RuntimeError(f"模型的回覆超過 {MAX_REPLY_TEXT_CHARS} 個字元，已中斷")
+            target[key] = text + value
         else:
             target[key] = value
+def _require_tool_call_slot(calls: List[Dict[str, Any]]) -> None:
+    if len(calls) >= MAX_TOOL_CALLS_PER_REPLY:
+        raise RuntimeError(f"模型一次要求的工具呼叫超過 {MAX_TOOL_CALLS_PER_REPLY} 個，已中斷")
 def _merge_tool_call_deltas(calls: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
     for delta in deltas:
         index = delta.get("index")
         continues = isinstance(index, int) and index < len(calls) and (not delta.get("id") or delta["id"] == calls[index].get("id"))
         if not continues:
+            _require_tool_call_slot(calls)
             calls.append({})
         _merge_delta(calls[index] if continues else calls[-1], {key: value for key, value in delta.items() if key != "index"})
 async def _openai_chat(
@@ -726,7 +743,9 @@ async def _ollama_chat(
             on_text(message["content"])
         content.append(message.get("content") or "")
         thinking.append(message.get("thinking") or "")
-        tool_calls.extend(message.get("tool_calls") or [])
+        for call in message.get("tool_calls") or []:
+            _require_tool_call_slot(tool_calls)
+            tool_calls.append(call)
         if chunk.get("done"):
             stats = _ollama_stats(chunk)
     return _normalize_ollama_message({"content": "".join(content), "thinking": "".join(thinking), "tool_calls": tool_calls}), stats
@@ -754,7 +773,7 @@ def _anthropic_http_client(public_only: bool):
     client = _anthropic_http_clients.get(public_only)
     if client is None or client.is_closed:
         import anthropic
-        transport = SSRFSafeHttpx2Transport(DnsPool.USER_URL) if public_only else None
+        transport = PersonalLlmHttpx2Transport(DnsPool.USER_URL) if public_only else None
         options = {"auth": _send_api_key_header, **({"transport": transport} if transport else {})}
         client = anthropic.DefaultAsyncHttpxClient(**options)
         _anthropic_http_clients[public_only] = client
@@ -969,6 +988,7 @@ async def chat_completion(
     on_text: Optional[Callable[[str], None]] = None,
     on_stats: Optional[StatsCallback] = None
 ) -> Dict[str, Any]:
+    messages = _messages_without_role_tokens(messages)
     provider = endpoint.provider
     request_timeout = timeout if timeout is not None else settings.LLM_TIMEOUT
     call_log = _LlmCallLog("chat", endpoint, model_name, messages, tools, reasoning_effort, request_timeout)
@@ -1001,6 +1021,7 @@ async def stream_completion(
     reasoning_effort: Optional[str] = None,
     on_stats: Optional[StatsCallback] = None
 ) -> AsyncIterator[str]:
+    messages = _messages_without_role_tokens(messages)
     provider = endpoint.provider
     call_log = _LlmCallLog("stream", endpoint, model_name, messages, tools, reasoning_effort, settings.LLM_TIMEOUT)
     if _uses_anthropic_api(endpoint, model_name):

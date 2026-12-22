@@ -14,6 +14,7 @@ from app.core.llm_client import (
     OLLAMA_CLOUD_HOST,
     LlmEndpoint,
 )
+from app.core.personal_llm_transport import ResponseLimitError
 from app.core.ssrf_protection import DnsPool, SSRFProtectionError, validate_url_ssrf
 from app.core.tool_secrets import decrypt_json, encrypt_json
 from app.models import LlmConnection, User
@@ -184,6 +185,8 @@ def describe_connection_error(error: BaseException) -> str:
     while cause is not None:
         if isinstance(cause, SSRFProtectionError):
             return PRIVATE_ADDRESS_MESSAGE
+        if isinstance(cause, ResponseLimitError):
+            return str(cause)
         cause = cause.__cause__ or cause.__context__
     import anthropic
     if isinstance(error, (httpx.TimeoutException, anthropic.APITimeoutError)):

@@ -46,8 +46,9 @@ from app.rag.tools import KNOWLEDGE_TOOL_NAMES, WEB_TOOL_NAMES, ResearchToolRegi
 from app.services.agent_skills import SKILL_NAME_PATTERN
 from app.rag.research_session import ResearchSession, ToolResultFilter, strip_citations, strip_tool_result_blocks
 from app.rag.tool_approval import approval_broker
+from app.core.untrusted_text import untrusted_text
 from app.core.error_response import log_and_get_error_id
-from app.core.security_logging import log_fields
+from app.core.security_logging import log_fields, log_security_event
 logger = logging.getLogger(__name__)
 SUBAGENT_RESULTS = "subagent_results"
 OUTPUT_PREVIEW_CHARS = 300
@@ -97,6 +98,7 @@ def _extract_attachment_text(fname: str, ftype: str, data_url: str, ocr: Optiona
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 def attachment_context(filename: str, text: str, file_id: Optional[int]) -> str:
+    filename, text = untrusted_text(filename), untrusted_text(text)
     if file_id is None:
         return prompts.ATTACHMENT.format(filename=filename, text=text)
     return prompts.ATTACHMENT_FILE.format(file_id=file_id, filename=filename, text=text)
@@ -485,7 +487,7 @@ class ResearchAgent:
                             tool_output = {"error": prompts.ASK_USER_NO_ANSWER}
                         else:
                             tool_output = {"answer": user_answer}
-                            session.add_user_text(user_answer)
+                            session.add_user_text(user_answer, typed=user_answer not in question["options"])
                 if tool_output is None and agent_mode and fn_name == DELEGATE_TOOL_NAME:
                     tasks, tasks_error = parse_tasks(args)
                     if tasks is None:
@@ -529,6 +531,14 @@ class ResearchAgent:
                                 },
                             }
                             approved, remember = await approval_broker.wait(approval_id, decision)
+                            log_security_event("TOOL_APPROVAL_RESOLVED", user_id=approval_user_id, details={
+                                "conversation_id": conversation_id,
+                                "tool": fn_name,
+                                "kind": approval["kind"],
+                                "target": approval["target"],
+                                "outcome": "approved" if approved else "timed_out" if decision.cancelled() else "refused",
+                                "remember": remember,
+                            })
                             yield {"event": "approval_resolved", "data": {"approval_id": approval_id, "approved": approved, "remember": remember}}
                             if remember:
                                 session.preapprove(fn_name, args)

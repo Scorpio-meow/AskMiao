@@ -27,10 +27,10 @@ flowchart TB
     end
 
     subgraph Gateway ["中介軟體（由外而內）"]
-        AccessLog["AccessLogMiddleware<br/>請求 ID 與存取日誌"]
-        BodyLimit["RequestBodyLimitMiddleware<br/>請求本文上限"]
         CORS["CORSMiddleware<br/>來源白名單"]
         RateLimit["RateLimitMiddleware<br/>依 IP 速率限制（RATE_LIMIT_ENABLED 時）"]
+        AccessLog["AccessLogMiddleware<br/>請求 ID 與存取日誌"]
+        BodyLimit["RequestBodyLimitMiddleware<br/>請求本文上限"]
         SecHeaders["SecurityHeadersMiddleware<br/>安全回應標頭"]
     end
 
@@ -60,7 +60,7 @@ flowchart TB
         Mem[("行程記憶體<br/>速率與登入失敗計數、待核准項目、快取")]
     end
 
-    Client --> AccessLog --> BodyLimit --> CORS --> RateLimit --> SecHeaders
+    Client --> CORS --> RateLimit --> AccessLog --> BodyLimit --> SecHeaders
     SecHeaders --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
     ChatAPI --> Agent --> Registry
     Agent --> Approval
@@ -126,7 +126,9 @@ AskMiao/
 │   │   │   ├── tool_secrets.py         # 工具憑證加密與管理 API 遮蔽
 │   │   │   ├── limits.py               # 資源上限常數
 │   │   │   ├── error_response.py       # 對外錯誤代碼
-│   │   │   ├── security_logging.py     # 日誌雙層遮蔽
+│   │   │   ├── security_logging.py     # 日誌雙層遮蔽、控制字元跳脫與堆疊前綴
+│   │   │   ├── untrusted_text.py       # 交給模型前處理不可信內容：隱藏字元、偽造標記與角色符號
+│   │   │   ├── personal_llm_transport.py # 使用者個人 LLM 連線的回應大小與時間上限
 │   │   │   ├── audit.py                # 安全事件比對實際變更的欄位（憑證欄位解密後比較）
 │   │   │   ├── cache.py                # 行程內快取
 │   │   │   ├── html_text.py            # HTML 轉純文字與標題擷取
@@ -451,13 +453,13 @@ erDiagram
 
 ### 日誌與請求追蹤
 
-主控台、`app.log` 與 `security.log` 使用同一個格式，一筆一行；訊息中的換行會換成 `\n`，無法偽造出另一行。層級由 `LOG_LEVEL` 決定，輪替見 [設定參考：資源上限](configuration.md#資源上限)。
+主控台、`app.log` 與 `security.log` 使用同一個格式，一筆一行；訊息中的換行與其他控制字元會換成 `\n` 這類跳脫字元，例外堆疊的每一行以 `    | ` 開頭，都無法偽造出另一行。層級由 `LOG_LEVEL` 決定，輪替見 [設定參考：資源上限](configuration.md#資源上限)。
 
 ```text
 2026-11-02 03:10:12 - app.access - INFO - [4f9c2a7e1b3d5f60] method=POST path=/api/chat/send status=200 duration_ms=8123 bytes=5120 ip=127.0.0.1 user=1
 ```
 
-方括號中是請求 ID。`AccessLogMiddleware`（純 ASGI，在最外層）替每個 HTTP 請求產生 16 碼的 ID；請求帶有格式正確的 `X-Request-ID`（英數字開頭，只含英數字與 `.`、`_`、`-`，8 到 64 字）時沿用，方便與反向代理的紀錄對照。對外服務時請讓反向代理覆寫這個標頭（例如 nginx 的 `proxy_set_header X-Request-ID $request_id;`），避免用戶端自行附上的值混進來。這個 ID 會出現在：
+方括號中是請求 ID。`AccessLogMiddleware`（純 ASGI，在 CORS 與速率限制之內）替通過這兩層的每個 HTTP 請求產生 16 碼的 ID；CORS 預檢與被速率限制擋下的 `429` 不產生 ID，也不進存取紀錄；請求帶有格式正確的 `X-Request-ID`（英數字開頭，只含英數字與 `.`、`_`、`-`，8 到 64 字）時沿用，方便與反向代理的紀錄對照。對外服務時請讓反向代理覆寫這個標頭（例如 nginx 的 `proxy_set_header X-Request-ID $request_id;`），避免用戶端自行附上的值混進來。這個 ID 會出現在：
 
 - 回應的 `X-Request-ID` 標頭（CORS 也允許前端讀取）；
 - 該請求期間的每一行日誌，包括交給執行緒處理的部分（例如文件解析與建立索引）；請求以外的日誌（啟動、定期掃描）顯示 `[-]`；
@@ -468,7 +470,7 @@ erDiagram
 |---|---|---|---|
 | 存取紀錄 | `app.access` | `INFO`；`5xx` 或例外為 `WARNING` | 每個 `/api` 請求結束時一行：`method`、`path`、`query_keys`（只有參數名稱）、`status`、`duration_ms`（串流回應算到最後一個位元組）、`bytes`、`ip`、`user`（權杖對應或剛登入的帳號 id，匿名為 `-`）、`error`（例外類別） |
 | 模型呼叫 | `app.core.llm_client` | 開始、完成、中止為 `INFO`，失敗為 `WARNING` | 開始：`mode`（`chat`／`stream`）、`provider`、`model`、`host`、`messages`、`prompt_chars`、`images`、`tools`、`reasoning`、`timeout_s`。完成：`duration_ms`、`output_chars`、`tool_calls`、`stop_reason`，以及供應商有回傳的用量 `input_tokens`、`output_tokens`、`cached_tokens`、`reasoning_tokens`（Claude 為 `cache_read_tokens`、`cache_creation_tokens`，伺服器端改用其他模型時另記 `served_model`；Ollama 另記 `load_ms`、`prompt_eval_ms`、`eval_ms`、`total_ms`）。串流另記 `first_chunk_ms`、`chunks`。失敗：`error`（例外類別）、`detail`、`timeout_s` |
-| 工具呼叫 | `app.rag.tools` | 成功為 `INFO`，結果含 `error` 或拋出例外為 `WARNING` | `tool`、`kind`（`builtin`、`skill_script`、`mcp`、`api`）、`status`（`ok`、`error`、`exception`、`cancelled`）、`duration_ms`、`arg_keys`（只有參數名稱）、`result_chars`、`error` |
+| 工具呼叫 | `app.rag.tools` | 成功為 `INFO`，結果含 `error` 或拋出例外為 `WARNING` | `tool`、`kind`（`builtin`、`skill_script`、`mcp`、`api`）、`user`（發問的帳號 id）、`status`（`ok`、`error`、`exception`、`cancelled`）、`duration_ms`、`arg_keys`（只有參數名稱）、`result_chars`、`error` |
 | 未執行的工具呼叫 | `app.rag.agent` | `INFO` | 研究迴圈擋下或沒有執行的呼叫：`tool`、`status`（`refused` 為研究規則拒絕、`not_approved` 為使用者未核准或逾時、`approval_unavailable` 為沒有可核准的使用者）、`duration_ms`（含等待核准的時間） |
 | 速率限制 | `app.core.security` | `WARNING` | 每個來源 IP 在一個視窗內兩行：第一次被擋時（`ip`、`path`、`limit`、`period_s`）與視窗結束時（`blocked`、各路徑次數，最多 `MAX_RATE_LIMIT_LOGGED_PATHS` 條） |
 

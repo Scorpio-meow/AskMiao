@@ -32,7 +32,7 @@ Admins cannot deactivate or delete their own account or remove their own admin r
 
 `PUT` returns `{"message": "使用者更新成功", "user": {...}}`, where `user` is the updated `UserProfile`, and `DELETE` returns `{"message": "使用者刪除成功"}`. Both return `404` `使用者不存在` (user not found) for an unknown user and clear the statistics cache on success. Deactivation, deletion, and removal of admin rights apply from the next request: tokens already issued to a deactivated or deleted account stop working and the account can no longer sign in, and an account that lost admin rights gets `403` from admin endpoints.
 
-Account changes and deletions are written to the security log along with the acting admin: `PUT` writes `ADMIN_USER_UPDATED` when something actually changed (the target account id and the before and after values of `username`, `email`, `is_active`, and `is_admin`), and `DELETE` writes `ADMIN_USER_DELETED` (the target account id, the username, and whether it was an admin); adding an account, resetting a password, and setting shared connections write `ADMIN_USER_CREATED`, `ADMIN_PASSWORD_RESET`, and `ADMIN_USER_LLM_ACCESS_UPDATED`.
+Account changes and deletions are written to the security log along with the acting admin: `PUT` writes `ADMIN_USER_UPDATED` when something actually changed (the target account id and the before and after values of `username`, `email`, `is_active`, and `is_admin`), and `DELETE` writes `ADMIN_USER_DELETED` (the target account id, the username, and whether it was an admin); adding an account, resetting a password, and setting shared connections write `ADMIN_USER_CREATED`, `ADMIN_PASSWORD_RESET`, and `ADMIN_USER_LLM_ACCESS_UPDATED`. A non-admin calling any admin endpoint gets `403`, recorded as `ADMIN_ACCESS_DENIED`.
 
 ## Statistics
 
@@ -59,6 +59,8 @@ Account changes and deletions are written to the security log along with the act
 | DELETE | `/api/admin/conversations/{conversation_id}` | Delete any conversation and its messages |
 | GET | `/api/admin/documents` | All documents, newest first, with the same fields as `GET /api/documents/` and no full text |
 | DELETE | `/api/admin/documents/{document_id}` | Same as `DELETE /api/documents/{document_id}`: deletes the record, its chunks and indexes, and the uploaded file |
+
+When an admin views or deletes other users' conversations, a security event records the admin: `ADMIN_CONVERSATIONS_LISTED` (how many were listed), `ADMIN_CONVERSATION_READ`, and `ADMIN_CONVERSATION_DELETED` (the conversation id, its owner, and the message count). Titles and content are not recorded.
 
 ## Retrieval and index maintenance
 
@@ -106,7 +108,7 @@ Account changes and deletions are written to the security log along with the act
 
 `total_documents` counts chunks. `GET /api/admin/vector-store/statistics` returns `total_documents` (also a chunk count), `total_vectors`, `embedding_dimension`, `bm25_status` (`Available` or `Not Available`), `chunk_size`, `chunk_overlap`, and `last_reindex`; it has no `index_type`, `vector_index_exists`, or `bm25_index_exists`.
 
-`POST /api/admin/vector-store/reindex` returns `{"message": "索引重建已觸發", "ok": true, "info": {...}}`; `DELETE /api/admin/vector-store/clear` returns `{"message": "向量庫已清空"}`.
+`POST /api/admin/vector-store/reindex` returns `{"message": "索引重建已觸發", "ok": true, "info": {...}}`; `DELETE /api/admin/vector-store/clear` returns `{"message": "向量庫已清空"}`. Both write to the security log: `ADMIN_VECTOR_STORE_REINDEXED` (`ADMIN_VECTOR_STORE_REINDEX_FAILED` on failure) and `ADMIN_VECTOR_STORE_CLEARED`.
 
 ## Shared API connections
 

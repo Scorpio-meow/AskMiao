@@ -191,28 +191,37 @@ async def get_statistics(
     }
 @router.get("/conversations")
 async def get_conversations(
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     conversations = db.query(Conversation).order_by(
         Conversation.updated_at.desc()
     ).limit(50).all()
-    
+    log_security_event("ADMIN_CONVERSATIONS_LISTED", request=request, user_id=current_user["user_id"], details={
+        "conversations": len(conversations)
+    })
     return conversations
 @router.get("/conversations/{conversation_id}/messages")
 async def get_conversation_messages(
     conversation_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
     messages = db.query(Message).filter(
         Message.conversation_id == conversation_id
     ).order_by(Message.created_at.asc()).all()
-    
+    log_security_event("ADMIN_CONVERSATION_READ", request=request, user_id=current_user["user_id"], details={
+        "conversation_id": conversation_id,
+        "owner_user_id": db.query(Conversation.user_id).filter(Conversation.id == conversation_id).scalar(),
+        "messages": len(messages)
+    })
     return messages
 @router.delete("/conversations/{conversation_id}")
 async def delete_conversation(
     conversation_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin_user)
 ):
@@ -220,10 +229,16 @@ async def delete_conversation(
     if not conversation:
         raise HTTPException(status_code=404, detail="對話不存在")
     
+    owner_user_id = conversation.user_id
     delete_files_for_conversations(db, [conversation_id])
-    db.query(Message).filter(Message.conversation_id == conversation_id).delete()
+    deleted_messages = db.query(Message).filter(Message.conversation_id == conversation_id).delete()
     db.delete(conversation)
     db.commit()
+    log_security_event("ADMIN_CONVERSATION_DELETED", request=request, user_id=current_user["user_id"], details={
+        "conversation_id": conversation_id,
+        "owner_user_id": owner_user_id,
+        "messages": deleted_messages
+    }, severity="WARNING")
     return {"message": "對話刪除成功"}
 @router.get("/documents")
 def get_documents(
@@ -386,21 +401,26 @@ async def get_vector_store_statistics(
     return rag_system.get_statistics()
 @router.delete("/vector-store/clear")
 async def clear_vector_store(
+    request: Request,
     current_user: dict = Depends(get_current_admin_user)
 ):
     rag_system = get_rag_system()
     await asyncio.to_thread(rag_system.clear_indices)
+    log_security_event("ADMIN_VECTOR_STORE_CLEARED", request=request, user_id=current_user["user_id"], severity="WARNING")
     return {"message": "向量庫已清空"}
 @router.post("/vector-store/reindex")
 async def force_reindex(
+    request: Request,
     current_user: dict = Depends(get_current_admin_user)
 ):
     try:
         rag_system = get_rag_system()
         ok = await asyncio.to_thread(rag_system.force_reindex)
+        log_security_event("ADMIN_VECTOR_STORE_REINDEXED", request=request, user_id=current_user["user_id"], details={"ok": bool(ok)}, severity="INFO" if ok else "WARNING")
         return {"message": "索引重建已觸發", "ok": bool(ok), "info": rag_system.get_vector_store_info()}
     except Exception as e:
         import logging
         logger = logging.getLogger(__name__)
         logger.exception("強制索引重建失敗")
+        log_security_event("ADMIN_VECTOR_STORE_REINDEX_FAILED", request=request, user_id=current_user["user_id"], severity="ERROR")
         raise HTTPException(status_code=500, detail="重建失敗: 內部錯誤，請聯絡系統管理員")

@@ -391,19 +391,24 @@ Render page `page` (counting from 1) of one of your PDF conversation files as a 
 
 ## POST /api/chat/files/{file_id}/view-token
 
-Get a short-lived preview token for one of your web page files (`.html`, `.htm`); the response is `{"token": "…", "expires_in": 300}`. Other formats return `400` `只有網頁檔（.html）可以預覽成網頁` ("only web page files (.html) can be previewed as web pages"). The token is encrypted with `TOOL_SECRETS_KEY`, is valid only for this file and this user, and expires after 5 minutes.
+Get a short-lived preview token for one of your web page files (`.html`, `.htm`).
+
+**Request body**: `{"run_scripts": false}`, required; with `true`, a page opened with this token may run scripts, and a missing field returns `422`
+
+The response is `{"token": "…", "expires_in": 300}`. Other formats return `400` `只有網頁檔（.html）可以預覽成網頁` ("only web page files (.html) can be previewed as web pages"). The token is encrypted with `TOOL_SECRETS_KEY`, is valid only for this file and this user, and expires after 5 minutes.
 
 ## GET /api/chat/files/{file_id}/view
 
-Open a web page file with `?token=`, for the frontend's `<iframe sandbox="allow-scripts">`; no `Authorization` header is needed. A token that is invalid, expired, or for another file, or a deactivated account, returns `403` `預覽連結無效或已過期，請重新開啟預覽` ("the preview link is invalid or has expired; open the preview again"). The response is `text/html` with these headers:
+Open a web page file with `?token=`, for the frontend's `<iframe>` (its `sandbox` attribute is empty, or `allow-scripts` once scripts are allowed); no `Authorization` header is needed. A token that is invalid, expired, or for another file, or a deactivated account, returns `403` `預覽連結無效或已過期，請重新開啟預覽` ("the preview link is invalid or has expired; open the preview again"), and a file whose text encoding cannot be recognized returns `400`. The response is `text/html`, always converted to UTF-8, with `<link>`, `<iframe>`, and `<frame>` replaced by inert tags and these headers:
 
 | Header | Value |
 |---|---|
-| `Content-Security-Policy` | `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' <ALLOWED_ORIGINS>` |
+| `Content-Security-Policy` | `sandbox; script-src 'none'; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' <ALLOWED_ORIGINS>`; when the token allows scripts, it starts with `sandbox allow-scripts; script-src 'unsafe-inline'` instead |
 | `Cache-Control` | `private, no-store` |
 | `Referrer-Policy` | `no-referrer` |
+| `X-DNS-Prefetch-Control` | `off` |
 
-The page runs in its own opaque origin: scripts work, but they cannot read AskMiao's cookies or `localStorage`, make network requests, submit forms, or load external resources. This response carries `frame-ancestors`, so it is sent without `X-Frame-Options: DENY`; all other responses still carry it.
+The page is shown in its own opaque origin and cannot read AskMiao's cookies or `localStorage`, submit forms, or load external resources. When scripts are allowed, the CSP blocks connections such as `fetch` but not WebRTC, so the page may still send its own content out. This response carries `frame-ancestors`, so it is sent without `X-Frame-Options: DENY`; all other responses still carry it.
 
 ## POST /api/chat/questions/{question_id}
 

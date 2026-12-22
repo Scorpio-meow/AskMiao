@@ -61,7 +61,7 @@ export interface PreviewSource {
   filename: string;
   load: () => Promise<FilePreview>;
   page: (pageNumber: number, signal: AbortSignal) => Promise<Blob>;
-  viewUrl?: () => Promise<string>;
+  viewUrl?: (runScripts: boolean) => Promise<string>;
 }
 export interface ConversationFileEvent {
   action: 'created' | 'updated' | 'deleted';
@@ -425,8 +425,8 @@ export const chatService = {
       filename: file.filename,
       load: async () => (await api.get<FilePreview>(`/chat/files/${file.id}/preview`)).data,
       page: async (pageNumber, signal) => (await api.get<Blob>(`/chat/files/${file.id}/pages/${pageNumber}`, { responseType: 'blob', signal })).data,
-      viewUrl: async () => {
-        const { data } = await api.post<{ token: string }>(`/chat/files/${file.id}/view-token`);
+      viewUrl: async (runScripts) => {
+        const { data } = await api.post<{ token: string }>(`/chat/files/${file.id}/view-token`, { run_scripts: runScripts });
         return `${API_BASE_URL}/chat/files/${file.id}/view?token=${encodeURIComponent(data.token)}`;
       },
     };

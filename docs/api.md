@@ -203,7 +203,7 @@
 
 `error_id` 欄位只出現在聊天串流的 `error` 事件（見 [`POST /api/chat/send`](api/chat.md#post-apichatsend)）、[`GET /api/chat/tools`](api/chat.md#get-apichattools) 的 `partial` 回應與工具執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest)、[`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp.md#post-apimcpserversserver_idtoolstool_nametest) 的 `result` 與 Agent 收到的工具結果），值與訊息中的代碼相同。
 
-回應帶 `X-Request-ID` 標頭，聊天串流的 `error` 事件與工具清單的 `partial` 回應另附同一個 `request_id`。只有未攔截例外的 `500` 沒有 `X-Request-ID`：它由 Starlette 最外層的 `ServerErrorMiddleware` 產生，不經過加上標頭的中介層。依錯誤代碼找到日誌行後，再以該行方括號中的請求 ID 搜尋，就能看到同一個請求的存取紀錄、模型與工具呼叫（見 [架構說明：日誌](architecture.md#日誌與請求追蹤)）。
+回應帶 `X-Request-ID` 標頭，聊天串流的 `error` 事件與工具清單的 `partial` 回應另附同一個 `request_id`。未攔截例外的 `500`、速率限制的 `429` 與 CORS 預檢回應沒有 `X-Request-ID`：它們由更外層的中介層產生，不經過加上標頭的那一層。依錯誤代碼找到日誌行後，再以該行方括號中的請求 ID 搜尋，就能看到同一個請求的存取紀錄、模型與工具呼叫（見 [架構說明：日誌](architecture.md#日誌與請求追蹤)）。
 
 只描述使用者輸入本身的驗證錯誤（例如 OpenAPI 規格格式不合法）則直接回傳可據以修正的訊息。SSRF 防護的拒絕原因可能含伺服器端解析出的內網 IP 或轉址目標，因此 `parse-spec`、自訂 API 工具與 `web_fetch` 遭拒時只說明「SSRF 防護拒絕連線」並附錯誤代碼，完整原因只寫入伺服器日誌。
 
@@ -226,7 +226,7 @@
 
 回應會加上 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin` 與 `Permissions-Policy: geolocation=(), microphone=(), camera=()`，並移除 `Server` 標頭。
 
-中介層由外而內依序為 AccessLog（加上 `X-Request-ID`）→ BodyLimit → CORS → RateLimit → SecurityHeaders，在 SecurityHeaders 之前就回應的請求不會帶上述安全標頭：速率限制的 `429`、依 `Content-Length` 判定超過上限的 `413`，以及 CORS 預檢（`OPTIONS`）回應。未攔截例外的 `500` 由更外層的 Starlette `ServerErrorMiddleware` 產生，安全標頭與 `X-Request-ID` 都沒有。
+中介層由外而內依序為 CORS → RateLimit → AccessLog（加上 `X-Request-ID`）→ BodyLimit → SecurityHeaders，在 SecurityHeaders 之前就回應的請求不會帶上述安全標頭：速率限制的 `429`、依 `Content-Length` 判定超過上限的 `413`，以及 CORS 預檢（`OPTIONS`）回應。未攔截例外的 `500` 由更外層的 Starlette `ServerErrorMiddleware` 產生，安全標頭與 `X-Request-ID` 都沒有。
 
 ## 已知限制
 

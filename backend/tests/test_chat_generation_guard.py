@@ -759,7 +759,8 @@ async def test_a_failed_question_with_attachments_can_be_retried_with_the_same_a
     file_id = start["attachment_file_ids"][1]
     question = sent[-1][-1]["content"]
     assert question[1] == {"type": "image_url", "image_url": {"url": image_url}}
-    assert f"[附件 #{file_id}：規章.txt]\n特休依年資計算\n\n[使用者問題]\n摘要附件" in question[0]["text"]
+    attachment = f"[附件 #{file_id}：規章.txt]\n<untrusted_attachment>\n特休依年資計算\n</untrusted_attachment>"
+    assert f"{attachment}\n\n{prompts.ATTACHMENT_QUESTION.format(query='摘要附件')}" in question[0]["text"]
     assert messages_of(session_factory, start["conversation_id"]) == [(True, "摘要附件"), (False, "好")]
     with session_factory() as db:
         assert db.get(Message, start["user_message_id"]).context_used == stored_context

@@ -5,7 +5,7 @@ import logging
 from types import SimpleNamespace
 import httpx
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from app.core import llm_client
@@ -132,6 +132,31 @@ def test_log_handlers_follow_log_level_and_fields_are_quoted(monkeypatch):
     assert Settings(LOG_LEVEL=" debug ").LOG_LEVEL == "DEBUG"
     with pytest.raises(ValidationError):
         Settings(LOG_LEVEL="verbose")
+def test_blocked_requests_reach_neither_the_token_check_nor_the_access_log(monkeypatch, formatted_logs):
+    from app import middleware
+    from app.core.jwt_auth import TokenManager
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 2)
+    decoded = []
+    decode = TokenManager.decode_token
+    monkeypatch.setattr(TokenManager, "decode_token", staticmethod(lambda token: decoded.append(token) or decode(token)))
+    app = FastAPI()
+    middleware.setup_middlewares(app)
+    @app.post("/api/chat/send")
+    async def send():
+        return {"ok": True}
+    origin = settings.allowed_origins_list[0]
+    with TestClient(app) as client:
+        responses = [client.post("/api/chat/send", headers={"Authorization": "Bearer forged", "Origin": origin}) for _ in range(5)]
+    assert [response.status_code for response in responses] == [200, 200, 429, 429, 429]
+    assert responses[-1].headers["access-control-allow-origin"] == origin
+    assert len(decoded) == 2 and len(_access_lines(formatted_logs)) == 2
+def test_an_invalid_token_is_logged_as_one_line(caplog):
+    from app.core.jwt_auth import TokenManager
+    with caplog.at_level(logging.INFO, logger="app.core.jwt_auth"), pytest.raises(HTTPException):
+        TokenManager.decode_token("forged")
+    [record] = caplog.records
+    assert record.getMessage() == "無效的認證權杖: DecodeError" and record.exc_info is None
 def _llm_lines(stream: io.StringIO):
     return [line for line in stream.getvalue().splitlines() if " - app.core.llm_client - " in line]
 @pytest.mark.asyncio
@@ -237,7 +262,7 @@ async def test_tool_calls_log_name_duration_and_status_without_argument_values(m
     async def explode(name, arguments, user_id, conversation_id):
         raise ValueError("bad top_k")
     monkeypatch.setattr(registry, "_dispatch_tool", succeed)
-    assert await registry.execute_tool("mcp_weather_now", {"city": "台北"}) == {"ok": True}
+    assert await registry.execute_tool("mcp_weather_now", {"city": "台北"}, user_id=7) == {"ok": True}
     monkeypatch.setattr(registry, "_dispatch_tool", explode)
     with pytest.raises(ValueError):
         await registry.execute_tool("exchange_rate", {})
@@ -245,7 +270,7 @@ async def test_tool_calls_log_name_duration_and_status_without_argument_values(m
     assert " - WARNING - " in errored
     for expected in ("tool=search_knowledge_base", "kind=builtin", "status=error", "arg_keys=query,top_k", "duration_ms=", "result_chars=", "error="):
         assert expected in errored
-    for expected in ("tool=mcp_weather_now", "kind=mcp", "status=ok", "arg_keys=city"):
+    for expected in ("tool=mcp_weather_now", "kind=mcp", "user=7", "status=ok", "arg_keys=city"):
         assert expected in succeeded
     for expected in ("工具呼叫失敗", "tool=exchange_rate", "kind=api", "status=exception", "error=ValueError"):
         assert expected in raised

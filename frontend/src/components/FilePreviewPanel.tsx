@@ -177,6 +177,7 @@ const PdfPage: React.FC<{ source: PreviewSource; pageNumber: number }> = ({ sour
   );
 };
 type HtmlPreviewData = Extract<FilePreview, { type: 'html' }>;
+const SCRIPT_PATTERN = /<script|\son\w+\s*=|javascript:/i;
 export const desktopFrame = (width: number, height: number): React.CSSProperties | undefined => {
   if (width <= 0 || width >= DESKTOP_PAGE_WIDTH) return undefined;
   const scale = width / DESKTOP_PAGE_WIDTH;
@@ -191,12 +192,14 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
   const [failedAttempt, setFailedAttempt] = useState<number | null>(null);
   const [loads, setLoads] = useState(0);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  const [runScripts, setRunScripts] = useState(false);
+  const hasScripts = preview.truncated || SCRIPT_PATTERN.test(preview.text);
   const url = link?.attempt === attempt ? link.url : null;
   const failed = failedAttempt === attempt;
   useEffect(() => {
     let active = true;
     if (!source.viewUrl) return undefined;
-    source.viewUrl()
+    source.viewUrl(runScripts)
       .then((value) => {
         if (active) setLink({ attempt, url: value });
       })
@@ -207,7 +210,7 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
     return () => {
       active = false;
     };
-  }, [source, attempt]);
+  }, [source, attempt, runScripts]);
   useEffect(() => {
     const element = area.current;
     if (!element || typeof ResizeObserver === 'undefined') return undefined;
@@ -220,6 +223,10 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
   const reload = () => {
     setLoads(0);
     setAttempt((value) => value + 1);
+  };
+  const allowScripts = () => {
+    setRunScripts(true);
+    reload();
   };
   const frameStyle = desktop && size ? desktopFrame(size.width, size.height) : undefined;
   return (
@@ -244,6 +251,12 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
           </div>
         )}
       </div>
+      {mode === 'page' && hasScripts && !runScripts && (
+        <div className={styles.frameNotice} role="note">
+          <span>沒有執行網頁裡的腳本，所以按鈕和圖表可能沒有反應。腳本能把網頁內容傳到外部，信任這個網頁再執行。</span>
+          <Button size="sm" variant="outline" onClick={allowScripts}>執行腳本</Button>
+        </div>
+      )}
       {mode === 'page' && loads > 1 && (
         <div className={styles.frameNotice} role="status">
           <span>網頁換頁了。預覽只能顯示這一個檔案，連到其他頁面或網站的連結打不開。</span>
@@ -258,7 +271,7 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
             className={`${styles.frame} ${frameStyle ? styles.frameScaled : ''}`}
             style={frameStyle}
             src={url}
-            sandbox="allow-scripts"
+            sandbox={runScripts ? 'allow-scripts' : ''}
             referrerPolicy="no-referrer"
             title={`${source.filename} 的網頁預覽`}
             onLoad={() => setLoads((value) => value + 1)}

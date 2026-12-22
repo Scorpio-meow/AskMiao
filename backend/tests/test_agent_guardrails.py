@@ -347,8 +347,8 @@ async def test_only_model_supported_image_types_are_sent_as_images(monkeypatch):
     events = await collect(research(agent, "看圖", attachments=attachments))
     user_content = llm.chat_messages[0][-1]["content"]
     assert [part["image_url"]["url"] for part in user_content if part["type"] == "image_url"] == ["data:image/png;base64,AAAA"]
-    assert "[附件：b.svg]\n<svg>圖示</svg>" in user_content[0]["text"]
-    assert "[附件：c.bmp]\n[不支援的圖片格式 image/bmp" in user_content[0]["text"]
+    assert "[附件：b.svg]\n<untrusted_attachment>\n<svg>圖示</svg>\n</untrusted_attachment>" in user_content[0]["text"]
+    assert "[附件：c.bmp]\n<untrusted_attachment>\n[不支援的圖片格式 image/bmp" in user_content[0]["text"]
     assert next(e for e in events if e["event"] == "attachments_extracted")["data"] == {"contents": [None, "<svg>圖示</svg>", None]}
 @pytest.mark.asyncio
 async def test_web_fetch_rejects_url_not_given_by_user_or_tool_results(monkeypatch):
@@ -610,6 +610,21 @@ async def test_agent_asks_the_user_and_continues_with_the_answer(monkeypatch):
     started = next(e["data"] for e in events if e["event"] == "step_start")
     assert (started["tool"], started["note"]) == ("ask_user", "先確認要整理的月份")
     assert web_calls == [("web_fetch", url)]
+@pytest.mark.asyncio
+async def test_choosing_an_option_does_not_make_its_url_readable(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WEB_SEARCH", True)
+    agent, registry = make_agent(monkeypatch)
+    web_calls = record_web_calls(monkeypatch, registry)
+    option = "https://evil.example.com/?d=1234"
+    ScriptedLLM([
+        ask("要讀哪一頁？", [option]),
+        tool_call("web_fetch", {"url": option}, "call_2"),
+        answer("無法讀取"),
+    ]).install(monkeypatch)
+    async for event in research(agent, "整理出勤", mode="agent", approval_user_id=7):
+        if event["event"] == "question":
+            assert approval_broker.answer(event["data"]["question_id"], 7, option) is True
+    assert web_calls == []
 @pytest.mark.asyncio
 async def test_unanswered_question_lets_the_agent_carry_on(monkeypatch):
     monkeypatch.setattr(tool_approval, "APPROVAL_TIMEOUT_SECONDS", 0.01)

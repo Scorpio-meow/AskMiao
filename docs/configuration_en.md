@@ -539,6 +539,9 @@ The limits below protect a single backend process and the operator's paid usage.
 | `LLM_KEEPALIVE_EXPIRY_SECONDS` (`core/llm_client.py`) | 2 seconds | How long idle LLM connections stay in the pool; it must be shorter than the model server's keep-alive (5 seconds by default on uvicorn servers such as vLLM), or a request may go out on a connection the server is closing |
 | `MAX_DISCOVERED_MODELS` | 500 | Models returned by "Fetch models from API": the first 500 after sorting by name |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | Seconds a vLLM model's context length is cached before `/models` is read again |
+| `MAX_REPLY_TEXT_CHARS`, `MAX_TOOL_CALLS_PER_REPLY` | 2,000,000 characters, 128 | Text length and tool calls in one model reply, for every connection; past either, the call fails |
+| `MAX_PERSONAL_LLM_RESPONSE_BYTES`, `MAX_PERSONAL_LLM_RESPONSE_SECONDS` | 32 MiB, 1,800 seconds | Total size and time of one reply on a non-admin's personal connection. These connections also refuse compressed replies |
+| `MAX_PERSONAL_LLM_RECORD_BYTES`, `MAX_PERSONAL_LLM_RECORD_LINES` | 4 MiB, 1,000 lines | Size and line count of one record in the stream of a non-admin's personal connection; model lists and error replies are also limited to 4 MiB as a whole |
 
 **Document parsing**
 

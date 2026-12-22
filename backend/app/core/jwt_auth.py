@@ -8,12 +8,13 @@ import bcrypt as bcrypt_lib
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.limits import MIN_PASSWORD_CHARS
 from app.core.request_context import bind_request_user
+from app.core.security_logging import log_security_event
 from app.core.token_revocation import is_revoked, record_revocation
 from app.models import User
 from app.models.database import get_db
@@ -108,8 +109,8 @@ class TokenManager:
                 algorithms=[ALGORITHM],
                 options={"verify_signature": True, "verify_exp": True, "require": ["exp"]}
             )
-        except jwt.PyJWTError:
-            logger.exception("無效的認證權杖: 驗證失敗")
+        except jwt.PyJWTError as exc:
+            logger.warning("無效的認證權杖: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="認證權杖無效：驗證失敗",
@@ -182,9 +183,11 @@ async def get_current_active_user(
 ) -> Dict[str, Any]:
     return current_user
 async def get_current_admin_user(
+    request: Request,
     current_user: Dict[str, Any] = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     if not current_user.get("is_admin", False):
+        log_security_event("ADMIN_ACCESS_DENIED", request=request, user_id=current_user["user_id"], severity="WARNING")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="需要管理員權限"
@@ -226,13 +229,16 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
     if stripped.lower() in COMMON_PASSWORDS:
         return False, "這個密碼太常見，容易被猜中，請換一個"
     return True, ""
-def ensure_not_revoked(db: Session, token: str) -> None:
-    if is_revoked(db, token):
-        raise HTTPException(
+class RevokedTokenError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="權杖已被撤銷",
             headers={"WWW-Authenticate": "Bearer"},
         )
+def ensure_not_revoked(db: Session, token: str) -> None:
+    if is_revoked(db, token):
+        raise RevokedTokenError()
 def revoke_token(db: Session, token: str) -> bool:
     try:
         payload = TokenManager.decode_token_ignoring_expiry(token)

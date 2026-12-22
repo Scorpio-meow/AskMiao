@@ -294,8 +294,8 @@ async def test_document_attachments_are_stored_as_files(session_factory, monkeyp
         assert context["attachments"][1]["data_url"].startswith("data:image/png") and context["attachments"][1]["file_id"] is None
         assert json.loads(bot_message.context_used)["files"] == [{"action": "created", "file": {"id": 99, "filename": "產出.md"}}]
         history = ChatService().get_recent_history(db, start["conversation_id"], before_message_id=bot_message.id + 1, limit=4)
-        assert history[0]["content"].startswith(f"[附件 #{stored.id}：合約.txt]\n第三條")
+        assert history[0]["content"].startswith(f"[附件 #{stored.id}：合約.txt]\n<untrusted_attachment>\n第三條")
         user_message.context_used = json.dumps({"attachments": [{**context["attachments"][0], "content": None}]}, ensure_ascii=False)
         db.commit()
         history = ChatService().get_recent_history(db, start["conversation_id"], before_message_id=bot_message.id + 1, limit=4)
-        assert history[0]["content"].startswith(f"[附件 #{stored.id}：合約.txt]\n（沒有擷取到文字內容）")
+        assert history[0]["content"].startswith(f"[附件 #{stored.id}：合約.txt]\n<untrusted_attachment>\n（沒有擷取到文字內容）")

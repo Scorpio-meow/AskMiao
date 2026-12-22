@@ -539,6 +539,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `LLM_KEEPALIVE_EXPIRY_SECONDS`（`core/llm_client.py`） | 2 秒 | LLM 連線池的閒置連線保留多久；要比模型伺服器的 keep-alive（vLLM 等 uvicorn 伺服器預設 5 秒）短，否則請求可能送到伺服器正在關閉的連線 |
 | `MAX_DISCOVERED_MODELS` | 500 | 「從 API 取得模型」回傳的模型數，依名稱排序後取前 500 個 |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | vLLM 模型上下文長度的快取秒數，過期後重新讀取 `/models` |
+| `MAX_REPLY_TEXT_CHARS`、`MAX_TOOL_CALLS_PER_REPLY` | 2,000,000 字元、128 個 | 模型一次回覆的文字長度與工具呼叫數，所有連線都適用，超過時這次呼叫失敗 |
+| `MAX_PERSONAL_LLM_RESPONSE_BYTES`、`MAX_PERSONAL_LLM_RESPONSE_SECONDS` | 32 MiB、1,800 秒 | 非管理員的個人連線一次回應的總大小與總時間。這類連線也不接受壓縮的回應 |
+| `MAX_PERSONAL_LLM_RECORD_BYTES`、`MAX_PERSONAL_LLM_RECORD_LINES` | 4 MiB、1,000 行 | 非管理員的個人連線串流中單筆資料的大小與行數；模型清單與錯誤回應的整份內容也以 4 MiB 為限 |
 
 **文件解析**
 

@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.limits import MAX_TOOL_RESULT_CHARS
 from app.rag.file_tools import DELETE_FILE_TOOL_NAME, READ_FILE_TOOL_NAME
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, MCP_CATALOG_TOOL_NAMES, SKILL_SCRIPT_TOOL_NAME, SKILL_TOOL_NAMES, WEB_TOOL_NAMES
+from app.core.untrusted_text import untrusted_json
 CITATION_NUMBERS = r"\d+(?:\s*[,，、]\s*\d+)*"
 CITATION_PATTERN = re.compile(rf"\[({CITATION_NUMBERS})\]")
 CITATION_SEPARATOR = re.compile(r"\s*[,，、]\s*")
@@ -332,8 +333,9 @@ class ResearchSession:
                     "snippet": content[:SNIPPET_LENGTH],
                 }, output.get("title"), content)
             self._add_url_source(content)
-    def add_user_text(self, text: str) -> None:
-        self._add_url_source(text)
+    def add_user_text(self, text: str, typed: bool) -> None:
+        if typed:
+            self._add_url_source(text)
         self._user_numbers |= number_tokens(text, True)
     def _add_url_source(self, *texts: Optional[str]) -> None:
         for text in texts:
@@ -371,7 +373,7 @@ class ResearchSession:
             return output["content"]
         return self.wrap_tool_output(output)
     def wrap_tool_output(self, output: Any) -> str:
-        serialized = TOOL_RESULT_TAG_PATTERN.sub("", json.dumps(output, ensure_ascii=False))
+        serialized = untrusted_json(output)
         if len(serialized) > MAX_TOOL_RESULT_CHARS:
             serialized = serialized[:MAX_TOOL_RESULT_CHARS] + prompts.TOOL_RESULT_TRUNCATED
         return (

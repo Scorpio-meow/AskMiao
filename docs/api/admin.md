@@ -30,7 +30,7 @@
 
 管理員不能停用或刪除自己的帳號，也不能移除自己的管理員權限，這些請求回傳 `400`。`PUT` 的 `username` 須為 3–50 字元，只能包含中文、英文字母、數字、底線與連字號（同註冊），`email` 須為有效的電子郵件，否則回傳 `422`；切換 `is_admin` 時 `role` 一併改為 `admin` 或 `user`。
 
-`PUT` 回傳 `{"message": "使用者更新成功", "user": {...}}`，`user` 是更新後的 `UserProfile`；`DELETE` 回傳 `{"message": "使用者刪除成功"}`。兩者找不到使用者時回傳 `404` `使用者不存在`，成功時都會清除統計快取。停用、刪除帳號或取消管理員身分在下一個請求立即生效：停用或刪除的帳號已簽發的權杖隨即失效，也無法再登入；取消管理員身分後，管理端點回傳 `403`。
+`PUT` 回傳 `{"message": "使用者更新成功", "user": {...}}`，`user` 是更新後的 `UserProfile`；`DELETE` 回傳 `{"message": "使用者刪除成功"}`。兩者找不到使用者時回傳 `404` `使用者不存在`，成功時都會清除統計快取。停用、刪除帳號或取消管理員身分在下一個請求立即生效：停用或刪除的帳號已簽發的權杖隨即失效，也無法再登入；取消管理員身分後，管理端點回傳 `403`，並以 `ADMIN_ACCESS_DENIED` 寫入安全日誌（任何非管理員呼叫管理端點時都會記錄）。
 
 變更與刪除帳號會寫入安全日誌並記錄操作的管理員：`PUT` 有實際變更時寫入 `ADMIN_USER_UPDATED`（目標帳號 id，以及 `username`、`email`、`is_active`、`is_admin` 變更前後的值），`DELETE` 寫入 `ADMIN_USER_DELETED`（目標帳號 id、使用者名稱與是否為管理員）；新增帳號、重設密碼與設定共用連線分別寫入 `ADMIN_USER_CREATED`、`ADMIN_PASSWORD_RESET`、`ADMIN_USER_LLM_ACCESS_UPDATED`。
 
@@ -59,6 +59,8 @@
 | DELETE | `/api/admin/conversations/{conversation_id}` | 刪除任一對話與訊息 |
 | GET | `/api/admin/documents` | 全部文件（新到舊），欄位與 `GET /api/documents/` 相同，不含完整文字 |
 | DELETE | `/api/admin/documents/{document_id}` | 與 `DELETE /api/documents/{document_id}` 相同：刪除資料庫紀錄、片段與索引，以及上傳原檔 |
+
+管理員查看或刪除他人的對話會寫入安全日誌並記錄操作的管理員：`ADMIN_CONVERSATIONS_LISTED`（列出的對話數）、`ADMIN_CONVERSATION_READ` 與 `ADMIN_CONVERSATION_DELETED`（對話 id、對話擁有者與訊息數），不記標題與內容。
 
 ## 檢索與索引維運
 
@@ -106,7 +108,7 @@
 
 `total_documents` 是片段數。`GET /api/admin/vector-store/statistics` 回傳 `total_documents`（同樣是片段數）、`total_vectors`、`embedding_dimension`、`bm25_status`（`Available` 或 `Not Available`）、`chunk_size`、`chunk_overlap` 與 `last_reindex`，沒有 `index_type`、`vector_index_exists`、`bm25_index_exists`。
 
-`POST /api/admin/vector-store/reindex` 回傳 `{"message": "索引重建已觸發", "ok": true, "info": {...}}`；`DELETE /api/admin/vector-store/clear` 回傳 `{"message": "向量庫已清空"}`。
+`POST /api/admin/vector-store/reindex` 回傳 `{"message": "索引重建已觸發", "ok": true, "info": {...}}`；`DELETE /api/admin/vector-store/clear` 回傳 `{"message": "向量庫已清空"}`。兩者會寫入安全日誌：`ADMIN_VECTOR_STORE_REINDEXED`（失敗時為 `ADMIN_VECTOR_STORE_REINDEX_FAILED`）與 `ADMIN_VECTOR_STORE_CLEARED`。
 
 ## 共用 API 連線
 

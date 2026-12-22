@@ -7,6 +7,7 @@ from app.api import api_tools, chat as chat_api, mcp
 from app.core.jwt_auth import get_current_user_from_token
 from app.models import CustomApiTool
 from app.models.database import SessionLocal, upgrade_schema
+from app.rag import agent as agent_module
 from app.rag import tool_approval
 from app.rag.research_session import ResearchSession
 from app.rag.tool_approval import ToolApprovalBroker, approval_broker, default_requires_approval
@@ -65,6 +66,21 @@ async def test_agent_waits_for_the_users_decision(monkeypatch, decision):
     assert required["tool"] == "create_order" and required["arguments"] == {"item": "A", "qty": 1}
     assert required["target"] == "POST api.example.com"
     assert executed == ([("create_order", {"item": "A", "qty": 1})] if decision else [])
+@pytest.mark.anyio
+@pytest.mark.parametrize("decision, outcome", [(True, "approved"), (False, "refused"), (None, "timed_out")])
+async def test_approval_decisions_are_written_to_the_security_log(monkeypatch, decision, outcome):
+    logged = []
+    monkeypatch.setattr(agent_module, "log_security_event", lambda event, **kwargs: logged.append((event, kwargs)))
+    monkeypatch.setattr(tool_approval, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    agent, _ = approval_agent(monkeypatch)
+    await run_with_decision(agent, decision)
+    [(event, kwargs)] = logged
+    assert (event, kwargs["user_id"]) == ("TOOL_APPROVAL_RESOLVED", 5)
+    assert kwargs["details"] == {
+        "conversation_id": None, "tool": "create_order", "kind": "custom_api", "target": "POST api.example.com",
+        "outcome": outcome, "remember": False,
+    }
+    assert "qty" not in str(kwargs)
 @pytest.mark.anyio
 async def test_agent_without_an_approver_never_runs_the_tool(monkeypatch):
     agent, executed = approval_agent(monkeypatch)

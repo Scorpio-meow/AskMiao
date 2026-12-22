@@ -72,6 +72,22 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **The security log now covers conversations, the vector store, and approvals**: an admin listing, viewing, or deleting other users' conversations writes `ADMIN_CONVERSATIONS_LISTED`, `ADMIN_CONVERSATION_READ`, and `ADMIN_CONVERSATION_DELETED` (without titles or content), and clearing or reindexing the vector store writes `ADMIN_VECTOR_STORE_CLEARED` and `ADMIN_VECTOR_STORE_REINDEXED`; a non-admin calling an admin endpoint writes `ADMIN_ACCESS_DENIED`, reusing a refresh token writes `REFRESH_TOKEN_REUSED`, and the outcome of a tool call approval writes `TOOL_APPROVAL_RESOLVED`.
+
+### Changed
+
+- **Web page previews no longer run scripts by default**: when a page has scripts, the preview says so and offers "執行腳本" (run scripts), to be clicked only for pages you trust. The body of `POST /api/chat/files/{file_id}/view-token` gains the required field `run_scripts`, so programs that call this endpoint themselves need to change too.
+
+### Security
+
+- **Attachments, web pages, and knowledge-base content can pass for system or user messages less easily**: attachments and the knowledge-base catalog now have untrusted-data markers too, and hidden characters, forged markers, and model role tokens in the content are neutralized before it reaches the model; picking one of the research assistant's own options no longer makes a URL in it count as supplied by the user.
+- **Web page previews are isolated more completely**: with scripts off, the page does not connect to any external site.
+- **Replies on personal API connections have size and time limits**: on connections that non-admins set up themselves, one reply is limited to 32 MiB and 30 minutes, and compressed replies are refused; on every connection one reply is limited to 2,000,000 characters and 128 tool calls. See [resource limits](docs/configuration_en.md#resource-limits) for every limit.
+- **Log entries cannot be forged and are harder to flush out**: control characters in messages are always escaped and every line of a stack trace is prefixed; an invalid access token writes a single line, and requests blocked by the rate limit no longer write one access log line each.
+- **Container permissions are tighter**: all four containers in `deploy/docker-compose.yml` are barred from gaining new privileges, and the backend drops every Linux capability and no longer receives the database admin password or the SearXNG secret, which it does not need. `deploy/.env` needs no change.
+
 ## [12.0.0] - 2026-12-22
 
 > [!IMPORTANT]

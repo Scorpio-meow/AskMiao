@@ -27,10 +27,10 @@ flowchart TB
     end
 
     subgraph Gateway ["Middleware (outermost first)"]
-        AccessLog["AccessLogMiddleware<br/>request ID and access log"]
-        BodyLimit["RequestBodyLimitMiddleware<br/>request body limit"]
         CORS["CORSMiddleware<br/>origin allowlist"]
         RateLimit["RateLimitMiddleware<br/>per-IP rate limit (when RATE_LIMIT_ENABLED)"]
+        AccessLog["AccessLogMiddleware<br/>request ID and access log"]
+        BodyLimit["RequestBodyLimitMiddleware<br/>request body limit"]
         SecHeaders["SecurityHeadersMiddleware<br/>security response headers"]
     end
 
@@ -60,7 +60,7 @@ flowchart TB
         Mem[("Process memory<br/>rate and login failure counters, pending approvals, cache")]
     end
 
-    Client --> AccessLog --> BodyLimit --> CORS --> RateLimit --> SecHeaders
+    Client --> CORS --> RateLimit --> AccessLog --> BodyLimit --> SecHeaders
     SecHeaders --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
     ChatAPI --> Agent --> Registry
     Agent --> Approval
@@ -126,7 +126,9 @@ AskMiao/
 │   │   │   ├── tool_secrets.py         # Tool credential encryption and admin API masking
 │   │   │   ├── limits.py               # Resource limit constants
 │   │   │   ├── error_response.py       # Client-facing error codes
-│   │   │   ├── security_logging.py     # Two-layer log redaction
+│   │   │   ├── security_logging.py     # Two-layer log redaction, control character escapes, and stack trace prefixes
+│   │   │   ├── untrusted_text.py       # Neutralizes hidden characters, forged markers, and role tokens before content reaches the model
+│   │   │   ├── personal_llm_transport.py # Size and time limits for replies on users' personal LLM connections
 │   │   │   ├── audit.py                # Which columns an edit changed, for security events (credentials compared decrypted)
 │   │   │   ├── cache.py                # In-process cache
 │   │   │   ├── html_text.py            # HTML-to-text and title extraction
@@ -451,13 +453,13 @@ Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade
 
 ### Logging and request tracing
 
-The console, `app.log`, and `security.log` share one format with one entry per line; line breaks inside a message become `\n`, so a message cannot forge another line. `LOG_LEVEL` sets the level; rotation is listed under [Configuration: resource limits](configuration_en.md#resource-limits).
+The console, `app.log`, and `security.log` share one format with one entry per line; line breaks and other control characters inside a message become escapes such as `\n`, and every line of a stack trace starts with `    | `, so neither can forge another line. `LOG_LEVEL` sets the level; rotation is listed under [Configuration: resource limits](configuration_en.md#resource-limits).
 
 ```text
 2026-11-02 03:10:12 - app.access - INFO - [4f9c2a7e1b3d5f60] method=POST path=/api/chat/send status=200 duration_ms=8123 bytes=5120 ip=127.0.0.1 user=1
 ```
 
-The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, outermost) generates a 16-character ID for every HTTP request; a well-formed incoming `X-Request-ID` (starts with a letter or digit, only letters, digits, `.`, `_`, and `-`, 8 to 64 characters) is reused so entries can be matched with the reverse proxy's. When serving other devices, have the reverse proxy overwrite this header (for example nginx with `proxy_set_header X-Request-ID $request_id;`) so client-supplied values do not get in. The ID appears in:
+The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, inside CORS and the rate limit) generates a 16-character ID for every HTTP request that gets past those two; CORS preflights and `429` responses from the rate limit get no ID and no access log line; a well-formed incoming `X-Request-ID` (starts with a letter or digit, only letters, digits, `.`, `_`, and `-`, 8 to 64 characters) is reused so entries can be matched with the reverse proxy's. When serving other devices, have the reverse proxy overwrite this header (for example nginx with `proxy_set_header X-Request-ID $request_id;`) so client-supplied values do not get in. The ID appears in:
 
 - the `X-Request-ID` response header (CORS also lets the frontend read it);
 - every log line written during the request, including work handed to threads (such as document parsing and indexing); lines outside a request (startup, periodic scans) show `[-]`;
@@ -468,7 +470,7 @@ The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, outer
 |---|---|---|---|
 | Access | `app.access` | `INFO`; `WARNING` for `5xx` or an exception | One line per `/api` request when it ends: `method`, `path`, `query_keys` (parameter names only), `status`, `duration_ms` (streamed responses count until the last byte), `bytes`, `ip`, `user` (the account id from the token or a successful login, `-` when anonymous), `error` (exception class) |
 | Model calls | `app.core.llm_client` | `INFO` for start, completion, and cancellation; `WARNING` for failures | Start: `mode` (`chat`/`stream`), `provider`, `model`, `host`, `messages`, `prompt_chars`, `images`, `tools`, `reasoning`, `timeout_s`. Completion: `duration_ms`, `output_chars`, `tool_calls`, `stop_reason`, and the usage the provider returned: `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens` (Claude reports `cache_read_tokens` and `cache_creation_tokens`, plus `served_model` when the server switched models; Ollama adds `load_ms`, `prompt_eval_ms`, `eval_ms`, and `total_ms`). Streams add `first_chunk_ms` and `chunks`. Failure: `error` (exception class), `detail`, `timeout_s` |
-| Tool calls | `app.rag.tools` | `INFO` on success; `WARNING` when the result has an `error` or the tool raises | `tool`, `kind` (`builtin`, `skill_script`, `mcp`, `api`), `status` (`ok`, `error`, `exception`, `cancelled`), `duration_ms`, `arg_keys` (parameter names only), `result_chars`, `error` |
+| Tool calls | `app.rag.tools` | `INFO` on success; `WARNING` when the result has an `error` or the tool raises | `tool`, `kind` (`builtin`, `skill_script`, `mcp`, `api`), `user` (the asking account's id), `status` (`ok`, `error`, `exception`, `cancelled`), `duration_ms`, `arg_keys` (parameter names only), `result_chars`, `error` |
 | Tool calls that did not run | `app.rag.agent` | `INFO` | Calls the research loop blocked or skipped: `tool`, `status` (`refused` when a research rule refused it, `not_approved` when the user declined or the approval timed out, `approval_unavailable` when no user could approve), `duration_ms` (including time spent waiting for approval) |
 | Rate limiting | `app.core.security` | `WARNING` | Two lines per client IP and window: when it is first blocked (`ip`, `path`, `limit`, `period_s`) and when the window ends (`blocked` and the count per path, up to `MAX_RATE_LIMIT_LOGGED_PATHS` paths) |
 

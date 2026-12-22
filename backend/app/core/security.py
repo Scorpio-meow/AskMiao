@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Deque, Dict
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 import logging
 from app.core.limits import MAX_RATE_LIMIT_LOGGED_PATHS, MAX_TRACKED_ADDRESSES
 from app.core.security_logging import log_fields, truncate_log_value
@@ -16,7 +17,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if "frame-ancestors" not in response.headers.get("Content-Security-Policy", ""):
             response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
         if "Server" in response.headers:
             del response.headers["Server"]
@@ -31,9 +32,9 @@ class _BlockedWindow:
         path = truncate_log_value(path)
         if path in self.paths or len(self.paths) < MAX_RATE_LIMIT_LOGGED_PATHS:
             self.paths[path] += 1
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, calls: int, period: int):
-        super().__init__(app)
+class RateLimitMiddleware:
+    def __init__(self, app: ASGIApp, calls: int, period: int):
+        self.app = app
         self.calls = calls
         self.period = period
         self.clients: "OrderedDict[str, Deque[float]]" = OrderedDict()
@@ -63,8 +64,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             period_s=self.period,
             paths=",".join(f"{path}×{count}" for path, count in window.paths.most_common()),
         ))
-    async def dispatch(self, request: Request, call_next):
-        client_ip = request.client.host
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        client_ip = scope["client"][0]
         current_time = time.time()
         timestamps = self.clients.get(client_ip)
         if timestamps is None:
@@ -77,12 +81,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         while timestamps and current_time - timestamps[0] >= self.period:
             timestamps.popleft()
         if len(timestamps) >= self.calls:
-            self._record_block(client_ip, request.url.path, current_time)
-            return Response(
+            self._record_block(client_ip, scope["path"], current_time)
+            rejection = Response(
                 content="Rate limit exceeded. Please try again later.",
                 status_code=429,
                 headers={"Retry-After": str(self.period)}
             )
+            await rejection(scope, receive, send)
+            return
         timestamps.append(current_time)
-        response = await call_next(request)
-        return response
+        await self.app(scope, receive, send)

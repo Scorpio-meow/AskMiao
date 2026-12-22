@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 import threading
 from collections import OrderedDict
 from datetime import date, datetime, time
@@ -27,6 +28,11 @@ from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.file_builders import decode_text, run_file_job, with_checked_file
 from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
 HTML_EXTENSIONS = (".html", ".htm")
+LINK_TAG = re.compile(r"<link(?=[\s/>])", re.IGNORECASE)
+FRAME_TAG = re.compile(r"<(/?)(i?frame)(?=[\s/>])", re.IGNORECASE)
+def without_outside_connections(page: bytes) -> bytes:
+    text = LINK_TAG.sub("<meta", decode_text(page))
+    return FRAME_TAG.sub(r"<\1x-\2", text).encode("utf-8")
 MARKDOWN_EXTENSIONS = (".md", ".markdown")
 UNSUPPORTED = "這種檔案無法預覽，請下載後開啟"
 class RecentFiles:

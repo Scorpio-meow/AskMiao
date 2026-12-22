@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 def setup_middlewares(app: FastAPI) -> None:
     app.add_middleware(SecurityHeadersMiddleware)
     logger.info("SecurityHeadersMiddleware loaded")
+    app.add_middleware(RequestBodyLimitMiddleware)
+    app.add_middleware(AccessLogMiddleware)
     if settings.RATE_LIMIT_ENABLED:
         app.add_middleware(
             RateLimitMiddleware, 
@@ -35,8 +37,6 @@ def setup_middlewares(app: FastAPI) -> None:
     )
     logger.info(f"CORS 白名單: {allowed_origins}")
     
-    app.add_middleware(RequestBodyLimitMiddleware)
-    app.add_middleware(AccessLogMiddleware)
     if settings.ENVIRONMENT == "production":
         logger.info("CORS 生產模式：嚴格白名單")
     else:

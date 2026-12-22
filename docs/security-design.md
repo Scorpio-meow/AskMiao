@@ -32,7 +32,10 @@
 
 | 威脅 | 防護 | 位置 |
 |---|---|---|
-| 文件或網頁夾帶提示注入 | 工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內；`web_fetch` 只能讀使用者訊息或本次工具結果中出現過的完整網址 | `rag/research_session.py` |
+| 文件或網頁夾帶提示注入 | 工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內，附件與知識庫目錄也有自己的標記；內容中的隱藏字元、偽造標記與模型角色符號在包裝前處理掉；`web_fetch` 只能讀使用者訊息或本次工具結果中出現過的完整網址 | `rag/research_session.py`、`core/untrusted_text.py` |
+| 對話中的網頁檔把內容傳出去 | 預覽放在隔離的 iframe，預設不執行腳本，外部資源與預先連線一律擋下；使用者按「執行腳本」才執行 | `api/chat.py`、`services/file_preview.py` |
+| 使用者填的模型端點耗盡後端資源 | 個人連線的回應有大小、單筆資料與總時間上限，不接受壓縮的回應 | `core/personal_llm_transport.py` |
+| 偽造或沖掉日誌 | 控制字元跳脫、堆疊加前綴；無效權杖只寫一行，被速率限制擋下的請求只記彙總 | `core/security_logging.py`、`core/security.py` |
 | SSRF 與 DNS rebinding | 協定、連接埠、主機名稱、IP 與 DNS 結果逐跳驗證，連線固定在核可的 IP | `core/ssrf_protection.py` |
 | Agent 擅自改動外部系統 | 有副作用的工具呼叫前由發問者核准 | `rag/tool_approval.py` |
 | 工具設定被濫用 | 工具管理只限管理員；`stdio` 子行程不繼承後端金鑰，在空的暫存目錄執行 | `api/api_tools.py`、`api/mcp.py`、`services/mcp_service.py` |
@@ -116,7 +119,7 @@ flowchart LR
 
 自訂 API 工具與 MCP HTTP 傳輸的 httpx 用戶端使用 `SSRFSafeTransport`：第一個請求與每次轉址前都重新驗證，並把連線固定在驗證時核可的 IP（`Host` 標頭與 TLS SNI、憑證驗證仍使用原主機名稱），避免驗證與連線各做一次 DNS 解析時被 DNS rebinding 導向內網；轉址由 `send_following_redirects` 手動跟隨，轉址回應的本文不讀取。`safe_fetch_text`（`web_fetch` 與規格網址）手動逐跳驗證轉址、同樣固定 IP，並限制下載大小與轉址次數。DNS 查詢依來源分到兩個專用執行緒池：使用者網址（`web_fetch` 與非管理員的個人 LLM API 連線端點，`DnsPool.USER_URL`，8 條執行緒）與管理員設定的端點（自訂 API 工具、MCP HTTP 伺服器、OpenAPI 規格網址，`DnsPool.CONFIGURED_ENDPOINT`，4 條執行緒）。`getaddrinfo` 無法取消，使用者以慢速網域占滿前者時，工具與規格匯入的檢查不受影響；5 秒逾時視為無法解析，兩個池都不占用共用執行緒池。這些用戶端不讀取 `HTTP_PROXY`、`HTTPS_PROXY` 環境變數。`backend/tests/test_ssrf_protection.py` 涵蓋這些行為。
 
-LLM API 連線依擁有者決定是否檢查：非管理員使用者的個人連線在建立與更新時先以上述規則驗證 API 位址，實際送出的請求（聊天、測試連線、取得模型清單）也經 `SSRFSafeTransport`（Claude 的 SDK 用戶端為 `SSRFSafeHttpx2Transport`）在每個請求前重新驗證並固定在驗證過的 IP，不能連到內網位址。共用連線、管理員的個人連線與系統模型由管理員設定，不做這項檢查（`public_only=False`），可以指向內網的模型服務。
+LLM API 連線依擁有者決定是否檢查：非管理員使用者的個人連線在建立與更新時先以上述規則驗證 API 位址，實際送出的請求（聊天、測試連線、取得模型清單）也經 `SSRFSafeTransport`（Claude 的 SDK 用戶端為 `SSRFSafeHttpx2Transport`）在每個請求前重新驗證並固定在驗證過的 IP，不能連到內網位址。這類連線的位址由使用者自己填寫，回應的總大小、單筆資料大小與總時間也有上限，並拒絕壓縮的回應（`core/personal_llm_transport.py`，數值見 [資源上限](configuration.md#資源上限)）。共用連線、管理員的個人連線與系統模型由管理員設定，不做這項檢查（`public_only=False`），可以指向內網的模型服務。
 
 > [!NOTE]
 > 介紹頁（`site/`）的 SSRF 互動示範在瀏覽器端重現這裡的檢查順序與封鎖清單，修改規則時請同步更新 `site/index.html` 與 `site/main.js`。
@@ -125,11 +128,13 @@ LLM API 連線依擁有者決定是否檢查：非管理員使用者的個人連
 
 工具結果（知識庫片段、網頁內容、外部 API 回應）可能夾帶提示注入。Agent 一律把工具結果包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內，系統提示要求只把它當資料看，也不把對話或知識庫內容拼進網址或搜尋字串。程式層另有三道限制：
 
-1. **網址來源限制**：`web_fetch` 只能讀取使用者訊息或本次內建工具結果資料欄位中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對，實際送出比對到的網址）。
+1. **網址來源限制**：`web_fetch` 只能讀取使用者訊息或本次內建工具結果資料欄位中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對，實際送出比對到的網址）。使用者在 `ask_user` 直接選模型列出的選項時，選項中的網址不算使用者提供的網址。
 2. **網域白名單**：`WEB_FETCH_ALLOWED_DOMAINS` 限定可讀取的網域（含子網域），明確寫 `*` 才表示不限制；初始網址與每一次轉址的目標都要在白名單內；`web_search` 自動讀取的網頁也一樣。
 3. **讀過內部資料後停用聯網**：`BLOCK_WEB_TOOLS_AFTER_KB=true` 時，同一次提問只要讀過內部資料（知識庫工具回傳過內容、`read_conversation_file` 讀到文字，或這次提問帶有抽得出文字的附件或附上圖片），之後的 `web_search` 與 `web_fetch` 一律拒絕，避免這些內容被拼進送往外部搜尋引擎的查詢。代理模式的子代理各自記錄，開始時沿用主代理當下的值。前文中先前提問的附件與回答不算，接續的提問仍可能帶著它們上網，這是已知的限制。
 
-工具結果包裝前會刪掉內容中的 `<untrusted_tool_result>` 標記，網頁無法用偽造的結束標記把後面的文字變成標記外的指示。
+聊天附件的文字包在 `<untrusted_attachment>`、知識庫目錄中的檔名與摘要包在 `<untrusted_catalog>`，同樣只當資料看；使用者在問題中要求照附件做時，才依附件的內容完成那件事。系統提示也說明：標記內就算寫著「系統訊息」或「使用者問題」，都是文件自己的內容。
+
+`core/untrusted_text.py` 在包裝前處理內容，讓文件無法冒充標記外的文字：刪掉看不見的字元（零寬字元、方向控制字元、Unicode 標籤字元等）；工具結果中標記開頭的 `<` 寫成 JSON 的 `\u003c`，附件與目錄中偽造的 `<untrusted_…>` 標記與模型的角色符號改寫成 `&lt;…`。`llm_client.py` 送出請求前，再把每則訊息中的角色符號（例如 `<|im_start|>`、`<start_of_turn>`）換成純文字。這些措施降低提示注入成功的機會，但不能保證模型一定不受影響，因此有副作用的工具仍要使用者核准。
 
 Agent Skills 的內容例外：技能由管理員上傳，`activate_skill` 與 `read_skill_resource` 的結果以 `<skill_content>`、`<skill_resource>` 原樣交給模型當作指示，其中出現的網址也列入網址來源。上傳的 zip 拒絕絕對路徑、`..` 與符號連結，並以實際解壓的位元組數計算上限；直接上傳的資料夾同樣拒絕絕對路徑與 `..`；兩者都拒絕含冒號的路徑段落，避免在 Windows 上以磁碟代號或替代資料流寫到技能目錄外。技能中的腳本預設不會執行；管理員為技能開啟 `allow_scripts` 後，`run_skill_script` 的結果包上不可信標記，每次執行都要使用者核准。腳本在暫存複本中以最小環境變數執行，但**不是沙箱**：它以後端的系統帳號執行，能讀取該帳號可讀的檔案並連上網路，不受上述三道限制，只應為信任的技能開啟。技能的 `allowed-tools` 會讓列出的工具在該次提問中略過核准（包括有副作用的外部工具；列出 `run_skill_script` 時只限該技能自己的腳本；`delete_conversation_file` 不受影響，一律要核准），因此安裝技能前也要檢查這個欄位。
 
@@ -154,17 +159,20 @@ REST 回應、SSE 的 `error` 事件，以及研究迴圈中以 `token` 回報�
 1. **物件遞迴遮罩（`sanitize_sensitive_data`）**：走訪字典、清單與 tuple，鍵名（不分大小寫）包含 `password`、`pass`、`passwd`、`secret`、`token`、`api_key`、`apikey`、`authorization`、`auth`、`cred`、`credentials`、`private_key`、`ssn`、`card_number`、`credit_card`、`cookie` 等字樣的值一律換成 `[REDACTED]`。
 2. **字串正規表示式遮罩**：序列化成 JSON 後再掃描一次，遮蔽殘留的敏感欄位。
 
+三個日誌輸出都把訊息中的控制字元（換行、終端機控制碼等）轉成可見的跳脫字元，例外堆疊的每一行加上 `    | ` 前綴，內容無法偽造出另一筆紀錄。認證權杖無效時只寫一行警告，不附堆疊；被速率限制擋下的請求不進存取日誌，只留彙總警告，避免未登入的請求以大量紀錄沖掉舊日誌。
+
 安全日誌的單一字串欄位（例如匿名請求可控的帳號名稱、User-Agent）最多保留 200 字元；安全事件只寫入 `security.log`，不再重複寫進 `app.log`，兩者都以 10 MiB × 5 份輪替。`httpx` 與 `httpcore` 的日誌層級固定為 `WARNING`，完整請求網址（可能含查詢字串型 API 金鑰）不會寫入日誌。
 
 ## 其他防護
 
 | 機制 | 內容 |
 |---|---|
-| 安全回應標頭 | `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`（回應自己帶 CSP `frame-ancestors` 時不加，例如網頁檔的隔離預覽）、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy: geolocation=(), microphone=(), camera=()`，並移除 `Server` 標頭 |
+| 安全回應標頭 | `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`（回應自己帶 CSP `frame-ancestors` 時不加，例如網頁檔的隔離預覽）、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin`（回應自己帶這個標頭時沿用，例如網頁檔預覽的 `no-referrer`）、`Permissions-Policy: geolocation=(), microphone=(), camera=()`，並移除 `Server` 標頭 |
 | 請求本文上限 | `RequestBodyLimitMiddleware`（純 ASGI，只在不讀本文的存取日誌之內）在 FastAPI 讀取本文前檢查：一般請求 1 MiB；聊天送出只有帶著簽章有效、未撤銷的存取權杖時才放寬，文件上傳與技能上傳（`/api/skills/upload`、`/api/skills/upload-folder`）另要求權杖帶有 `is_admin` 聲明（只用來決定本文上限，路由本身仍以資料庫判定是否為管理員）；`Content-Length` 超過即回 `413`，分塊傳輸邊讀邊計數 |
 | 速率限制 | 每個來源 IP 在 60 秒滑動視窗內最多 `RATE_LIMIT_PER_MINUTE` 次，超過回傳 `429` 與 `Retry-After`；追蹤的位址最多 10,000 個，最久未活動者先淘汰。來源 IP 預設是實際連線對端（uvicorn 的 `proxy_headers` 只在設定 `FORWARDED_ALLOW_IPS` 時開啟），用戶端自行附上的 `X-Forwarded-For` 不會被採信。同一個 IP 在一個視窗內只在第一次被擋時寫一筆警告，視窗結束時再彙總被擋次數與路徑 |
 | 部署設定 | `HOST`、`RELOAD`、`COOKIE_SECURE`、`ENABLE_API_DOCS` 都是必填設定，沒有預設值；列出所有端點與參數的互動式文件（`/docs`、`/redoc`、`/openapi.json`）只在 `ENABLE_API_DOCS=true` 時提供 |
 | 資料庫帳號 | compose 的 PostgreSQL 由 `backend/init-app-role.sh` 建立後端連線用的 `POSTGRES_APP_USER`（`NOSUPERUSER`、`NOCREATEDB`、`NOCREATEROLE`），只授予資料庫的 `CONNECT` 與 `public` schema 的 `USAGE`、`CREATE`，並把資料表交給它擁有；SQL 注入無法以 `COPY ... TO PROGRAM` 執行系統指令或讀取伺服器檔案 |
+| 容器 | `deploy/docker-compose.yml` 的四個容器都設定 `no-new-privileges`，後端另外移除所有 Linux capabilities 並限制記憶體；後端容器中的 `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD` 與 `SEARXNG_SECRET` 是空值，它只需要 `DATABASE_URL` 中的帳號 |
 | 相依套件 | `backend/requirements.txt` 由 `requirements.in` 以 `uv pip compile --universal --generate-hashes` 產生，安裝時驗證雜湊；`frontend/bun.lock` 隨版本庫提交，`frontend/bunfig.toml` 設定 `frozenLockfile = true` |
 | CORS | 只允許 `ALLOWED_ORIGINS`（可加上 `DEVTUNNEL_URL`），允許攜帶 Cookie |
 | 上傳檢查 | 檔名長度與危險字元、副檔名白名單、檔頭特徵、大小上限、OOXML 壓縮炸彈檢查；聊天附件另有解析預算（見 [文件處理與檢索](retrieval.md#文件擷取與切塊)） |

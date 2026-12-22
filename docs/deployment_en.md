@@ -64,7 +64,7 @@ BACKEND_MEMORY_LIMIT=6g \
 
 `gen-env.sh` copies `backend/.env.example` and appends the deployment settings: `HOST=0.0.0.0`, `ENVIRONMENT=production`, `COOKIE_SECURE`, a randomly generated `TOOL_SECRETS_KEY`, `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`, `POSTGRES_APP_USER=askmiao_app`, a `DATABASE_URL` pointing at `postgres:5432`, and the five values above. Only the owner can read or write the file, and the script refuses to overwrite an existing `deploy/.env`.
 
-The file is both the source of compose variables and the environment of the backend container. Other settings (for example `MAX_FILE_SIZE_MB` or `ALLOW_REGISTRATION`) can be edited directly in `deploy/.env`; see the [configuration reference](configuration_en.md) for each one.
+The file is both the source of compose variables and the environment of the backend container; `POSTGRES_PASSWORD`, `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD`, and `SEARXNG_SECRET`, which the backend does not need, are set to empty inside the backend container. Other settings (for example `MAX_FILE_SIZE_MB` or `ALLOW_REGISTRATION`) can be edited directly in `deploy/.env`; see the [configuration reference](configuration_en.md) for each one.
 
 > [!IMPORTANT]
 > Keep `deploy/.env` safe and separate from the database backups. If `TOOL_SECRETS_KEY` is lost or replaced, stored custom API tool credentials, MCP server credentials, and API connection keys can no longer be decrypted and must be entered again.
