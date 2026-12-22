@@ -22,7 +22,7 @@ def scanned_pdf(pages):
         for _ in range(pages):
             document.new_page()
         return document.tobytes()
-def slow_pdf():
+def large_pdf():
     with pymupdf.open() as document:
         page = document.new_page()
         page.insert_text((50, 72), "seed")
@@ -74,14 +74,15 @@ def test_ocr_is_called_from_the_server_process(tmp_path):
     text = DocumentProcessor.extract_document(saved(tmp_path, "scan.pdf", scanned_pdf(3)), "", LIMITS, ocr).text
     assert seen == [(os.getpid(), b"\x89PNG")] * 3
     assert text.count("掃描頁的文字") == 3
-def test_slow_documents_are_refused_by_every_entry_point(monkeypatch, tmp_path):
-    data = slow_pdf()
-    limits = replace(LIMITS, max_parse_seconds=2)
+def test_documents_over_the_time_limit_are_refused_by_every_entry_point(monkeypatch, tmp_path):
+    data = large_pdf()
+    limits = replace(LIMITS, max_parse_seconds=0)
+    monkeypatch.setattr(parse_sandbox, "PARSE_WATCH_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(file_builders, "CHAT_ATTACHMENT_EXTRACTION_LIMITS", limits)
     monkeypatch.setattr(file_preview, "CHAT_ATTACHMENT_EXTRACTION_LIMITS", limits)
     with pytest.raises(DocumentLimitExceeded, match="時間或記憶體上限"):
-        DocumentProcessor.extract_document(saved(tmp_path, "slow.pdf", data), "", limits, None)
+        DocumentProcessor.extract_document(saved(tmp_path, "large.pdf", data), "", limits, None)
     with pytest.raises(ConversationFileError, match="時間或記憶體上限"):
-        file_builders.file_text("slow.pdf", data)
+        file_builders.file_text("large.pdf", data)
     with pytest.raises(ConversationFileError, match="時間或記憶體上限"):
         file_preview.render_pdf_page(data, 1)
