@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **12.0.0**（從 11.1.0 升級見 [升級指南](upgrading.md#從-1110-升級到-1200)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **2026.12.0**（從 12.0.0 升級見 [升級指南](upgrading.md#從-1200-升級到-2026120)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -104,7 +104,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（12.0.0） |
+| 供應商 | 預先帶入的模型（2026.12.0） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-sonnet-5`、`claude-opus-5`、`claude-fable-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -560,7 +560,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 | 常數 | 值 | 說明 |
 |---|---|---|
-| `MAX_OCR_PIXELS` | 25,000,000 像素 | OCR 時單頁點陣化的像素上限，超過時降低解析度 |
+| `MAX_OCR_PIXELS` | 25,000,000 像素 | OCR 時單頁點陣化的像素上限，圖片檔也一樣，超過時降低解析度。圖片在解析行程中解碼，像素太多而超過該行程的記憶體上限時，當作解析超過上限 |
 | `OCR_PAGE_TIMEOUT_SECONDS` | 120 秒 | 每頁 OCR 最多等多久；超過時取消這次模型呼叫，當作辨識失敗。`LLM_TIMEOUT` 只算多久沒收到資料，模型不停輸出時不會觸發 |
 | `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 秒 | 文件摘要（AI 智慧大綱）的模型呼叫最多等多久；超過時取消呼叫，改用規則產生的摘要 |
 | `OCR_SPARSE_PAGE_MAX_CHARS`、`OCR_IMAGE_COVERAGE_RATIO` | 200 字元、0.5 | PDF 頁面的文字（不含空白）少於 200 字、圖片又蓋住至少一半版面時，視為蓋了文字章的掃描頁，送 OCR |
@@ -569,11 +569,12 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_RECORD_LABEL_CHARS` | 80 字元 | 結構化記錄標頭中識別欄位值的長度，超過時截斷並加上「…」；欄位本身的值不截斷 |
 | `MAX_SUMMARY_FIELD_NAMES` | 8 個 | 結構化資料的摘要最多列出的欄位名稱數 |
 | `MAX_OOXML_COMPRESSION_RATIO` | 100 | 解壓後超過 10 MiB（`OOXML_RATIO_CHECK_MIN_BYTES`）的單一成員或整個檔案，壓縮比不可超過此值；兩組預算相同 |
-| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | 整個行程同時解析的聊天附件與對話檔案（讀取、修改與預覽）數；乘上解析行程的 1 GiB 上限，就是附件解析最多用掉的記憶體 |
+| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | 整個行程同時處理的聊天附件（含圖片解碼）與對話檔案（建立、讀取、修改與預覽）數；乘上解析行程的 1 GiB 上限，就是附件解析最多用掉的記憶體 |
+| `MAX_PARSE_ERROR_BYTES` | 1 MiB | 解析行程的回覆在上述結果上限之外，另留給錯誤訊息與堆疊的空間；超過時當作解析超過上限 |
 | `MAX_IDLE_PARSE_WORKER_BYTES` | 384 MiB | 解析行程做完一個檔案後會留著給下一個檔案用；記憶體超過此值時改為結束，下次重新啟動 |
 | `PARSE_WATCH_INTERVAL_SECONDS` | 0.1 秒 | 每隔多久檢查一次解析行程的時間與記憶體 |
 
-文件的解析、預覽與修改都在獨立的解析行程中進行（`app/services/parse_sandbox.py`），由後端監看，超過時間或記憶體上限就強制結束，後端本身不受影響。超過上限時，管理員上傳的該檔案上傳失敗，聊天附件改告知模型未讀取內容，預覽顯示無法預覽的原因。OCR 由後端呼叫模型，不在解析行程中進行。
+文件的解析、預覽與修改都在獨立的解析行程中進行（`app/services/parse_sandbox.py`），由後端監看，超過時間或記憶體上限就強制結束，後端本身不受影響。超過上限時，管理員上傳的該檔案上傳失敗，聊天附件改告知模型未讀取內容，預覽顯示無法預覽的原因。OCR 由後端呼叫模型，不在解析行程中進行。解析行程只拿到系統與 AskMiao 設定用的環境變數，其中 `DATABASE_URL` 與 `TOOL_SECRETS_KEY` 換成無效的值；在支援 Landlock 的 Linux 核心上，它也只讀得到程式與交給它的檔案（見 [安全設計：其他防護](security-design.md#其他防護)）。純文字檔的解碼與網頁檔預覽在後端進行。
 
 OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python-docx 與 python-pptx 會把 XML 部件整份建成 DOM（記憶體約為 XML 大小的 15 至 30 倍），哪些成員算進 XML 總量依 `[Content_Types].xml` 判定（另含 `.rels` 與該檔本身），改副檔名無法繞過；`.xlsx` 以串流讀取，不套用此項。超過任一項 OOXML 預算時，管理員上傳的該檔案上傳失敗；聊天附件則不解析，改告知模型附件超過解析上限、未讀取內容。超過長度的 JSON、JSONL、YAML 與 JS 宣告附件不解析成結構化記錄，只做線性的雜訊清除。CSV 與 XLSX 不套用這個長度上限；YAML 的別名展開後節點數超過原始文字長度時一律放棄解析，改以純文字處理。
 
@@ -607,8 +608,10 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 | `MAX_TRACKED_LOGIN_ACCOUNTS` | 10,000 | [登入失敗節流](#登入失敗節流) 同時追蹤的登入識別數，最久沒有新失敗的先淘汰 |
 | `MAX_LOG_FIELD_CHARS` | 200 字元 | 安全日誌中單一字串欄位（例如帳號名稱、User-Agent），以及存取、模型、工具與速率限制日誌中單一欄位（例如路徑、錯誤訊息）的長度上限 |
 | `LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT` | 10 MiB、5 份 | `app.log` 與 `security.log` 的輪替大小與保留份數 |
+| `REPEATED_EVENT_WINDOW_SECONDS`、`MAX_REPEATED_EVENT_TARGETS` | 60 秒、10 個 | 可以反覆觸發的安全事件在這段時間內，每個帳號或來源位址最多逐筆寫入幾個不同的對象；其餘只計入彙總（見 [安全設計：日誌雙層遮蔽](security-design.md#日誌雙層遮蔽)） |
 | `MAX_TRACKED_ADDRESSES` | 10,000 | 速率限制與登入失敗節流各自同時追蹤的位址數，最久未活動的先淘汰 |
 | `MAX_RATE_LIMIT_LOGGED_PATHS` | 10 | 速率限制視窗結束的警告中，每個來源 IP 分別計數的路徑數；其餘路徑只計入總次數 |
+| `MALFORMED_REQUEST_LOG_INTERVAL_SECONDS` | 60 秒 | 無法解析的 HTTP 請求（例如標頭過大）每隔多久最多寫一行日誌，不附例外堆疊 |
 
 ## 已移除的設定
 

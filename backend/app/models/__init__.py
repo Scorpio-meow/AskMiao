@@ -159,12 +159,14 @@ class AgentSkill(Base):
     warnings = Column(Text, nullable=True)
     is_enabled = Column(Boolean, nullable=False)
     allow_scripts = Column(Boolean, nullable=False, default=False)
+    preapprove_tools = Column(Boolean, nullable=False, default=False)
     allowed_user_ids = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class AgentSkillSettingsUpdate(BaseModel):
     allow_scripts: Optional[bool] = None
+    preapprove_tools: Optional[bool] = None
     allowed_user_ids: Optional[List[int]] = None
 class LlmConnection(Base):
     __tablename__ = "llm_connections"

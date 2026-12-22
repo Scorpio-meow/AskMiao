@@ -4,12 +4,12 @@
 
 ## 支援的版本
 
-只有最新的主版本會收到安全修正。使用舊版時，請依[升級指南](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/upgrading.md)升級到最新版。
+只有最新發行的版本會收到安全修正。使用舊版時，請依[升級指南](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/upgrading.md)升級到最新版。
 
 | 版本 | 安全修正 |
 |---|---|
-| 12.x | ✅ |
-| 11.x 以前 | ❌ |
+| 最新發行的版本 | ✅ |
+| 更早的版本 | ❌ |
 
 ## 回報漏洞
 

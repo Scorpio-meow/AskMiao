@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 import json
 from app.core.config import settings
 from app.core.limits import CHAT_ATTACHMENT_EXTRACTION_LIMITS, CONVERSATION_BUSY_GRACE_SECONDS, FILE_VIEW_TOKEN_SECONDS, MAX_CONCURRENT_CHAT_STREAMS_PER_USER, MAX_QUESTION_ANSWER_CHARS
+from app.services.external_tool_definitions import split_option_values
 from app.services.file_builders import extraction_slots
 from app.services.file_preview import HTML_EXTENSIONS, build_preview, recent_pdfs, render_pdf_page, without_outside_connections
 from app.rag.tool_approval import approval_broker
@@ -59,7 +60,7 @@ RETRY_NOT_LATEST_DETAIL = "這則訊息已經有後續內容，無法重新產�
 NO_GENERATION_DETAIL = "這個對話目前沒有正在產生的回答"
 CONVERSATION_NOT_FOUND_DETAIL = "找不到該對話"
 SSE_HEADERS = {
-    "Cache-Control": "no-cache",
+    "Cache-Control": "no-store",
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no"
 }
@@ -91,7 +92,7 @@ def get_available_models(
 @router.get("/tools")
 def get_available_tools(user_id: int = Depends(get_current_user_id)):
     try:
-        tool_defs = get_rag_system().pipeline.tool_registry.get_tool_definitions(user_id)
+        tool_defs, _ = split_option_values(get_rag_system().pipeline.tool_registry.get_tool_definitions(user_id))
         return {
             "status": "success",
             "tools": tool_defs
@@ -99,7 +100,7 @@ def get_available_tools(user_id: int = Depends(get_current_user_id)):
     except Exception as e:
         error_payload = build_error_payload(logger, "取得可用工具清單失敗", e)
         from app.rag.tools import ResearchToolRegistry
-        tool_defs = ResearchToolRegistry().get_tool_definitions(user_id)
+        tool_defs, _ = split_option_values(ResearchToolRegistry().get_tool_definitions(user_id))
         return {
             "status": "partial",
             "tools": tool_defs,
@@ -534,12 +535,8 @@ def view_conversation_file(file_id: int, token: str, db: Session = Depends(get_d
     file = _owned_file(db, file_id, owner, with_data=True)
     if extension_of(file.filename) not in HTML_EXTENSIONS:
         raise HTTPException(status_code=404, detail="找不到這個檔案")
-    try:
-        page = without_outside_connections(file.data)
-    except ConversationFileError as e:
-        raise HTTPException(status_code=400, detail=str(e))
     return Response(
-        content=page,
+        content=without_outside_connections(file.data),
         media_type="text/html; charset=utf-8",
         headers={
             "Content-Security-Policy": html_view_policy(run_scripts),

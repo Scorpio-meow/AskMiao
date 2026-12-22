@@ -30,7 +30,7 @@
 
 ## POST /api/chat/send
 
-送出訊息並啟動 `ResearchAgent`。回應為 **Server-Sent Events** 串流（`Content-Type: text/event-stream`，附 `Cache-Control: no-cache` 與 `X-Accel-Buffering: no`）。回答在後端的背景工作中產生，這個回應只是從第一個事件開始訂閱它：用戶端中斷連線不會讓回答停下來，之後可以用 [`GET /api/chat/conversations/{conversation_id}/generation`](#get-apichatconversationsconversation_idgeneration) 接回去，要停止則呼叫 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop)。
+送出訊息並啟動 `ResearchAgent`。回應為 **Server-Sent Events** 串流（`Content-Type: text/event-stream`，附 `Cache-Control: no-store` 與 `X-Accel-Buffering: no`）。回答在後端的背景工作中產生，這個回應只是從第一個事件開始訂閱它：用戶端中斷連線不會讓回答停下來，之後可以用 [`GET /api/chat/conversations/{conversation_id}/generation`](#get-apichatconversationsconversation_idgeneration) 接回去，要停止則呼叫 [`POST /api/chat/conversations/{conversation_id}/generation/stop`](#post-apichatconversationsconversation_idgenerationstop)。
 
 **請求主體**
 
@@ -325,8 +325,8 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 - 拒絕或逾時時工具不會執行，Agent 收到「使用者未核准」的工具結果後改以已取得的資料回答。
 - 沒有可核准的使用者時（非互動式呼叫），需要核准的工具一律不執行。
 - `delete_conversation_file` 一律需要核准，技能的 `allowed-tools` 也不能免除；拒絕時檔案不會刪除。
-- `run_skill_script` 預設需要核准（`target` 為 `本機指令 <直譯器>`）；技能的 `allowed-tools` 列出 `run_skill_script` 時，該技能啟用後，它的腳本在同一次提問的其餘過程中不再要求核准。`read_mcp_resource`、`get_mcp_prompt` 依該 MCP 伺服器的 `requires_approval`。
-- 技能啟用後，它的 `allowed-tools` 列出的工具名稱在同一次提問的其餘過程中不再要求核准（`delete_conversation_file` 除外，見 [技能物件](skills.md#技能物件)）。
+- `run_skill_script` 預設需要核准（`target` 為 `本機指令 <直譯器>`）；管理員為技能開啟 `preapprove_tools` 且它的 `allowed-tools` 列出 `run_skill_script` 時，該技能啟用後，它的腳本在同一次提問的其餘過程中不再要求核准。`read_mcp_resource`、`get_mcp_prompt` 依該 MCP 伺服器的 `requires_approval`。
+- 技能的 `allowed-tools` 預設不影響核准；管理員開啟 `preapprove_tools` 的技能啟用後，列出的工具在同一次提問的其餘過程中不再要求核准（`delete_conversation_file` 除外，見 [技能物件](skills.md#技能物件)）。
 - `remember` 只在同一次提問（同一個串流）中有效，下一次提問重新詢問；`run_skill_script` 以技能為單位記住；`delete_conversation_file` 一律不記住，每次都要核准。
 - 待核准項目存在後端行程的記憶體中，後端重啟後失效。
 

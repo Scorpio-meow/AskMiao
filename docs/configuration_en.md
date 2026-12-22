@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **12.0.0** (to upgrade from 11.1.0, see the [upgrade guide](upgrading_en.md#upgrading-from-1110-to-1200)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **2026.12.0** (to upgrade from 12.0.0, see the [upgrade guide](upgrading_en.md#upgrading-from-1200-to-2026120)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -104,7 +104,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (12.0.0) |
+| Provider | Prefilled models (2026.12.0) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -560,7 +560,7 @@ Admin uploads to the knowledge base and chat attachments each use their own `Ext
 
 | Constant | Value | Description |
 |---|---|---|
-| `MAX_OCR_PIXELS` | 25,000,000 pixels | Pixel budget for rasterizing one page for OCR; larger pages are rendered at a lower resolution |
+| `MAX_OCR_PIXELS` | 25,000,000 pixels | Pixel budget for rasterizing one page for OCR, and for image files; anything larger is reduced to a lower resolution. Images are decoded in the parsing process, and one with so many pixels that it passes that process's memory limit counts as over the parsing limit |
 | `OCR_PAGE_TIMEOUT_SECONDS` | 120 seconds | How long OCR waits for one page; past it the model call is cancelled and the page counts as failed. `LLM_TIMEOUT` only counts time without new data, so it never fires while a model keeps generating |
 | `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 seconds | How long the document summary (AI outline) model call may take; past it the call is cancelled and the rule-based summary is used |
 | `OCR_SPARSE_PAGE_MAX_CHARS`, `OCR_IMAGE_COVERAGE_RATIO` | 200 characters, 0.5 | A PDF page with under 200 characters of text (not counting whitespace) whose images cover at least half the page is treated as a scan with a text stamp and sent to OCR |
@@ -569,11 +569,12 @@ Admin uploads to the knowledge base and chat attachments each use their own `Ext
 | `MAX_RECORD_LABEL_CHARS` | 80 characters | Length of the label value in a structured record header; longer values are cut and get "…", while the field value itself is never cut |
 | `MAX_SUMMARY_FIELD_NAMES` | 8 | Most field names listed in the summary of structured data |
 | `MAX_OOXML_COMPRESSION_RATIO` | 100 | Maximum compression ratio for a single member, or the whole file, larger than 10 MiB uncompressed (`OOXML_RATIO_CHECK_MIN_BYTES`); the same in both budgets |
-| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | Chat attachments and conversation files (reads, edits, and previews) parsed at once across the whole process; multiplied by the parsing process's 1 GiB limit, this is the most memory attachment parsing can use |
+| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | Chat attachments (image decoding included) and conversation files (creation, reads, edits, and previews) processed at once across the whole process; multiplied by the parsing process's 1 GiB limit, this is the most memory attachment parsing can use |
+| `MAX_PARSE_ERROR_BYTES` | 1 MiB | Room a parsing process's reply has for an error message and stack trace on top of the result limit above; a larger reply counts as going over the parsing limit |
 | `MAX_IDLE_PARSE_WORKER_BYTES` | 384 MiB | A parsing process is kept for the next file once it finishes one; if it uses more memory than this it is ended instead, and a new one starts when needed |
 | `PARSE_WATCH_INTERVAL_SECONDS` | 0.1 seconds | How often a parsing process's time and memory are checked |
 
-Documents are parsed, previewed, and edited in separate parsing processes (`app/services/parse_sandbox.py`). The backend watches them and kills any that exceeds its time or memory limit, so the backend itself is not affected. Past a limit, an admin upload of that file fails, the model is told that a chat attachment was not read, and a preview shows why the file cannot be previewed. OCR models are called by the backend, not by the parsing process.
+Documents are parsed, previewed, and edited in separate parsing processes (`app/services/parse_sandbox.py`). The backend watches them and kills any that exceeds its time or memory limit, so the backend itself is not affected. Past a limit, an admin upload of that file fails, the model is told that a chat attachment was not read, and a preview shows why the file cannot be previewed. OCR models are called by the backend, not by the parsing process. A parsing process receives only the environment variables for the system and for AskMiao settings, with `DATABASE_URL` and `TOOL_SECRETS_KEY` replaced by unusable values; on Linux kernels with Landlock it can also read only the program and the files handed to it (see [Security design: other protections](security-design_en.md#other-protections)). Plain text files are decoded, and web page previews prepared, in the backend.
 
 The OOXML checks run before parsing and use the sizes the ZIP members declare. python-docx and python-pptx build whole XML parts into a DOM (about 15 to 30 times the XML size in memory); which members count toward the XML total is decided from `[Content_Types].xml` (plus `.rels` files and `[Content_Types].xml` itself), so changing a part's file extension does not get around it. `.xlsx` files are read as a stream, so this item does not apply to them. When a file exceeds any OOXML budget, an admin upload of that file fails; a chat attachment is not parsed, and the model is told that the attachment exceeded the parsing limits and was not read. JSON, JSONL, YAML, and JS declaration attachments over the length limit are not parsed into structured records and get only the linear noise cleanup. CSV and XLSX are not subject to this length limit; YAML whose aliases expand to more nodes than the source has characters is never parsed and is handled as plain text.
 
@@ -607,8 +608,10 @@ The OOXML checks run before parsing and use the sizes the ZIP members declare. p
 | `MAX_TRACKED_LOGIN_ACCOUNTS` | 10,000 | Login identifiers that [login throttling](#login-throttling) tracks at once; the one with the oldest last failure is evicted first |
 | `MAX_LOG_FIELD_CHARS` | 200 characters | Length limit of one string field in the security log (such as the account name or User-Agent), and of one field in the access, model, tool, and rate-limit log lines (such as a path or error message) |
 | `LOG_FILE_MAX_BYTES`, `LOG_FILE_BACKUP_COUNT` | 10 MiB, 5 files | Rotation size and retained backups of `app.log` and `security.log` |
+| `REPEATED_EVENT_WINDOW_SECONDS`, `MAX_REPEATED_EVENT_TARGETS` | 60 seconds, 10 | For security events that can be triggered over and over: within this time, how many distinct targets per account or source address are written one by one; the rest only count toward a summary (see [Security design: two-layer log redaction](security-design_en.md#two-layer-log-redaction)) |
 | `MAX_TRACKED_ADDRESSES` | 10,000 | Addresses tracked at once by each of rate limiting and login throttling; the least recently active are evicted first |
 | `MAX_RATE_LIMIT_LOGGED_PATHS` | 10 | Paths counted separately per client IP in the warning written when a rate-limit window ends; other paths only add to the total |
+| `MALFORMED_REQUEST_LOG_INTERVAL_SECONDS` | 60 seconds | How often, at most, a line is logged for HTTP requests that cannot be parsed (such as oversized headers), without a stack trace |
 
 ## Removed settings
 

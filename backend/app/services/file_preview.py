@@ -1,3 +1,4 @@
+import codecs
 import csv
 import io
 import re
@@ -30,8 +31,15 @@ from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_ima
 HTML_EXTENSIONS = (".html", ".htm")
 LINK_TAG = re.compile(r"<link(?=[\s/>])", re.IGNORECASE)
 FRAME_TAG = re.compile(r"<(/?)(i?frame)(?=[\s/>])", re.IGNORECASE)
+def _page_text(page: bytes) -> str:
+    if page.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return page.decode("utf-16", errors="replace")
+    try:
+        return decode_text(page)
+    except ConversationFileError:
+        return page.decode("cp1252", errors="replace")
 def without_outside_connections(page: bytes) -> bytes:
-    text = LINK_TAG.sub("<meta", decode_text(page))
+    text = LINK_TAG.sub("<meta", _page_text(page))
     return FRAME_TAG.sub(r"<\1x-\2", text).encode("utf-8")
 MARKDOWN_EXTENSIONS = (".md", ".markdown")
 UNSUPPORTED = "這種檔案無法預覽，請下載後開啟"

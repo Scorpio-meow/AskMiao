@@ -25,12 +25,13 @@
 
 The time zone of `postgres` and `backend` comes from `TZ` in `deploy/docker-compose.yml`; if your users are in another time zone, change both to the local IANA time zone name.
 
-The four containers share the compose network `askmiao-net` (subnet `NETWORK_SUBNET`), and `web` always uses `WEB_CONTAINER_IP`. nginx accepts request bodies up to 120 MiB, does not buffer SSE streams, and uses 900-second read and send timeouts (`deploy/nginx.conf`). nginx adds `X-Frame-Options: DENY` to the frontend pages; for `/api/` the anti-framing headers come from the backend, because the isolated preview of web page files (`/api/chat/files/{file_id}/view`) must be embeddable in an iframe by AskMiao itself.
+The four containers share the compose network `askmiao-net` (subnet `NETWORK_SUBNET`), and `web` always uses `WEB_CONTAINER_IP`. nginx accepts request bodies up to 120 MiB, does not buffer SSE streams, and uses 900-second read and send timeouts (`deploy/nginx.conf`). The nginx access log leaves out query strings, because preview URLs carry a short-lived token. nginx adds `X-Frame-Options: DENY` to the frontend pages; for `/api/` the anti-framing headers come from the backend, because the isolated preview of web page files (`/api/chat/files/{file_id}/view`) must be embeddable in an iframe by AskMiao itself.
 
 ## Requirements
 
 - Docker Engine with Compose v2 (the `docker compose` command).
 - bash and openssl to run `deploy/gen-env.sh`.
+- A Linux kernel with Landlock enabled is recommended (the output of `cat /sys/kernel/security/lsm` contains `landlock`), because it isolates the document parsing processes from other files. AskMiao runs without it, but the backend log shows a warning. Kernel 6.7 or later also keeps the parsing processes from opening TCP connections.
 - The first start downloads about 1.2 GB of models into the `backend_data` volume, so the host must reach Hugging Face.
 - Model endpoints and keys are not in the configuration file; they are set up as API connections in the UI after startup (step 5 of [Deployment steps](#deployment-steps)).
 
@@ -60,7 +61,7 @@ BACKEND_MEMORY_LIMIT=6g \
 | `WEB_PORT` | The host port mapped to port 80 of the `web` container |
 | `NETWORK_SUBNET` | The subnet of the compose network. Pick a range that does not overlap the company network, a VPN, or other Docker networks on the host |
 | `WEB_CONTAINER_IP` | The fixed IP of the `web` container inside that subnet, written to `FORWARDED_ALLOW_IPS` so the backend trusts the `X-Forwarded-For` header nginx sends |
-| `BACKEND_MEMORY_LIMIT` | The memory limit of the backend container; past it the system ends the container and it restarts. Take the backend's usual memory use and add 4 GiB for document parsing (two chat attachments at 1 GiB each plus one admin upload at 2 GiB, parsed at the same time) |
+| `BACKEND_MEMORY_LIMIT` | The memory limit of the backend container; past it the system ends the container and it restarts. Take the backend's usual memory use and add 4 GiB for document parsing (two chat attachments at 1 GiB each plus one admin upload at 2 GiB, parsed at the same time); add another 2 GiB for each further file that admins upload at the same time |
 
 `gen-env.sh` copies `backend/.env.example` and appends the deployment settings: `HOST=0.0.0.0`, `ENVIRONMENT=production`, `COOKIE_SECURE`, a randomly generated `TOOL_SECRETS_KEY`, `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`, `POSTGRES_APP_USER=askmiao_app`, a `DATABASE_URL` pointing at `postgres:5432`, and the five values above. Only the owner can read or write the file, and the script refuses to overwrite an existing `deploy/.env`.
 

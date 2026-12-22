@@ -2,7 +2,7 @@
 
 [繁體中文](llms.txt) | [English](llms_en.txt)
 
-> 會自己查證、答案附出處的企業知識庫對話系統（版本 12.0.0）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
+> 會自己查證、答案附出處的企業知識庫對話系統（版本 2026.12.0）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
 
 本檔給 AI Agent 使用：修改程式前先讀「系統約束」，修改後依「驗證」執行檢查。
 
@@ -45,12 +45,14 @@
 - [backend/app/core/html_text.py](backend/app/core/html_text.py): 線性時間的 HTML 文字抽取
 - [backend/app/core/error_response.py](backend/app/core/error_response.py): 對外錯誤代碼與 `SafeClientError`
 - [backend/app/core/security_logging.py](backend/app/core/security_logging.py): 日誌雙層遮蔽、控制字元跳脫與堆疊前綴
+- [backend/app/services/external_tool_definitions.py](backend/app/services/external_tool_definitions.py): 自訂 API 與 MCP 工具交給模型的定義；特殊的選項值以代號呈現，核准與執行前換回原值
 - [backend/app/core/untrusted_text.py](backend/app/core/untrusted_text.py): 工具結果、附件與知識庫目錄交給模型前的處理（隱藏字元、偽造標記、模型角色符號）
 - [backend/app/core/personal_llm_transport.py](backend/app/core/personal_llm_transport.py): 非管理員個人 LLM 連線的回應大小與時間上限
 - [backend/app/services/mcp_service.py](backend/app/services/mcp_service.py): MCP stdio / HTTP 用戶端、`build_stdio_env`、`INHERITED_ENV_VARS`、內建範本與子行程樹終止
 - [backend/app/models/database.py](backend/app/models/database.py): 引擎與 `upgrade_schema()`（替既有資料表補欄位並回填，再加密明文的工具憑證）
 - [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0、OpenAPI 3.0～3.2 解析與工具名稱產生；`openapi_documents.py`（載入、外部 `$ref`、拒絕 YAML 別名）、`openapi_schema.py`（schema 正規化）、`openapi_overlay.py`（Overlay）、`jsonpath.py`（RFC 9535）、`arazzo.py`（Arazzo 工作流程匯入與執行）、`api_tool_request.py`（依 style 序列化參數與本文）
 - [backend/app/services/document_processor.py](backend/app/services/document_processor.py) 與 [backend/app/services/pdf_service.py](backend/app/services/pdf_service.py): 文字擷取、PDF OCR、AI 摘要
+- [backend/app/core/landlock.py](backend/app/core/landlock.py): 以 Linux Landlock 限制文件解析行程能存取的檔案、行程與網路
 - [backend/app/services/parse_sandbox.py](backend/app/services/parse_sandbox.py): 文件解析、預覽與修改都經 `run_isolated()` 在獨立行程中進行，超過時間或記憶體上限就強制結束
 - [backend/app/api/skills.py](backend/app/api/skills.py) 與 [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills 的上傳（zip、`SKILL.md` 或資料夾，資料夾中每個含 `SKILL.md` 的目錄各裝成一個技能）、路徑檢查、安裝與 `run_skill_script`（在主機上以後端帳號執行腳本，不是沙箱）
 - [backend/app/api/llm_connections.py](backend/app/api/llm_connections.py) 與 [backend/app/services/llm_connections.py](backend/app/services/llm_connections.py): 各帳號的 API 連線與管理員的共用連線；金鑰以 `TOOL_SECRETS_KEY` 加密，非管理員的連線位址經 SSRF 驗證並固定 IP
@@ -100,7 +102,7 @@
 11. **SSE 事件約定**：`start` → `step_start` /（需要核准時 `approval_required` / `approval_resolved`；代理模式提問時 `question` / `question_resolved`，更新計畫時 `plan`）/ `step_end` /（對話檔案工具成功時 `file`）→ `token`（草稿作廢，或引用改號時帶整段新答案的 `answer_reset`）→ `sources` → `done`，例外時 `error`；各事件的欄位見 [docs/api/chat.md](docs/api/chat.md#post-apichatsend)。後端 `app/api/chat.py` 與前端 `useChat.ts`、`sse.ts` 依此約定，修改事件名稱或欄位時三處一起改。
 12. **介紹頁同步**：修改 `rag/research_session.py`、`rag/retrievers/hybrid.py`、`rag/tools.py` 與 `core/config.py` 的 `WEB_FETCH_ALLOWED_DOMAINS`、`core/ssrf_protection.py`、`services/mcp_service.py` 的 `INHERITED_ENV_VARS`、`rag/tool_approval.py` 與 `rag/agent.py` 的核准規則與逾時、`core/limits.py` 的上限、`core/login_throttle.py` 與 `api/auth.py` 的登入節流、`core/jwt_auth.py` 的 `tokens_valid_after` 比對與 `core/tool_secrets.py` 的遮蔽規則時，同步更新 `site/index.html` 與 `site/main.js`（清單與 `.github/CONTRIBUTING.md` 相同）。
 13. **文件中英雙語**：README、CHANGELOG、`docs/`、ADR 與 `.github/` 的社群檔案（`CONTRIBUTING`、`CODE_OF_CONDUCT`、`SECURITY`、`ACCESSIBILITY`）都有 `_en` 版本，兩份一起更新；變更記在 `CHANGELOG.md` 的 `[Unreleased]`。
-14. **版本號一起更新**：`backend/app/__init__.py` 的 `__version__`、`frontend/package.json` 的 `version` 與 `CHANGELOG.md`；新增必填設定、改變 API 權限或索引格式屬於破壞性變更，升主版號。
+14. **版本號一起更新**：`backend/app/__init__.py` 的 `__version__`、`frontend/package.json` 的 `version` 與 `CHANGELOG.md`，格式是年.月.序號（例如 `2026.12.0`，月份不補零，序號每月從 0 開始）；新增必填設定、改變 API 權限或索引格式屬於破壞性變更，要寫在 CHANGELOG 該版的開頭與升級指南。
 15. **臺灣用語**：使用者看得到的文字使用臺灣繁體中文用語，例如使用者名稱、電子郵件、權杖、字元。
 16. **有副作用的工具先核准**：新增會對外呼叫的工具類型時，提供 `requires_approval` 旗標並讓 `ResearchToolRegistry.approval_requirement()` 回報；沒有核准者（`approval_user_id` 為 `None`）時不可執行。資料表新增欄位時，把欄位與回填 SQL 加進 `database.py` 的 `COLUMN_UPGRADES`。
 17. **資源上限集中在 `app/core/limits.py`**：新增或調整上限時改這裡，並同步更新 `docs/configuration.md`（中英）的「資源上限」一節；不要在各模組另寫魔術數字。文件文字抽取一律傳入 `ExtractionLimits`：管理員上傳用 `ADMIN_UPLOAD_EXTRACTION_LIMITS`，聊天附件用 `CHAT_ATTACHMENT_EXTRACTION_LIMITS`。

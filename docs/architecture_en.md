@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **12.0.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **2026.12.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -27,11 +27,12 @@ flowchart TB
     end
 
     subgraph Gateway ["Middleware (outermost first)"]
+        SecHeaders["SecurityHeadersMiddleware<br/>security response headers"]
         CORS["CORSMiddleware<br/>origin allowlist"]
         RateLimit["RateLimitMiddleware<br/>per-IP rate limit (when RATE_LIMIT_ENABLED)"]
         AccessLog["AccessLogMiddleware<br/>request ID and access log"]
         BodyLimit["RequestBodyLimitMiddleware<br/>request body limit"]
-        SecHeaders["SecurityHeadersMiddleware<br/>security response headers"]
+        ErrLayer["UnhandledErrorMiddleware<br/>500 for uncaught exceptions"]
     end
 
     subgraph Backend ["FastAPI routers and services"]
@@ -60,8 +61,8 @@ flowchart TB
         Mem[("Process memory<br/>rate and login failure counters, pending approvals, cache")]
     end
 
-    Client --> CORS --> RateLimit --> AccessLog --> BodyLimit --> SecHeaders
-    SecHeaders --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
+    Client --> SecHeaders --> CORS --> RateLimit --> AccessLog --> BodyLimit --> ErrLayer
+    ErrLayer --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
     ChatAPI --> Agent --> Registry
     Agent --> Approval
     ChatAPI --> Approval
@@ -125,6 +126,7 @@ AskMiao/
 │   │   │   ├── ssrf_protection.py      # Outbound URL validation, per-hop SSRF checks, and IP pinning
 │   │   │   ├── tool_secrets.py         # Tool credential encryption and admin API masking
 │   │   │   ├── limits.py               # Resource limit constants
+│   │   │   ├── landlock.py             # Restricts a process's file and network access with Linux Landlock
 │   │   │   ├── error_response.py       # Client-facing error codes
 │   │   │   ├── security_logging.py     # Two-layer log redaction, control character escapes, and stack trace prefixes
 │   │   │   ├── untrusted_text.py       # Neutralizes hidden characters, forged markers, and role tokens before content reaches the model
@@ -155,7 +157,7 @@ AskMiao/
 │   │   │   ├── chat_service.py         # Conversation and message storage
 │   │   │   ├── agent_instructions.py   # Organization and personal standing instructions
 │   │   │   ├── document_processor.py   # Document extraction and AI summaries (PDF extraction in pdf_service.py)
-│   │   │   ├── parse_sandbox.py        # Parses documents in separate processes with time and memory limits
+│   │   │   ├── parse_sandbox.py        # Parses documents in separate processes with time, memory, and file access limits
 │   │   │   ├── structured_data/        # Parses JSON, YAML, CSV, and XLSX into structured records
 │   │   │   ├── image_files.py          # Image format and size checks, PNG conversion (shared by OCR and previews)
 │   │   │   ├── document_removal.py     # Deletes a document's row, uploaded file, chunks, and vectors
@@ -166,6 +168,7 @@ AskMiao/
 │   │   │   ├── api_tool_request.py     # Parameter serialization for custom API tools
 │   │   │   ├── oauth_client.py         # OAuth2 client credentials
 │   │   │   ├── mcp_service.py, mcp_tools.py, mcp_oauth.py  # MCP client, tool conversion, and OAuth
+│   │   │   ├── external_tool_definitions.py  # External tool definitions as the model sees them, with option aliases
 │   │   │   ├── agent_skills.py         # Installing, loading, and running Agent Skills scripts
 │   │   │   └── llm_connections.py, system_models.py  # API connections and system models
 │   │   └── tasks/uploads_watcher.py    # Missing-upload watcher (warnings only)
@@ -368,6 +371,7 @@ erDiagram
         text allowed_tools
         bool is_enabled
         bool allow_scripts
+        bool preapprove_tools
         text allowed_user_ids "JSON, empty means everyone"
     }
     llm_connections {
@@ -418,7 +422,7 @@ erDiagram
 - **`agent_skills`**: holds only skill metadata and settings; the skill files live in `SKILLS_DIR`, and the database has no copy of them.
 - **Files outside the database**: `backend/data/` (`faiss_index.bin`, `index_metadata.json`, `bm25_index/`, `uploads/`, `jieba_cache/`, plus `openvino_cache/`, the compiled reranker cache, when `RERANKER_OPENVINO_DEVICE` is set), `SKILLS_DIR` (Agent Skills files, template value `data/skills`), `backend/keys/` (the JWT key pair), `backend/mcp_filesystem_sandbox/` (the root of the filesystem MCP preset), and `backend/logs/` (logs, located by `LOG_DIR`).
 
-Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade_schema()` adds columns introduced later to existing tables and backfills them (currently the two `requires_approval` columns: API tools are backfilled from their method, `true` for anything other than `GET`, `HEAD`, and `OPTIONS`; MCP servers are always `true`; `custom_api_tools.body_content_type`, backfilled with `application/json`; `param_styles` and `workflow_definition` of `custom_api_tools`, `discovered_resources`, `discovered_prompts`, `protocol_version`, `oauth_config`, and `oauth_tokens` of `mcp_servers`, and `allow_scripts` and `allowed_user_ids` of `agent_skills`; `system_models.reasoning_effort`, backfilled with `none`; and `users.tokens_valid_after`, backfilled from `created_at`; accounts with no value in it, such as those created while an older version was running, are backfilled on every start), then encrypts tool credentials still stored in plaintext (values that are not valid JSON are cleared with a warning). New SQLite databases create `users`, `documents`, `rag_chunks`, and `llm_connections` with `AUTOINCREMENT`, so deleted ids are never reused. `backend/init.sql` is the schema bootstrap for the PostgreSQL container, after which `backend/init-app-role.sh` creates the non-superuser account the backend connects with and hands it ownership of the tables (see [deployment and operations](#deployment-and-operations)).
+Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade_schema()` adds columns introduced later to existing tables and backfills them (currently the two `requires_approval` columns: API tools are backfilled from their method, `true` for anything other than `GET`, `HEAD`, and `OPTIONS`; MCP servers are always `true`; `custom_api_tools.body_content_type`, backfilled with `application/json`; `param_styles` and `workflow_definition` of `custom_api_tools`, `discovered_resources`, `discovered_prompts`, `protocol_version`, `oauth_config`, and `oauth_tokens` of `mcp_servers`, and `allow_scripts`, `allowed_user_ids`, and `preapprove_tools` of `agent_skills`; `system_models.reasoning_effort`, backfilled with `none`; and `users.tokens_valid_after`, backfilled from `created_at`; accounts with no value in it, such as those created while an older version was running, are backfilled on every start), then encrypts tool credentials still stored in plaintext (values that are not valid JSON are cleared with a warning). New SQLite databases create `users`, `documents`, `rag_chunks`, and `llm_connections` with `AUTOINCREMENT`, so deleted ids are never reused. `backend/init.sql` is the schema bootstrap for the PostgreSQL container, after which `backend/init-app-role.sh` creates the non-superuser account the backend connects with and hands it ownership of the tables (see [deployment and operations](#deployment-and-operations)).
 
 ## Frontend architecture
 

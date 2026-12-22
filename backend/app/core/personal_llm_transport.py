@@ -13,6 +13,7 @@ from app.core.limits import (
 from app.core.ssrf_protection import SSRFSafeHttpx2Transport, SSRFSafeTransport
 LINE_END = re.compile(rb"\n")
 SSE_EVENT_END = re.compile(rb"\r\n\r\n|\n\n|\r\r")
+LONGEST_RECORD_END = 4
 class ResponseLimitError(RuntimeError):
     pass
 class LimitedResponseStream(httpx.AsyncByteStream, httpx2.AsyncByteStream):
@@ -23,13 +24,15 @@ class LimitedResponseStream(httpx.AsyncByteStream, httpx2.AsyncByteStream):
         self._deadline = deadline
     async def __aiter__(self) -> AsyncIterator[bytes]:
         received = record_bytes = record_lines = 0
+        tail = b""
         async for chunk in self._stream:
             if time.monotonic() > self._deadline:
                 raise ResponseLimitError(f"模型端點的回應超過 {MAX_PERSONAL_LLM_RESPONSE_SECONDS} 秒，已中斷")
             received += len(chunk)
             record_start = 0
-            for match in self._record_end.finditer(chunk):
-                record_start = match.end()
+            for match in self._record_end.finditer(tail + chunk):
+                record_start = max(0, match.end() - len(tail))
+            tail = (tail + chunk)[1 - LONGEST_RECORD_END:]
             if record_start:
                 record_bytes = record_lines = 0
             record_bytes += len(chunk) - record_start

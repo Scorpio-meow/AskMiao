@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-12.0.0-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2026.12.0-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -35,7 +35,7 @@
 https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 > [!TIP]
-> 從舊版升級前請先閱讀 [升級指南](docs/upgrading.md)，每個主版本都有需要手動處理的變更；要部署到一台主機給團隊使用，見 [部署指南](docs/deployment.md)。
+> 從舊版升級前請先閱讀 [升級指南](docs/upgrading.md)，需要手動處理的變更都列在裡面；要部署到一台主機給團隊使用，見 [部署指南](docs/deployment.md)。
 
 ## 目錄
 
@@ -158,7 +158,7 @@ Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄�
 | 自訂 API 工具，方法為 `GET`、`HEAD`、`OPTIONS` | 不需要 | 管理員仍可為個別工具勾選「AI 呼叫前需使用者在對話中確認」 |
 | 自訂 API 工具，其他方法 | 需要 | 升級到 4.0.0 時，既有工具依 HTTP 方法自動回填 |
 | MCP 伺服器 | 需要 | 以伺服器為單位設定，卡片顯示「伺服器 → 工具」 |
-| 技能腳本 `run_skill_script` | 需要 | 技能的 `allowed-tools` 列出 `run_skill_script` 時，該技能的腳本在同一次提問內不再詢問 |
+| 技能腳本 `run_skill_script` | 需要 | 管理員為技能開啟「技能列出的工具免核准」，且它的 `allowed-tools` 列出 `run_skill_script` 時，同一次提問內不再詢問 |
 | 刪除對話檔案 `delete_conversation_file` | 一律需要 | 技能的 `allowed-tools` 也不能免除；使用者自己在介面上刪除不需要核准 |
 
 - 待核准項目綁定發問者，其他帳號以同一個 `approval_id` 回覆會得到 `404`。
@@ -427,8 +427,8 @@ docker compose up -d
 
 ## 版本資訊
 
-- **目前版本**：12.0.0（2026-12-22），變更內容見 [CHANGELOG](CHANGELOG.md)。
-- **版本規則**：遵循 [語意化版本](https://semver.org/lang/zh-TW/)。不相容的變更（例如新增必填設定、改變 API 權限或索引格式）升主版號。
+- **目前版本**：2026.12.0（2026-12-23），變更內容見 [CHANGELOG](CHANGELOG.md)。
+- **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版。月份不補零，序號每月從 0 開始。版本號不表示相容與否：不相容的變更（例如新增必填設定、改變 API 權限或索引格式）寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
 - **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__`（OpenAPI 文件與 MCP 交握都引用它）、前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 
 ## 貢獻指南

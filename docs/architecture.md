@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **12.0.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **2026.12.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -27,11 +27,12 @@ flowchart TB
     end
 
     subgraph Gateway ["中介軟體（由外而內）"]
+        SecHeaders["SecurityHeadersMiddleware<br/>安全回應標頭"]
         CORS["CORSMiddleware<br/>來源白名單"]
         RateLimit["RateLimitMiddleware<br/>依 IP 速率限制（RATE_LIMIT_ENABLED 時）"]
         AccessLog["AccessLogMiddleware<br/>請求 ID 與存取日誌"]
         BodyLimit["RequestBodyLimitMiddleware<br/>請求本文上限"]
-        SecHeaders["SecurityHeadersMiddleware<br/>安全回應標頭"]
+        ErrLayer["UnhandledErrorMiddleware<br/>未攔截例外的 500"]
     end
 
     subgraph Backend ["FastAPI 路由與服務"]
@@ -60,8 +61,8 @@ flowchart TB
         Mem[("行程記憶體<br/>速率與登入失敗計數、待核准項目、快取")]
     end
 
-    Client --> CORS --> RateLimit --> AccessLog --> BodyLimit --> SecHeaders
-    SecHeaders --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
+    Client --> SecHeaders --> CORS --> RateLimit --> AccessLog --> BodyLimit --> ErrLayer
+    ErrLayer --> AuthAPI & ChatAPI & DocAPI & ToolAPI & AdminAPI & LlmConnAPI & SkillAPI
     ChatAPI --> Agent --> Registry
     Agent --> Approval
     ChatAPI --> Approval
@@ -125,6 +126,7 @@ AskMiao/
 │   │   │   ├── ssrf_protection.py      # 出站網址驗證、逐跳 SSRF 檢查與連線 IP 固定
 │   │   │   ├── tool_secrets.py         # 工具憑證加密與管理 API 遮蔽
 │   │   │   ├── limits.py               # 資源上限常數
+│   │   │   ├── landlock.py             # 以 Linux Landlock 限制行程能存取的檔案與網路
 │   │   │   ├── error_response.py       # 對外錯誤代碼
 │   │   │   ├── security_logging.py     # 日誌雙層遮蔽、控制字元跳脫與堆疊前綴
 │   │   │   ├── untrusted_text.py       # 交給模型前處理不可信內容：隱藏字元、偽造標記與角色符號
@@ -155,7 +157,7 @@ AskMiao/
 │   │   │   ├── chat_service.py         # 對話與訊息的儲存
 │   │   │   ├── agent_instructions.py   # 組織與個人的長期指示
 │   │   │   ├── document_processor.py   # 文件擷取與 AI 摘要（PDF 擷取在 pdf_service.py）
-│   │   │   ├── parse_sandbox.py        # 在限時、限記憶體的獨立行程中解析文件
+│   │   │   ├── parse_sandbox.py        # 在限時、限記憶體、限制檔案存取的獨立行程中解析文件
 │   │   │   ├── structured_data/        # JSON、YAML、CSV、XLSX 解析成結構化記錄
 │   │   │   ├── image_files.py          # 圖片格式與尺寸檢查、轉 PNG（OCR 與預覽共用）
 │   │   │   ├── document_removal.py     # 刪除文件的資料列、上傳檔、片段與向量
@@ -166,6 +168,7 @@ AskMiao/
 │   │   │   ├── api_tool_request.py     # 自訂 API 工具的參數序列化
 │   │   │   ├── oauth_client.py         # OAuth2 client credentials
 │   │   │   ├── mcp_service.py、mcp_tools.py、mcp_oauth.py  # MCP 用戶端、工具轉換與 OAuth
+│   │   │   ├── external_tool_definitions.py  # 外部工具交給模型的定義與選項代號
 │   │   │   ├── agent_skills.py         # Agent Skills 的安裝、載入與腳本執行
 │   │   │   └── llm_connections.py、system_models.py  # API 連線與系統模型
 │   │   └── tasks/uploads_watcher.py    # 上傳檔遺失監看（只記警告）
@@ -368,6 +371,7 @@ erDiagram
         text allowed_tools
         bool is_enabled
         bool allow_scripts
+        bool preapprove_tools
         text allowed_user_ids "JSON，空值為所有人"
     }
     llm_connections {
@@ -418,7 +422,7 @@ erDiagram
 - **`agent_skills`**：只存技能的中繼資料與設定，檔案在 `SKILLS_DIR`，資料庫沒有副本。
 - **資料庫以外的檔案**：`backend/data/`（`faiss_index.bin`、`index_metadata.json`、`bm25_index/`、`uploads/`、`jieba_cache/`，以及設定 `RERANKER_OPENVINO_DEVICE` 時重排模型的編譯快取 `openvino_cache/`）、`SKILLS_DIR`（Agent Skills 的檔案，範本值 `data/skills`）、`backend/keys/`（JWT 金鑰對）、`backend/mcp_filesystem_sandbox/`（檔案系統 MCP 範本的根目錄）與 `backend/logs/`（日誌，位置由 `LOG_DIR` 決定）。
 
-資料表在後端啟動時以 SQLAlchemy `create_all` 建立，接著由 `upgrade_schema()` 為既有資料表補上後來新增的欄位並回填（目前為兩個 `requires_approval`：API 工具依方法回填，`GET`、`HEAD`、`OPTIONS` 以外為 `true`；MCP 伺服器一律為 `true`；`custom_api_tools.body_content_type`，以 `application/json` 回填；`custom_api_tools` 的 `param_styles`、`workflow_definition`，`mcp_servers` 的 `discovered_resources`、`discovered_prompts`、`protocol_version`、`oauth_config`、`oauth_tokens` 與 `agent_skills` 的 `allow_scripts`、`allowed_user_ids`；`system_models.reasoning_effort`，以 `none` 回填；以及 `users.tokens_valid_after`，以 `created_at` 回填；此欄位為空的帳號，例如回退到舊版期間建立的，每次啟動都會補值），再把仍以明文存放的工具憑證改為加密（無法解析為 JSON 的值會清空並記下警告）。新建立的 SQLite 資料庫中，`users`、`documents`、`rag_chunks` 與 `llm_connections` 使用 `AUTOINCREMENT`，刪除後的 id 不會被新資料重用。`backend/init.sql` 是 PostgreSQL 容器的初始化結構，`backend/init-app-role.sh` 接著建立後端連線用的非超級使用者並把資料表交給它擁有（見 [部署與維運](#部署與維運)）。
+資料表在後端啟動時以 SQLAlchemy `create_all` 建立，接著由 `upgrade_schema()` 為既有資料表補上後來新增的欄位並回填（目前為兩個 `requires_approval`：API 工具依方法回填，`GET`、`HEAD`、`OPTIONS` 以外為 `true`；MCP 伺服器一律為 `true`；`custom_api_tools.body_content_type`，以 `application/json` 回填；`custom_api_tools` 的 `param_styles`、`workflow_definition`，`mcp_servers` 的 `discovered_resources`、`discovered_prompts`、`protocol_version`、`oauth_config`、`oauth_tokens` 與 `agent_skills` 的 `allow_scripts`、`allowed_user_ids`、`preapprove_tools`；`system_models.reasoning_effort`，以 `none` 回填；以及 `users.tokens_valid_after`，以 `created_at` 回填；此欄位為空的帳號，例如回退到舊版期間建立的，每次啟動都會補值），再把仍以明文存放的工具憑證改為加密（無法解析為 JSON 的值會清空並記下警告）。新建立的 SQLite 資料庫中，`users`、`documents`、`rag_chunks` 與 `llm_connections` 使用 `AUTOINCREMENT`，刪除後的 id 不會被新資料重用。`backend/init.sql` 是 PostgreSQL 容器的初始化結構，`backend/init-app-role.sh` 接著建立後端連線用的非超級使用者並把資料表交給它擁有（見 [部署與維運](#部署與維運)）。
 
 ## 前端架構
 

@@ -20,7 +20,7 @@
 
 Agent 以漸進揭露使用技能：有啟用且檔案存在的技能時，[`GET /api/chat/tools`](chat.md#get-apichattools) 多出 `activate_skill`（說明中列出技能名稱與描述）與 `read_skill_resource` 兩個內建工具；模型呼叫 `activate_skill` 才取得 `SKILL.md` 內文（去掉 frontmatter，包在 `<skill_content>` 中）與技能內的檔案清單，需要時再以 `read_skill_resource` 讀取單一 UTF-8 文字檔。技能內容是管理員安裝的指示，不包上 `<untrusted_tool_result>`，但不能推翻系統提示詞的資料安全與引用規則。兩個技能工具都不需要核准。
 
-**腳本執行**：技能中的腳本預設不會執行。管理員以 [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings) 開啟技能的 `allow_scripts` 後，Agent 多出 `run_skill_script`（參數 `skill`、`path`、`args`、`stdin`），預設每次執行都需要發問的使用者核准（見 [`POST /api/chat/approvals/{approval_id}`](chat.md#post-apichatapprovalsapproval_id)）；技能的 `allowed-tools` 列出 `run_skill_script` 時，該技能在一次提問中啟用後，它的腳本在該次提問的其餘過程中不再要求核准。只執行 `.py`（後端的 Python，以 `-I` 執行）、`.sh`（`bash`）、`.js` 與 `.mjs`（`node`），主機上沒有對應的直譯器或其他副檔名時拒絕。腳本在技能目錄的暫存複本中執行（無法修改安裝的技能），環境變數與 `stdio` MCP 子行程相同（後端的設定與金鑰不會傳入），逾時時整個行程群組終止。結果為 `exit_code`、`timed_out`、`duration_seconds`、`stdout`、`stderr`、`output_truncated`，與外部工具一樣包上不可信標記；時間、輸出與參數上限見 [設定參考：資源上限](../configuration.md#資源上限)。這**不是沙箱**：腳本以後端的系統帳號執行，能讀取該帳號可讀的檔案、也能連上網路，只對信任的技能開啟。
+**腳本執行**：技能中的腳本預設不會執行。管理員以 [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings) 開啟技能的 `allow_scripts` 後，Agent 多出 `run_skill_script`（參數 `skill`、`path`、`args`、`stdin`），預設每次執行都需要發問的使用者核准（見 [`POST /api/chat/approvals/{approval_id}`](chat.md#post-apichatapprovalsapproval_id)）；管理員為技能開啟 `preapprove_tools`，且它的 `allowed-tools` 列出 `run_skill_script` 時，該技能在一次提問中啟用後，它的腳本在該次提問的其餘過程中不再要求核准。只執行 `.py`（後端的 Python，以 `-I` 執行）、`.sh`（`bash`）、`.js` 與 `.mjs`（`node`），主機上沒有對應的直譯器或其他副檔名時拒絕。腳本在技能目錄的暫存複本中執行（無法修改安裝的技能），環境變數與 `stdio` MCP 子行程相同（後端的設定與金鑰不會傳入），逾時時整個行程群組終止。結果為 `exit_code`、`timed_out`、`duration_seconds`、`stdout`、`stderr`、`output_truncated`，與外部工具一樣包上不可信標記；時間、輸出與參數上限見 [設定參考：資源上限](../configuration.md#資源上限)。這**不是沙箱**：腳本以後端的系統帳號執行，能讀取該帳號可讀的檔案、也能連上網路，只對信任的技能開啟。
 
 ## 技能物件
 
@@ -29,8 +29,9 @@ Agent 以漸進揭露使用技能：有啟用且檔案存在的技能時，[`GET
 | `id` | integer | 技能 ID |
 | `name` | string | 技能名稱（取自 `SKILL.md` 的 `name`），同時是目錄名稱與 `/技能名稱` 指令 |
 | `description` | string | 何時使用此技能，列在 `activate_skill` 的工具說明中 |
-| `license` / `compatibility` / `allowed_tools` | string | `SKILL.md` 的選填欄位；技能在一次提問中啟用（模型呼叫 `activate_skill` 或訊息以 `/技能名稱` 開頭）後，`allowed_tools` 以空白分隔的每個工具名稱（`(` 之前的部分）在該次提問的其餘過程中不再要求核准（`run_skill_script` 只限這個技能的腳本） |
+| `license` / `compatibility` / `allowed_tools` | string | `SKILL.md` 的選填欄位；`allowed_tools` 是以空白分隔的工具名稱（只看 `(` 之前的部分），`preapprove_tools` 為 `true` 時才有作用 |
 | `allow_scripts` | boolean | 是否允許 `run_skill_script` 執行此技能的腳本，預設 `false` |
+| `preapprove_tools` | boolean | 技能在一次提問中啟用（模型呼叫 `activate_skill` 或訊息以 `/技能名稱` 開頭）後，`allowed_tools` 列出的工具在該次提問的其餘過程中是否不再要求核准（`run_skill_script` 只限這個技能的腳本；`delete_conversation_file` 一律要核准），預設 `false`。上傳的新版本列出不同的工具時改回 `false` |
 | `allowed_user_ids` | array \| null | 可使用此技能的帳號 id；`null` 表示所有使用者，空陣列表示沒有人（例如清單中的帳號都已刪除） |
 | `metadata` | object | `SKILL.md` 的 `metadata`，值一律轉成字串 |
 | `warnings` | array | 解析時發現、但不影響載入的問題 |
@@ -80,11 +81,12 @@ Agent 以漸進揭露使用技能：有啟用且檔案存在的技能時，[`GET
 
 ## PATCH /api/skills/{skill_id}/settings
 
-設定腳本執行與可使用的帳號，只需帶入要變更的欄位。
+設定腳本執行、工具免核准與可使用的帳號，只需帶入要變更的欄位。
 
 | 欄位 | 型態 | 說明 |
 |---|---|---|
 | `allow_scripts` | boolean | 是否允許執行腳本（見上方「腳本執行」） |
+| `preapprove_tools` | boolean | `allowed_tools` 列出的工具是否免核准（見[技能物件](#技能物件)） |
 | `allowed_user_ids` | array | 可使用此技能的帳號 id；空陣列表示所有使用者（存為 `null`） |
 
 **回應**：`{"status": "success", "message": "技能設定已更新", "skill": 技能物件}`；`allowed_user_ids` 含不存在的帳號時回傳 `400` `找不到使用者：<id>`。成功時寫入安全事件 `ADMIN_SKILL_SETTINGS_UPDATED`。刪除帳號時，該帳號會從每個技能的 `allowed_user_ids` 中移除；清單因此變成空的技能不會改為所有人可用，而是沒有人能使用。

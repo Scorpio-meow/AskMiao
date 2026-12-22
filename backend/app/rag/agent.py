@@ -44,6 +44,7 @@ from app.rag.file_tools import FILE_TOOL_NAMES
 from app.services.file_builders import extraction_slots
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, WEB_TOOL_NAMES, ResearchToolRegistry
 from app.services.agent_skills import SKILL_NAME_PATTERN
+from app.services.external_tool_definitions import split_option_values, with_original_options
 from app.rag.research_session import ResearchSession, ToolResultFilter, strip_citations, strip_tool_result_blocks
 from app.rag.tool_approval import approval_broker
 from app.core.untrusted_text import untrusted_text
@@ -98,7 +99,7 @@ def _extract_attachment_text(fname: str, ftype: str, data_url: str, ocr: Optiona
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 def attachment_context(filename: str, text: str, file_id: Optional[int]) -> str:
-    filename, text = untrusted_text(filename), untrusted_text(text)
+    filename, text = untrusted_text(" ".join(filename.split())), untrusted_text(text)
     if file_id is None:
         return prompts.ATTACHMENT.format(filename=filename, text=text)
     return prompts.ATTACHMENT_FILE.format(file_id=file_id, filename=filename, text=text)
@@ -269,7 +270,9 @@ class ResearchAgent:
         agent_mode = mode == AGENT_MODE
         explicit_match = EXPLICIT_SKILL_PATTERN.match(query)
         requested_skill = explicit_match.group(1) if explicit_match else None
-        tools_def = await asyncio.to_thread(self.tools.get_tool_definitions, approval_user_id, conversation_id, requested_skill)
+        tools_def, option_values = split_option_values(
+            await asyncio.to_thread(self.tools.get_tool_definitions, approval_user_id, conversation_id, requested_skill)
+        )
         skill_names = next(
             (t["function"]["parameters"]["properties"]["name"]["enum"] for t in tools_def if t["function"]["name"] == "activate_skill"),
             [],
@@ -437,7 +440,7 @@ class ResearchAgent:
             for tc in tool_calls:
                 fn = tc.get("function", {})
                 fn_name = fn.get("name", "")
-                args = parse_arguments(fn.get("arguments", {}))
+                args = with_original_options(parse_arguments(fn.get("arguments", {})), option_values.get(fn_name, {}))
                 if agent_mode and fn_name == UPDATE_PLAN_TOOL_NAME:
                     new_plan, plan_error = parse_plan(args)
                     if new_plan is None:

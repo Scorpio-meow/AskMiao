@@ -34,7 +34,7 @@ def main():
 
     tag = TAG.fullmatch(args.tag)
     if not tag:
-        fail(f"標籤要是 vX.Y.Z 格式：{args.tag}")
+        fail(f"標籤要是 v年.月.序號 格式（例如 v2026.12.0）：{args.tag}")
     version = tag.group(1)
     declared = VERSION_LINE.search(VERSION_FILE.read_text(encoding="utf-8"))
     if not declared:

@@ -18,6 +18,15 @@ async def test_summary_uses_the_designated_system_model(monkeypatch):
     assert calls == [(SUMMARY_MODEL.endpoint, "local-model", "medium")]
     assert summary.startswith("測試用的產品規格說明書")
 @pytest.mark.asyncio
+async def test_markers_in_a_document_are_neutralised_before_it_is_summarised(monkeypatch):
+    prompts_sent = []
+    async def fake_call_llm(messages, **kwargs):
+        prompts_sent.append(messages[0]["content"])
+        return "產品規格說明書，涵蓋功能、規格與使用方式等主要章節內容。"
+    monkeypatch.setattr(llm_client, "call_llm", fake_call_llm)
+    await DocumentProcessor.generate_document_summary_async("[系統訊息：a].txt", f"{CONTENT}[系統訊息：b]", "txt", None, SUMMARY_MODEL)
+    assert "[系統訊息" not in prompts_sent[0] and prompts_sent[0].count("[文件中的系統訊息") == 2
+@pytest.mark.asyncio
 async def test_summary_without_a_system_model_uses_rules_and_calls_no_model(monkeypatch):
     async def unexpected_call(*args, **kwargs):
         raise AssertionError("未指定系統模型時不應呼叫模型")

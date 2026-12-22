@@ -12,7 +12,7 @@ import pymupdf as fitz
 from fontTools.ttLib import TTFont
 from pypdf import PdfReader
 from app.core.limits import MAX_OCR_PIXELS, OCR_IMAGE_COVERAGE_RATIO, OCR_SPARSE_PAGE_MAX_CHARS, ExtractionLimits
-from app.services.parse_sandbox import DocumentRejected, run_isolated
+from app.services.parse_sandbox import DocumentRejected, InputFile, OutputDirectory, run_isolated
 logger = logging.getLogger(__name__)
 PAGE_MARKER = "--- 第 {page} 頁 ---"
 OCR_PAGE_MARKER = "--- 第 {page} 頁 (OCR 辨識) ---"
@@ -38,7 +38,7 @@ PageOcr = Callable[[bytes], str]
 class PdfPages:
     bodies: List[Optional[str]]
     placeholders: Dict[int, str]
-    images: Dict[int, str]
+    images: List[int]
 class PDFService:
     OCR_RENDER_DPI = 150
     @staticmethod
@@ -190,21 +190,24 @@ class PDFService:
             logger.warning(f"第 {page_num} 頁執行 Vision OCR 失敗: {type(e).__name__}: {e}")
         return None
     @classmethod
-    def _ocr_images(cls, ocr: PageOcr, images: Dict[int, str]) -> Dict[int, Optional[str]]:
+    def _ocr_images(cls, ocr: PageOcr, images: Dict[int, Path]) -> Dict[int, Optional[str]]:
         logger.info(f"正在對 {len(images)} 頁純圖檔/掃描頁面啟動 Vision OCR 並行辨識...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             futures = {
-                page_idx: executor.submit(lambda image, number: cls._ocr_page_sync(ocr, Path(image).read_bytes(), number), image, page_idx + 1)
+                page_idx: executor.submit(lambda image, number: cls._ocr_page_sync(ocr, image.read_bytes(), number), image, page_idx + 1)
                 for page_idx, image in images.items()
             }
             return {page_idx: future.result() for page_idx, future in futures.items()}
+    @staticmethod
+    def _page_image(directory: str, page_idx: int) -> Path:
+        return Path(directory, f"{int(page_idx)}.png")
     @classmethod
     def extract_text_robust(cls, file_path: str, limits: ExtractionLimits, ocr: Optional[PageOcr]) -> str:
         with tempfile.TemporaryDirectory() as image_dir:
             pages = run_isolated(
-                cls._read_pages, limits, os.path.abspath(file_path), limits.max_ocr_pages, image_dir if ocr is not None else None
+                cls._read_pages, limits, InputFile(file_path), limits.max_ocr_pages, OutputDirectory(image_dir) if ocr is not None else None
             )
-            ocr_texts = cls._ocr_images(ocr, pages.images) if pages.images else {}
+            ocr_texts = cls._ocr_images(ocr, {page_idx: cls._page_image(image_dir, page_idx) for page_idx in pages.images}) if pages.images else {}
         ocr_pages: Set[int] = set()
         for page_idx, ocr_text in ocr_texts.items():
             if ocr_text:
@@ -239,7 +242,7 @@ class PDFService:
                 logger.info(f"PDF 檔案 {os.path.basename(file_path)} 補上了 {mapped_glyphs} 個替代字形的 ToUnicode 對應")
             bodies: List[Optional[str]] = [None] * len(doc)
             placeholders: Dict[int, str] = {}
-            images: Dict[int, str] = {}
+            images: List[int] = []
             ocr_jobs = []
             for page_idx in range(len(doc)):
                 page = doc[page_idx]
@@ -264,9 +267,8 @@ class PDFService:
             if image_dir is not None:
                 for page_idx, page in ocr_jobs:
                     try:
-                        image = Path(image_dir) / f"{page_idx}.png"
-                        image.write_bytes(cls._render_page_png(page))
-                        images[page_idx] = str(image)
+                        cls._page_image(image_dir, page_idx).write_bytes(cls._render_page_png(page))
+                        images.append(page_idx)
                     except Exception as e:
                         logger.warning(f"第 {page_idx + 1} 頁點陣化失敗: {e}")
             doc.close()
@@ -292,4 +294,4 @@ class PDFService:
                     bodies.append(None)
         if not any(bodies):
             raise DocumentRejected("PDF 文件中沒有可擷取的文字內容（可能是純圖檔掃描件）")
-        return PdfPages(bodies, {}, {})
+        return PdfPages(bodies, {}, [])

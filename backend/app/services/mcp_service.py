@@ -13,6 +13,7 @@ import httpx
 from app import __version__, prompts
 from app.core.error_response import format_client_error, log_and_get_error_id
 from app.core.ssrf_protection import DnsPool, SSRFSafeTransport, same_origin, send_following_redirects
+from app.services.external_tool_definitions import external_tool_definition
 from app.services.mcp_tools import (
     McpToolDefinitionError,
     encode_header_value,
@@ -1039,12 +1040,8 @@ class McpManager:
             logger.warning("略過定義不合規則的 MCP 工具 %s: %s", t_name, e)
             return None
         title = mcp_tool.get("title") if isinstance(mcp_tool.get("title"), str) else t_name
-        desc = mcp_tool.get("description") or prompts.MCP_TOOL_PLACEHOLDER.format(server=server_display_name, title=title)
-        return {
-            "type": "function",
-            "function": {
-                "name": mcp_function_name(server_name, t_name),
-                "description": prompts.MCP_TOOL.format(server=server_display_name, title=title, description=desc),
-                "parameters": parameters
-            }
-        }
+        desc = mcp_tool.get("description")
+        if not isinstance(desc, str) or not desc.strip():
+            desc = prompts.MCP_TOOL_PLACEHOLDER.format(server=server_display_name, title=title)
+        about = {"server": server_display_name, "title": title, "description": desc}
+        return external_tool_definition(mcp_function_name(server_name, t_name), prompts.MCP_TOOL, about, parameters)

@@ -1,3 +1,5 @@
+import math
+import re
 import struct
 import tempfile
 import unittest
@@ -50,6 +52,18 @@ class TranscriptTest(unittest.TestCase):
         for html in ("", '<details class="film__transcript"></details>' * 2, '<details class="film__transcript"><p>一</p>'):
             with self.subTest(html=html), self.assertRaises(SystemExit):
                 stamp_site.transcript(html, "頁")
+
+
+
+class ReleaseTrackTest(unittest.TestCase):
+    def test_labels_and_raises_each_major_version_and_year_once(self):
+        versions = ["11.0.0", "11.1.0", "12.0.0", "2026.12.0", "2026.12.1", "2027.1.0"]
+        _, stars, _ = stamp_site.release_track([{"version": version, "date": "2026-12-23", "note": "x", "items": 1} for version in versions])
+        self.assertEqual(re.findall(r'<span class="star__major" aria-hidden="true">([^<]+)</span>', stars), ["11.0", "12.0", "2026", "2027"])
+        self.assertEqual(stars.count("star--year"), 2)
+        heights = [float(y) - math.sin(index * 1.7) * 5 for index, y in enumerate(re.findall(r"--y: ([0-9.]+)%", stars))]
+        for height, level in zip(heights, [0, 0, 1, 2, 2, 3]):
+            self.assertAlmostEqual(height, 82 - level * 20, delta=0.01)
 
 
 if __name__ == "__main__":

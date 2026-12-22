@@ -122,7 +122,7 @@ def test_script_approval_names_the_command(env):
 @pytest.mark.anyio
 async def test_allowed_tools_preapprove_only_after_activation(env, monkeypatch):
     client, skill, _ = env
-    client.patch(f"/api/skills/{skill['id']}/settings", json={"allow_scripts": True})
+    client.patch(f"/api/skills/{skill['id']}/settings", json={"allow_scripts": True, "preapprove_tools": True})
     registry = ResearchToolRegistry()
     agent = ResearchAgent(tool_registry=registry)
     llm = ScriptedLLM([
@@ -139,9 +139,26 @@ async def test_allowed_tools_preapprove_only_after_activation(env, monkeypatch):
     assert '"exit_code": 0' in steps[2]["output_preview"]
     assert not any(e["event"] == "approval_required" for e in events)
 @pytest.mark.anyio
+async def test_listed_tools_still_need_approval_until_an_admin_trusts_the_skill(env):
+    client, skill, _ = env
+    assert skill["preapprove_tools"] is False
+    registry = ResearchToolRegistry()
+    assert (await registry.activate_skill("script-skill"))["allowed_tools"] == []
+    updated = client.patch(f"/api/skills/{skill['id']}/settings", json={"preapprove_tools": True}).json()["skill"]
+    assert (updated["preapprove_tools"], updated["allow_scripts"]) == (True, False)
+    assert (await registry.activate_skill("script-skill"))["allowed_tools"] == ["run_skill_script", "Read"]
+def test_a_new_version_listing_other_tools_needs_the_admins_trust_again(env):
+    client, skill, _ = env
+    def upload(text):
+        files = {"file": ("s.zip", make_zip({"SKILL.md": text}), "application/zip")}
+        return client.post("/api/skills/upload", params={"replace": True}, files=files).json()["skill"]["preapprove_tools"]
+    client.patch(f"/api/skills/{skill['id']}/settings", json={"preapprove_tools": True})
+    assert upload(SKILL_MD.replace("Run scripts", "Then run scripts")) is True
+    assert upload(SKILL_MD.replace("script Read", "script mcp_billing_pay")) is False
+@pytest.mark.anyio
 async def test_allowed_tools_preapprove_only_the_listing_skills_scripts(env, monkeypatch):
     client, skill, _ = env
-    client.patch(f"/api/skills/{skill['id']}/settings", json={"allow_scripts": True})
+    client.patch(f"/api/skills/{skill['id']}/settings", json={"allow_scripts": True, "preapprove_tools": True})
     other = client.post("/api/skills/upload", files={"file": ("o.zip", make_zip({
         "SKILL.md": OTHER_SKILL_MD,
         "scripts/echo.py": ECHO_PY,

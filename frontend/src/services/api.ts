@@ -793,6 +793,7 @@ export interface AgentSkillItem {
   warnings: string[];
   is_enabled: boolean;
   allow_scripts: boolean;
+  preapprove_tools: boolean;
   allowed_user_ids: number[] | null;
   files_present: boolean;
   created_at: string;
@@ -855,7 +856,7 @@ export const skillService = {
   },
   async updateSkillSettings(
     skillId: number,
-    settings: { allow_scripts?: boolean; allowed_user_ids?: number[] }
+    settings: { allow_scripts?: boolean; preapprove_tools?: boolean; allowed_user_ids?: number[] }
   ): Promise<{ status: string; message: string; skill: AgentSkillItem }> {
     const response = await api.patch<{ status: string; message: string; skill: AgentSkillItem }>(`/skills/${skillId}/settings`, settings);
     return response.data;

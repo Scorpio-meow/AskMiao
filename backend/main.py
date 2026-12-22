@@ -6,15 +6,16 @@ from fastapi import FastAPI
 from app import __version__
 from app.core.config import settings
 from app.core.lifespan import lifespan
-from app.core.security_logging import configure_log_handler, rotating_log_file_handler
+from app.core.security_logging import configure_log_handler, limit_malformed_request_logs, rotating_log_file_handler
 from app.middleware import setup_middlewares
 from app.api import chat, admin, documents, auth, api_tools, mcp, skills, llm_connections
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app_log_handler = configure_log_handler(rotating_log_file_handler('app.log'))
 logging.basicConfig(level=settings.LOG_LEVEL, handlers=[configure_log_handler(logging.StreamHandler()), app_log_handler])
 logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("httpcore").setLevel(logging.WARNING)
+for http_client in ("httpx", "httpcore", "httpx2", "httpcore2"):
+    logging.getLogger(http_client).setLevel(logging.WARNING)
+limit_malformed_request_logs()
 logger = logging.getLogger(__name__)
 app = FastAPI(
     title="AskMiao API",
@@ -79,6 +80,8 @@ if __name__ == "__main__":
         reload_dirs=reload_dirs if args.reload else None,
         reload_excludes=reload_excludes if args.reload else None,
         app_dir=BASE_DIR,
+        log_config=None,
+        server_header=False,
         proxy_headers=bool(settings.FORWARDED_ALLOW_IPS),
         forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS
     )

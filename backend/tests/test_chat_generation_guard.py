@@ -454,7 +454,7 @@ async def test_following_replays_from_the_start_with_merged_tokens_and_continues
     await read_until(sender, "step_start")
     response = await chat_api.follow_generation(conversation_id, user_id=1)
     assert response.media_type == "text/event-stream"
-    assert (response.headers["cache-control"], response.headers["connection"], response.headers["x-accel-buffering"]) == ("no-cache", "keep-alive", "no")
+    assert (response.headers["cache-control"], response.headers["connection"], response.headers["x-accel-buffering"]) == ("no-store", "keep-alive", "no")
     follower = response.body_iterator
     replayed = [events_of(await follower.__anext__())[0] for _ in range(5)]
     assert replayed == [

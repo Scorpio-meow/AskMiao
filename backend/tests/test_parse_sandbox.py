@@ -1,14 +1,23 @@
+import io
 import os
+import pickle
+import shutil
+import socket
+import subprocess
 import time
+import zipfile
 from collections import deque
 from dataclasses import replace
+from PIL import Image
 import pymupdf
 import pytest
+from app.core.config import settings
+from app.core.landlock import landlock_version
 from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, CHAT_ATTACHMENT_EXTRACTION_LIMITS, MIB
-from app.services import file_builders, file_preview, parse_sandbox
+from app.services import document_processor, file_builders, file_preview, parse_sandbox
 from app.services.conversation_files import ConversationFileError
 from app.services.document_processor import DocumentLimitExceeded, DocumentProcessor, DocumentRejected
-from app.services.parse_sandbox import run_isolated
+from app.services.parse_sandbox import InputFile, OutputDirectory, run_isolated
 LIMITS = CHAT_ATTACHMENT_EXTRACTION_LIMITS
 @pytest.fixture(autouse=True)
 def isolated_parsing(inline_parsing, monkeypatch):
@@ -32,6 +41,12 @@ def test_work_runs_in_another_process_that_is_reused():
     first = run_isolated(os.getpid, LIMITS)
     assert first != os.getpid()
     assert run_isolated(os.getpid, LIMITS) == first
+def test_the_worker_does_not_receive_the_servers_secrets(monkeypatch):
+    monkeypatch.setenv("SOME_SERVICE_TOKEN", "server-only-value")
+    assert "SOME_SERVICE_TOKEN" not in parse_sandbox.worker_environment("work")
+    for name in ("DATABASE_URL", "TOOL_SECRETS_KEY"):
+        assert run_isolated(eval, LIMITS, f"__import__('app.core.config').core.config.settings.{name}") != getattr(settings, name)
+    assert run_isolated(eval, LIMITS, "__import__('app.core.config').core.config.settings.UPLOAD_DIR") == settings.UPLOAD_DIR
 def test_work_over_the_time_limit_is_killed_and_the_next_job_still_runs():
     started = time.monotonic()
     with pytest.raises(DocumentLimitExceeded, match="時間或記憶體上限"):
@@ -54,6 +69,71 @@ def test_errors_keep_their_type_and_reason(tmp_path):
         DocumentProcessor.extract_document(path, "", LIMITS, None)
     with pytest.raises(ZeroDivisionError):
         run_isolated(divmod, LIMITS, 1, 0)
+def test_errors_of_other_libraries_arrive_as_the_closest_built_in_error():
+    with pytest.raises(ValueError, match="JSONDecodeError: Expecting value"):
+        run_isolated(eval, LIMITS, "__import__('json').loads('x')")
+    with pytest.raises(Exception, match="BadZipFile: File is not a zip file"):
+        run_isolated(eval, LIMITS, "__import__('zipfile').ZipFile(__import__('io').BytesIO(b'x'))")
+@pytest.mark.parametrize("reply", [
+    pickle.dumps((True, os.system, "")),
+    pickle.dumps((True, DocumentRejected, "")),
+    pickle.dumps((True, DocumentRejected("reason"), "")),
+])
+def test_replies_cannot_name_classes_or_functions(reply):
+    with pytest.raises(pickle.UnpicklingError, match="不可回傳"):
+        parse_sandbox._unpacked(reply)
+@pytest.mark.parametrize("reference", [
+    ("data", "DocumentRejected", ("reason",)),
+    ("error", "SystemExit", (1,)),
+    ("error", "eval", ("1",)),
+    ("error", "ExtractionResult", ()),
+])
+def test_replies_can_only_build_the_listed_results_and_errors(reference):
+    class Forged(pickle.Pickler):
+        def persistent_id(self, obj):
+            return reference if obj == "forged" else None
+    buffer = io.BytesIO()
+    Forged(buffer).dump((True, "forged", ""))
+    with pytest.raises(pickle.UnpicklingError, match="不可回傳"):
+        parse_sandbox._unpacked(buffer.getvalue())
+def archive_of(*names):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name in names:
+            archive.writestr(name, "content")
+    return buffer.getvalue()
+def test_files_are_handed_over_and_collected_as_copies(tmp_path):
+    source, collected = InputFile(saved(tmp_path, "pages.zip", archive_of("0.png", "1.png"))), tmp_path / "collected"
+    collected.mkdir()
+    run_isolated(shutil.unpack_archive, LIMITS, source, OutputDirectory(str(collected)))
+    assert sorted(path.name for path in collected.iterdir()) == ["0.png", "1.png"]
+    assert run_isolated(os.path.getsize, LIMITS, source) == os.path.getsize(source.path)
+    assert run_isolated(eval, LIMITS, "[__import__('os').listdir(path) for path in __import__('sys').argv[1:3]]") == [[], []]
+def test_only_regular_files_are_collected(tmp_path):
+    collected = tmp_path / "collected"
+    collected.mkdir()
+    with pytest.raises(RuntimeError, match="不是檔案"):
+        run_isolated(shutil.unpack_archive, LIMITS, InputFile(saved(tmp_path, "pages.zip", archive_of("nested/0.png"))), OutputDirectory(str(collected)))
+@pytest.mark.skipif(landlock_version() == 0, reason="需要 Linux 核心的 Landlock")
+def test_the_worker_cannot_reach_the_servers_files_processes_or_network(tmp_path):
+    secret = saved(tmp_path, "secret.txt", b"secret")
+    attempts = [
+        (open, secret),
+        (open, str(tmp_path / "new.txt"), "w"),
+        (open, f"/proc/{os.getpid()}/environ"),
+        (os.listdir, str(tmp_path)),
+        (os.unlink, secret),
+        (os.symlink, secret, "/tmp/askmiao-link"),
+        (subprocess.check_output, ["/bin/true"]),
+    ]
+    if landlock_version() >= 6:
+        attempts.append((os.kill, os.getpid(), 0))
+    for function, *args in attempts:
+        with pytest.raises(PermissionError):
+            run_isolated(function, LIMITS, *args)
+    if landlock_version() >= 4:
+        with socket.create_server(("127.0.0.1", 0)) as server, pytest.raises(PermissionError):
+            run_isolated(socket.create_connection, LIMITS, server.getsockname())
 def test_documents_are_parsed_outside_the_server_process(tmp_path):
     word = file_builders.build_file(".docx", {"content": "# 出差規定\n\n住宿上限 5,500 元"})
     assert DocumentProcessor.extract_document(saved(tmp_path, "a.docx", word), "", ADMIN_UPLOAD_EXTRACTION_LIMITS, None).text == "# 出差規定\n住宿上限 5,500 元"
@@ -74,6 +154,14 @@ def test_ocr_is_called_from_the_server_process(tmp_path):
     text = DocumentProcessor.extract_document(saved(tmp_path, "scan.pdf", scanned_pdf(3)), "", LIMITS, ocr).text
     assert seen == [(os.getpid(), b"\x89PNG")] * 3
     assert text.count("掃描頁的文字") == 3
+def test_images_are_decoded_outside_the_server_process(monkeypatch, tmp_path):
+    def decoded_in_the_server(*args):
+        raise AssertionError("圖片在後端行程中解碼")
+    monkeypatch.setattr(document_processor, "png_bytes", decoded_in_the_server)
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 20), "white").save(buffer, "PNG")
+    path = saved(tmp_path, "leave.png", buffer.getvalue())
+    assert DocumentProcessor.extract_document(path, "", LIMITS, lambda png: str(png[:4])).text == str(b"\x89PNG")
 def test_documents_over_the_time_limit_are_refused_by_every_entry_point(monkeypatch, tmp_path):
     data = large_pdf()
     limits = replace(LIMITS, max_parse_seconds=0)

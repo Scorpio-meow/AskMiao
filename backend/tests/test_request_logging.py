@@ -3,12 +3,15 @@ import io
 import json
 import logging
 from types import SimpleNamespace
+import h11
 import httpx
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from app.core import llm_client
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from app.core import body_limit, llm_client
 from app.core.access_log import AccessLogMiddleware
 from app.core.config import Settings, settings
 from app.core.error_response import build_error_payload
@@ -16,7 +19,9 @@ from app.core.llm_client import LlmEndpoint
 from app.core.request_context import REQUEST_ID_HEADER, begin_request, bind_request_user, current_request_id, end_request
 from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core import security_logging
-from app.core.security_logging import configure_log_handler, log_fields, log_formatter, log_security_event, rotating_log_file_handler
+from app.core.security_logging import MalformedRequestLogFilter, configure_log_handler, log_fields, log_formatter, log_security_event, rotating_log_file_handler
+from app.middleware import setup_middlewares
+from app.models.database import engine
 from app.rag.tools import ResearchToolRegistry
 from test_llm_providers import completion_stream
 LOCAL_OLLAMA = LlmEndpoint("ollama", "http://localhost:11434", None, None, False)
@@ -75,6 +80,31 @@ def test_access_log_records_request_and_shares_request_id_with_handler_logs(form
         assert expected in access_line
     for secret in ("oauth-secret-code", "s3cret", "jwt-secret-token", "cookie-secret"):
         assert secret not in output
+def test_values_sent_without_a_name_are_not_logged_as_query_keys(formatted_logs):
+    TestClient(_access_app()).get("/api/items?bare-secret&limit=5&&=nameless")
+    [access_line] = _access_lines(formatted_logs)
+    assert "query_keys=limit" in access_line and "bare-secret" not in access_line
+def test_the_libraries_that_call_models_do_not_log_request_addresses():
+    import main
+    assert main.app
+    for name in ("httpx", "httpx2", "httpcore.connection", "httpcore2.connection"):
+        assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+def test_database_errors_do_not_repeat_the_stored_values(formatted_logs):
+    with pytest.raises(OperationalError) as failure, engine.connect() as connection:
+        connection.execute(text("SELECT * FROM no_such_table WHERE v = :v"), {"v": "stored-secret"})
+    assert "no_such_table" in str(failure.value) and "stored-secret" not in str(failure.value)
+def test_errors_before_the_request_is_read_keep_the_error_format_and_headers(monkeypatch, formatted_logs):
+    def database_is_down(headers):
+        raise RuntimeError("database is down")
+    monkeypatch.setattr(body_limit, "_access_token_claims", database_is_down)
+    app = FastAPI()
+    setup_middlewares(app)
+    response = TestClient(app, raise_server_exceptions=False).post("/api/chat/send", json={}, headers={"Origin": settings.allowed_origins_list[0]})
+    assert response.status_code == 500
+    assert response.json()["request_id"] == response.headers[REQUEST_ID_HEADER]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Access-Control-Allow-Origin"] == settings.allowed_origins_list[0]
+    assert "database is down" not in response.text
 def test_trusted_request_id_is_reused_and_malformed_ones_are_replaced(formatted_logs):
     client = TestClient(_access_app())
     reused = client.get("/api/items", headers={REQUEST_ID_HEADER: "proxy-req-0001"})
@@ -105,6 +135,35 @@ def test_error_payload_and_security_events_carry_the_request_id(isolated_log_dir
     )
     assert "[req-for-error-001]" in security_line
     assert json.loads(security_line.split("] ", 1)[1])["request_id"] == "req-for-error-001"
+def _security_entries(log_dir, event_type):
+    lines = (log_dir / "security.log").read_text(encoding="utf-8").splitlines()
+    entries = [json.loads(line.split("] ", 1)[1]) for line in lines]
+    return [entry for entry in entries if entry["event_type"] == event_type]
+def test_repeated_denials_are_counted_instead_of_written_one_by_one(isolated_log_dir, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(security_logging.time, "monotonic", lambda: now[0])
+    before = len(_security_entries(isolated_log_dir, "ADMIN_ACCESS_DENIED"))
+    for _ in range(300):
+        log_security_event("ADMIN_ACCESS_DENIED", user_id=7, severity="WARNING")
+    log_security_event("ADMIN_ACCESS_DENIED", user_id=8, severity="WARNING")
+    now[0] += 61
+    log_security_event("USER_LOGIN", user_id=7)
+    first, other_user, summary = _security_entries(isolated_log_dir, "ADMIN_ACCESS_DENIED")[before:]
+    assert (first["user_id"], other_user["user_id"], "details" in first) == (7, 8, False)
+    assert (summary["user_id"], summary["severity"], summary["details"]["repeated"]) == (7, "WARNING", 299)
+def test_different_targets_are_written_up_to_a_limit_and_counts_survive_a_shutdown(isolated_log_dir):
+    before = len(_security_entries(isolated_log_dir, "REGISTER_FAILED"))
+    for index in range(15):
+        log_security_event("REGISTER_FAILED", details={"username": f"u{index}", "reason": "使用者名稱已存在"})
+    security_logging.flush_repeated_events()
+    entries = _security_entries(isolated_log_dir, "REGISTER_FAILED")[before:]
+    assert [entry["details"].get("username") for entry in entries] == [f"u{index}" for index in range(10)] + [None]
+    assert entries[-1]["details"]["repeated"] == 5
+def test_changes_are_always_written_one_by_one(isolated_log_dir):
+    before = len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED"))
+    for _ in range(5):
+        log_security_event("ADMIN_USER_UPDATED", user_id=1, details={"target_user_id": 2})
+    assert len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED")) == before + 5
 def test_an_unused_handler_on_the_same_file_does_not_block_rotation(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "LOG_DIR", str(tmp_path))
     monkeypatch.setattr(security_logging, "LOG_FILE_MAX_BYTES", 200)
@@ -151,6 +210,64 @@ def test_blocked_requests_reach_neither_the_token_check_nor_the_access_log(monke
     assert [response.status_code for response in responses] == [200, 200, 429, 429, 429]
     assert responses[-1].headers["access-control-allow-origin"] == origin
     assert len(decoded) == 2 and len(_access_lines(formatted_logs)) == 2
+def test_every_response_carries_the_security_headers(monkeypatch):
+    from app import middleware
+    from app.core.limits import MAX_REQUEST_BODY_BYTES
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 5)
+    app = FastAPI()
+    middleware.setup_middlewares(app)
+    @app.get("/api/items")
+    async def items():
+        return {"ok": True}
+    @app.get("/api/boom")
+    async def boom():
+        raise RuntimeError("秘密的錯誤內容")
+    origin = {"Origin": settings.allowed_origins_list[0]}
+    client = TestClient(app)
+    chunks = iter([b"a" * MAX_REQUEST_BODY_BYTES, b"a"])
+    responses = [
+        client.get("/api/items", headers=origin),
+        client.get("/api/missing", headers=origin),
+        client.get("/api/boom", headers=origin),
+        client.post("/api/items", headers=origin, content=b"a" * (MAX_REQUEST_BODY_BYTES + 1)),
+        client.request("GET", "/api/items", headers=origin, content=chunks),
+        client.get("/api/items", headers=origin),
+        client.options("/api/items", headers={**origin, "Access-Control-Request-Method": "GET"}),
+    ]
+    assert [response.status_code for response in responses] == [200, 404, 500, 413, 200, 429, 200]
+    for response in responses:
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["access-control-allow-origin"] == origin["Origin"]
+    failure = responses[2]
+    assert "秘密" not in failure.text and failure.json()["error_id"] in failure.json()["detail"]
+    assert failure.json()["request_id"] == failure.headers[REQUEST_ID_HEADER]
+def test_malformed_requests_leave_one_short_line_per_interval(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(security_logging.time, "monotonic", lambda: now[0])
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(log_formatter().format(record))
+    noisy = logging.getLogger("tests.malformed")
+    monkeypatch.setattr(noisy, "propagate", False)
+    noisy.addHandler(handler)
+    limit = MalformedRequestLogFilter()
+    noisy.addFilter(limit)
+    try:
+        for _ in range(3):
+            noisy.warning("Invalid HTTP request received.")
+            noisy.error("Fatal error: protocol.data_received() call failed.", exc_info=h11.LocalProtocolError("x"))
+        assert len(lines) == 1
+        noisy.error("別的錯誤", exc_info=ValueError("保留堆疊"))
+        assert "保留堆疊" in lines[-1]
+        now[0] = 61.0
+        noisy.error("Fatal error: protocol.data_received() call failed.", exc_info=h11.LocalProtocolError("x"))
+        assert len(lines) == 3 and "\n" not in lines[-1]
+    finally:
+        noisy.removeHandler(handler)
+        noisy.removeFilter(limit)
 def test_an_invalid_token_is_logged_as_one_line(caplog):
     from app.core.jwt_auth import TokenManager
     with caplog.at_level(logging.INFO, logger="app.core.jwt_auth"), pytest.raises(HTTPException):

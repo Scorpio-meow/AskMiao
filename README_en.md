@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-12.0.0-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-2026.12.0-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -33,7 +33,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 </picture>
 
 > [!TIP]
-> Before upgrading from an older release, read the [upgrade guide](docs/upgrading_en.md): every major release has changes that need manual steps. To deploy AskMiao on a host for a team, see the [deployment guide](docs/deployment_en.md).
+> Before upgrading from an older release, read the [upgrade guide](docs/upgrading_en.md), which lists every change that needs manual steps. To deploy AskMiao on a host for a team, see the [deployment guide](docs/deployment_en.md).
 
 ## Contents
 
@@ -156,7 +156,7 @@ The agent can look things up on its own, but it will not submit a request, delet
 | Custom API tools using `GET`, `HEAD`, or `OPTIONS` | Not required | Admins can still tick 「AI 呼叫前需使用者在對話中確認」 ("ask the user in the chat before the AI calls it") per tool |
 | Custom API tools using any other method | Required | Existing tools are backfilled from their HTTP method when upgrading to 4.0.0 |
 | MCP servers | Required | Set per server; the card shows "server → tool" |
-| Skill scripts (`run_skill_script`) | Required | When a skill's `allowed-tools` lists `run_skill_script`, that skill's scripts are not asked about again within the same question |
+| Skill scripts (`run_skill_script`) | Required | When an admin turns on "技能列出的工具免核准" (tools the skill lists skip approval) and its `allowed-tools` lists `run_skill_script`, that skill's scripts are not asked about again within the same question |
 | Deleting conversation files (`delete_conversation_file`) | Always required | A skill's `allowed-tools` cannot waive it; users deleting files themselves in the interface need no approval |
 
 - A pending approval is bound to the asking user; any other account replying with the same `approval_id` gets `404`.
@@ -425,8 +425,8 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 12.0.0 (2026-12-22); see the [changelog](CHANGELOG_en.md).
-- **Policy**: [Semantic Versioning](https://semver.org/). Incompatible changes, such as new required settings or changes to API permissions or the index format, bump the major version.
+- **Current version**: 2026.12.0 (2026-12-23); see the [changelog](CHANGELOG_en.md).
+- **Policy**: year.month.number, so `2026.12.0` is the first release of December 2026. The month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible: incompatible changes, such as new required settings or changes to API permissions or the index format, are stated at the top of that release's changelog entry and in the [upgrade guide](docs/upgrading_en.md). Releases up to 12.0.0 used [Semantic Versioning](https://semver.org/).
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 
 ## Contributing

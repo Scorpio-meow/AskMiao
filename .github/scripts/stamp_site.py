@@ -238,23 +238,25 @@ def note_html(text):
 
 def release_track(entries):
     last = len(entries) - 1
-    majors = [int(entry["version"].split(".")[0]) for entry in entries]
-    lowest, span = min(majors), max(majors) - min(majors)
+    majors = [entry["version"].split(".")[0] for entry in entries]
+    levels = {name: level for level, name in enumerate(dict.fromkeys(majors))}
+    span = len(levels) - 1
     if not span:
-        fail("版本星軌至少要跨兩個主版本")
+        fail("版本星軌至少要跨兩個主版本或年份")
     points, stars, infos = [], [], []
     for index, entry in enumerate(entries):
         version = entry["version"]
         x = 3 + index * 94 / last
-        y = 82 - (majors[index] - lowest) * 60 / span + math.sin(index * 1.7) * 5
+        y = 82 - levels[majors[index]] * 60 / span + math.sin(index * 1.7) * 5
         r = 4 + math.sqrt(entry["items"]) * 1.55
         points.append((x, y))
         rid = "rel-" + version.replace(".", "-")
         latest = index == last
-        is_major = version.endswith(".0.0")
-        major_label = f'<span class="star__major" aria-hidden="true">{version.rsplit(".", 1)[0]}</span>' if is_major else ""
+        is_major = majors[index] not in majors[:index]
+        is_year = len(majors[index]) == 4
+        major_label = f'<span class="star__major" aria-hidden="true">{majors[index] if is_year else f"{majors[index]}.0"}</span>' if is_major else ""
         stars.append(
-            f'<label class="star{" star--major" if is_major else ""}" style="--x: {x:.2f}%; --y: {y:.2f}%; --r: {r:.1f}px; --i: {index}; --p: {index / last:.4f}">'
+            f'<label class="star{" star--major" if is_major else ""}{" star--year" if is_major and is_year else ""}" style="--x: {x:.2f}%; --y: {y:.2f}%; --r: {r:.1f}px; --i: {index}; --p: {index / last:.4f}">'
             f'<input type="radio" name="release" value="{rid}" aria-describedby="{rid}"{" checked" if latest else ""}>'
             f'<span class="star__dot" aria-hidden="true"></span><span class="sr-only">{version}</span>{major_label}</label>'
         )

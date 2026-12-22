@@ -25,12 +25,13 @@
 
 `postgres` 與 `backend` 的時區由 `deploy/docker-compose.yml` 的 `TZ` 決定，使用者在其他時區時兩處一起改成當地的 IANA 時區名稱。
 
-四個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 允許的請求本文最多 120 MiB，SSE 串流不經緩衝，讀寫逾時 900 秒（`deploy/nginx.conf`）。前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
+四個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 允許的請求本文最多 120 MiB，SSE 串流不經緩衝，讀寫逾時 900 秒（`deploy/nginx.conf`）。nginx 的存取紀錄不含查詢字串，因為預覽網址帶有短效權杖。前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
 
 ## 需求
 
 - Docker Engine 與 Compose v2（`docker compose` 指令）。
 - 執行 `deploy/gen-env.sh` 需要 bash 與 openssl。
+- 建議使用啟用 Landlock 的 Linux 核心（`cat /sys/kernel/security/lsm` 的輸出含 `landlock`），文件解析行程才會有檔案隔離；沒有時仍可執行，但後端日誌會出現警告。核心 6.7 以上另會禁止解析行程建立 TCP 連線。
 - 第一次啟動會下載約 1.2 GB 的模型到 `backend_data` volume，主機需要能連上 Hugging Face。
 - 模型的位址與金鑰不寫在設定檔，啟動後在介面上設定成 API 連線（見 [部署步驟](#部署步驟) 第 5 步）。
 
@@ -60,7 +61,7 @@ BACKEND_MEMORY_LIMIT=6g \
 | `WEB_PORT` | 主機上對應到 `web` 容器 80 埠的連接埠 |
 | `NETWORK_SUBNET` | compose 內部網路的子網路。請選不會和公司內網、VPN 或主機上其他 Docker 網路重疊的網段 |
 | `WEB_CONTAINER_IP` | `web` 容器在該子網路中的固定 IP，寫入 `FORWARDED_ALLOW_IPS`，讓後端採信 nginx 轉送的 `X-Forwarded-For` |
-| `BACKEND_MEMORY_LIMIT` | 後端容器的記憶體上限，超過時容器會被系統終止並重新啟動。以後端平時的用量加上 4 GiB 的文件解析空間估算（同時解析兩個聊天附件各 1 GiB，加上一個管理員上傳 2 GiB） |
+| `BACKEND_MEMORY_LIMIT` | 後端容器的記憶體上限，超過時容器會被系統終止並重新啟動。以後端平時的用量加上 4 GiB 的文件解析空間估算（同時解析兩個聊天附件各 1 GiB，加上一個管理員上傳 2 GiB）；管理員會同時上傳多個檔案時，每多一個再加 2 GiB |
 
 `gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`，以及上表的五個值。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
 

@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 12.0.0 to 2026.12.0](#upgrading-from-1200-to-2026120)
 - [Upgrading from 11.1.0 to 12.0.0](#upgrading-from-1110-to-1200)
 - [Upgrading from 11.0.2 to 11.1.0](#upgrading-from-1102-to-1110)
 - [Upgrading from 11.0.1 to 11.0.2](#upgrading-from-1101-to-1102)
@@ -58,6 +59,30 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 12.0.0 to 2026.12.0
+
+For upgrading from 12.0.0 to 2026.12.0 (2026-12-23); see the [CHANGELOG](../CHANGELOG_en.md#2026120---2026-12-23) for the full list of changes. Versions are year.month.number from this release on, and 2026.12.0 is the release right after 12.0.0. Neither `.env` nor `deploy/.env` needs changes; with `deploy/`, rebuild the images as usual, and update the frontend and the backend together.
+
+### Changes to handle
+
+1. **Programs that call the preview token endpoint themselves**: the body of `POST /api/chat/files/{file_id}/view-token` must include `run_scripts`; see the [chat API](api/chat_en.md). Deployments that only use the built-in chat page need no changes.
+2. **Skills that skip approval**: `allowed-tools` in `SKILL.md` no longer skips approval on its own, and this is off for every existing skill. For a skill you trust, an admin turns on "技能列出的工具免核准" (tools the skill lists skip approval) under "AI Tools → Skills", in that skill's "權限與相容性" (permissions and compatibility).
+3. **Parameter names of MCP tools**: a tool whose parameter names contain spaces or punctuation is skipped, and the backend log says which one.
+
+### Deployment host
+
+- Keeping the document parsing processes away from other files needs a kernel with Landlock enabled. Run `cat /sys/kernel/security/lsm`; the output contains `landlock` when it is. AskMiao runs without it, but the backend log shows a warning.
+- All four containers are barred from gaining new privileges, and the backend drops every Linux capability. If you changed `deploy/docker-compose.yml` yourself, check that what you added does not need them.
+- The access log in `deploy/nginx.conf` no longer contains query strings, which takes effect once the web image is rebuilt. You can configure your own reverse proxy the same way.
+
+### Database
+
+The backend adds the `preapprove_tools` column to `agent_skills` at startup; nothing needs to be done by hand.
+
+### Rolling back to 12.0.0
+
+Switch back to the 12.0.0 code; `.env` needs no changes, and the extra `preapprove_tools` column is ignored. After rolling back, `allowed-tools` in a skill skips approval on its own again.
 
 ## Upgrading from 11.1.0 to 12.0.0
 

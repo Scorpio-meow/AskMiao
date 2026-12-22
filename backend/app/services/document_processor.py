@@ -24,8 +24,9 @@ from app.core.limits import (
     OOXML_RATIO_CHECK_MIN_BYTES,
     ExtractionLimits,
 )
+from app.core.untrusted_text import untrusted_text
 from app.services.image_files import IMAGE_CONTENT_TYPES, IMAGE_SIGNATURES, ImageFileError, png_bytes, within_pixels
-from app.services.parse_sandbox import DocumentLimitExceeded, DocumentRejected, run_isolated
+from app.services.parse_sandbox import DocumentLimitExceeded, DocumentRejected, InputFile, run_isolated
 from app.services.system_models import SystemModelTarget
 from app.services.structured_data import (
     KIND_LABELS,
@@ -175,10 +176,10 @@ class DocumentProcessor:
             if file_size > max_size:
                 raise DocumentRejected(f"檔案大小 ({file_size} bytes) 超過限制")
             if ext in IMAGE_CONTENT_TYPES:
-                return plain_result(DocumentProcessor._extract_from_image(file_path, ocr), False, None)
+                return plain_result(DocumentProcessor._extract_from_image(file_path, limits, ocr), False, None)
             if ext == ".pdf" or content_type == "application/pdf":
                 return plain_result(DocumentProcessor._extract_from_pdf(file_path, limits, ocr), False, None)
-            return run_isolated(DocumentProcessor._parse_document, limits, os.path.abspath(file_path), ext, content_type, limits)
+            return run_isolated(DocumentProcessor._parse_document, limits, InputFile(file_path), ext, content_type, limits)
         except Exception as e:
             logger.error(f"擷取文字時發生錯誤: {e}")
             raise
@@ -280,13 +281,15 @@ class DocumentProcessor:
         return extracted or raw_text
     
     @staticmethod
-    def _extract_from_image(file_path: str, ocr: Optional[Callable[[bytes], str]]) -> str:
+    def _image_for_ocr(file_path: str, max_pixels: int) -> bytes:
+        with open(file_path, "rb") as f:
+            return png_bytes(f.read(), within_pixels(max_pixels))
+    @staticmethod
+    def _extract_from_image(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> str:
         if ocr is None:
             raise DocumentRejected("圖片要經過 OCR 才能讀出文字，請先到「管理後台 → 系統模型」指定「掃描 PDF 與圖片辨識（OCR）」的模型")
-        with open(file_path, "rb") as f:
-            data = f.read()
         try:
-            png = png_bytes(data, within_pixels(MAX_OCR_PIXELS))
+            png = run_isolated(DocumentProcessor._image_for_ocr, limits, InputFile(file_path), MAX_OCR_PIXELS)
         except ImageFileError as e:
             raise DocumentRejected(str(e)) from e
         try:
@@ -431,7 +434,9 @@ class DocumentProcessor:
             mid_part = stripped[mid_start:mid_start + 800]
             last_part = stripped[-500:]
             sample_content = f"{first_part}{prompts.EXCERPT_MIDDLE_GAP}{mid_part}{prompts.EXCERPT_END_GAP}{last_part}"
-        prompt = prompts.document_summary(filename, file_type, overview, sample_content)
+        prompt = prompts.document_summary(
+            untrusted_text(filename), file_type, untrusted_text(overview) if overview else overview, untrusted_text(sample_content)
+        )
         try:
             from app.core.llm_client import call_llm
             response = await asyncio.wait_for(

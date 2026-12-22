@@ -152,6 +152,24 @@ def test_logout_with_an_expired_access_token_revokes_the_refresh_cookie(client):
     assert response.status_code == 200
     assert 'refresh_token=""' in response.headers["set-cookie"]
     assert http.post("/api/auth/refresh", headers=refresh_cookie).status_code == 401
+def test_only_a_logout_that_ends_a_session_is_recorded(client, monkeypatch):
+    logged = []
+    monkeypatch.setattr(auth_api, "log_security_event", lambda event, **kwargs: logged.append((event, kwargs.get("user_id"))))
+    http, _ = client
+    login = http.post("/api/auth/login", json={"username": "member", "password": "Secret123"}).json()
+    headers = {"Authorization": f"Bearer {login['tokens']['access_token']}"}
+    logged.clear()
+    for _ in range(3):
+        assert http.post("/api/auth/logout", headers=headers).status_code == 200
+    assert logged == [("USER_LOGOUT", login["user"]["id"])]
+def test_failed_logins_record_only_names_of_existing_accounts(client, monkeypatch):
+    logged = []
+    monkeypatch.setattr(auth_api, "log_security_event", lambda event, **kwargs: logged.append((event, kwargs.get("details"))))
+    http, _ = client
+    for name in ("member@example.com", "my-secret-password"):
+        http.post("/api/auth/login", json={"username": name, "password": "wrong"})
+    assert [(d["username"], d["known_account"]) for _, d in logged] == [("member", True), (None, False)]
+    assert "my-secret-password" not in str(logged)
 @pytest.mark.asyncio
 async def test_concurrent_wrong_passwords_stop_at_the_lockout(client, monkeypatch):
     http, _ = client

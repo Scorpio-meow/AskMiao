@@ -146,8 +146,9 @@ def test_web_page_previews_drop_the_tags_that_open_outside_connections():
     kept = b"<style>a{}</style><linked-list></linked-list><p>link iframe</p><frameset></frameset>"
     assert file_preview.without_outside_connections(kept) == kept
     assert file_preview.without_outside_connections("<p>中文</p>".encode("big5")) == "<p>中文</p>".encode("utf-8")
-    with pytest.raises(file_builders.ConversationFileError):
-        file_preview.without_outside_connections('<link rel="preconnect" href="https://a.example">'.encode("utf-16"))
+    for encoding in ("utf-16", "cp1252"):
+        shown = file_preview.without_outside_connections('<p>café</p><link rel="preconnect" href="https://a.example">'.encode(encoding)).decode()
+        assert shown.startswith("<p>café</p><meta ")
 def test_knowledge_base_preview_is_admin_only_and_falls_back_to_stored_text(session_factory, tmp_path, monkeypatch):
     monkeypatch.setattr(documents_api, "UPLOAD_DIR", str(tmp_path))
     (tmp_path / "規章.pdf").write_bytes(file_builders.build_file(".pdf", {"content": MARKDOWN}))

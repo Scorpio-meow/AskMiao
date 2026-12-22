@@ -4,12 +4,12 @@
 
 ## Supported versions
 
-Only the latest major version receives security fixes. If you run an older version, upgrade to the latest release by following the [Upgrade Guide](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/upgrading_en.md).
+Only the latest release receives security fixes. If you run an older version, upgrade to the latest release by following the [Upgrade Guide](https://github.com/Scorpio-meow/AskMiao/blob/HEAD/docs/upgrading_en.md).
 
 | Version | Security fixes |
 |---|---|
-| 12.x | ✅ |
-| 11.x and earlier | ❌ |
+| Latest release | ✅ |
+| Earlier releases | ❌ |
 
 ## Reporting a vulnerability
 

@@ -5,7 +5,7 @@ import json
 import os
 import re
 import tempfile
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import pymupdf
 from docx import Document as WordDocument
 from docx.shared import Pt
@@ -25,6 +25,7 @@ from app.core.limits import (
     MAX_PRESENTATION_SLIDES,
     MAX_SPREADSHEET_CELLS,
 )
+from app.core.untrusted_text import originals_shown_as
 from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocumentProcessor, DocumentRejected
 from app.services.parse_sandbox import run_isolated
@@ -338,12 +339,17 @@ def _edits_field(payload: Dict[str, Any]) -> List[Dict[str, str]]:
 def _unique_match_error(position: int, find: str, count: int) -> ConversationFileError:
     where = "找不到" if count == 0 else f"出現 {count} 次"
     return ConversationFileError(f"第 {position} 個修改的 find「{find[:60]}」{where}；find 必須剛好出現一次，請加長前後文")
+def _only_match(texts: List[str], position: int, find: str) -> Tuple[int, str]:
+    matches = [(index, find) for index, text in enumerate(texts) for _ in range(text.count(find))]
+    if not matches:
+        matches = [(index, original) for index, text in enumerate(texts) for original in originals_shown_as(find, text)]
+    if len(matches) != 1:
+        raise _unique_match_error(position, find, len(matches))
+    return matches[0]
 def _edit_text(text: str, edits: List[Dict[str, str]]) -> str:
     for position, edit in enumerate(edits, start=1):
-        count = text.count(edit["find"])
-        if count != 1:
-            raise _unique_match_error(position, edit["find"], count)
-        text = text.replace(edit["find"], edit["replace"], 1)
+        _, original = _only_match([text], position, edit["find"])
+        text = text.replace(original, edit["replace"], 1)
     return text
 def _replace_in_paragraph(paragraph, find: str, replace: str) -> None:
     runs = paragraph.runs
@@ -364,12 +370,8 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> None:
         first = False
 def _edit_paragraphs(paragraphs: List[Any], edits: List[Dict[str, str]]) -> None:
     for position, edit in enumerate(edits, start=1):
-        matches = [(paragraph, paragraph.text.count(edit["find"])) for paragraph in paragraphs]
-        total = sum(count for _, count in matches)
-        if total != 1:
-            raise _unique_match_error(position, edit["find"], total)
-        paragraph = next(paragraph for paragraph, count in matches if count)
-        _replace_in_paragraph(paragraph, edit["find"], edit["replace"])
+        index, original = _only_match([paragraph.text for paragraph in paragraphs], position, edit["find"])
+        _replace_in_paragraph(paragraphs[index], original, edit["replace"])
 def _docx_paragraphs(document) -> List[Any]:
     def from_container(container) -> Iterator[Any]:
         yield from container.paragraphs

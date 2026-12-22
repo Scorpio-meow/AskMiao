@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.models.database import create_tables, SessionLocal
 from app.tasks.uploads_watcher import watch_missing_uploads
 from app.core.rag_manager import get_rag_system
+from app.core.security_logging import flush_repeated_events
 from app.api.documents import index_unprocessed_documents
 from app.services.agent_skills import cleanup_staging_directories
 from app.services.chat_generations import generations
@@ -45,4 +46,5 @@ async def lifespan(app: FastAPI):
             pass
         logger.info("Uploads watcher task stopped")
         
+    flush_repeated_events()
     logger.info("ChatBot application shutdown complete")

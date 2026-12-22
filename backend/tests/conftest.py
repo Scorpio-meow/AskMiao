@@ -34,6 +34,10 @@ def no_leftover_chat_generations(monkeypatch):
 def inline_parsing(monkeypatch):
     from app.services import parse_sandbox
     monkeypatch.setattr(parse_sandbox, "inline", True)
+@pytest.fixture(autouse=True)
+def no_events_from_earlier_tests(monkeypatch):
+    from app.core import security_logging
+    monkeypatch.setattr(security_logging, "repeated_events", security_logging.RepeatedEvents())
 @pytest.fixture(scope="session", autouse=True)
 def isolated_log_dir(tmp_path_factory):
     from app.core.config import settings

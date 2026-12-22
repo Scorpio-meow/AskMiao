@@ -18,9 +18,23 @@ RESOURCE_TEXT_FIELDS = ("uri", "mimeType", "text")
 HeaderParameter = Tuple[Tuple[str, ...], str]
 class McpToolDefinitionError(ValueError):
     pass
+MAX_PARAMETER_NAME_CHARS = 64
+PARAMETER_NAME_PATTERN = re.compile(r"[\w.$@:/\[\]-]{1,%d}" % MAX_PARAMETER_NAME_CHARS)
 def _uses_json_schema_2020(schema: Dict[str, Any]) -> bool:
     dialect = schema.get("$schema")
     return not (isinstance(dialect, str) and any(marker in dialect for marker in LEGACY_SCHEMA_DIALECT_MARKERS))
+def _require_plain_parameter_names(schema: Dict[str, Any]) -> None:
+    stack: List[Any] = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            names = node.get("properties")
+            for name in names if isinstance(names, dict) else ():
+                if not PARAMETER_NAME_PATTERN.fullmatch(name):
+                    raise McpToolDefinitionError(f"參數名稱不可含空白或標點，最長 {MAX_PARAMETER_NAME_CHARS} 字：{name[:MAX_PARAMETER_NAME_CHARS]!r}")
+            stack.extend(node.values())
 def function_parameters(input_schema: Any) -> Dict[str, Any]:
     if input_schema is None:
         return {"type": "object", "properties": {}}
@@ -34,6 +48,7 @@ def function_parameters(input_schema: Any) -> Dict[str, Any]:
         raise McpToolDefinitionError("inputSchema 含無法在工具定義內解析的 $ref")
     if parameters.get("type") != "object":
         return {"type": "object", "properties": {}}
+    _require_plain_parameter_names(parameters)
     return {"properties": {}, **parameters}
 def header_parameters(input_schema: Any) -> List[HeaderParameter]:
     found: List[HeaderParameter] = []

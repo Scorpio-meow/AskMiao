@@ -2,10 +2,11 @@
 
 [繁體中文](CHANGELOG.md) | [English](CHANGELOG_en.md)
 
-All notable changes to AskMiao are documented in this file. The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html): incompatible changes bump the major version, backward-compatible features bump the minor version, and bug fixes bump the patch version.
+All notable changes to AskMiao are documented in this file. The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions are year.month.number: `2026.12.0` is the first release of December 2026, the month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible; changes to handle before upgrading are stated at the top of each release. Releases up to 12.0.0 followed [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [2026.12.0](#2026120---2026-12-23) | 2026-12-23 | Web page previews no longer run scripts by default, and tools listed by a skill need approval by default; attachments, web pages, and tool descriptions are less able to pass for the system, and document parsing, logs, and container permissions are tightened further; versions are now year.month.number |
 | [12.0.0](#1200---2026-12-22) | 2026-12-22 | Documents are parsed in separate processes that are killed past a time or memory limit; deployments that use `deploy/` must add `BACKEND_MEMORY_LIMIT` to `deploy/.env` |
 | [11.1.0](#1110---2026-12-21) | 2026-12-21 | The security log covers knowledge-base, API tool and MCP changes; passwords reject common ones instead of requiring upper- and lowercase letters and a digit; the token revocation list is stored in the database and survives restarts |
 | [11.0.2](#1102---2026-12-16) | 2026-12-16 | Attachments can be added to a chat when AskMiao is opened over HTTP; the intro video is replaced by an 88-second cut with its own watch page, chapters and transcript |
@@ -56,8 +57,9 @@ All notable changes to AskMiao are documented in this file. The format is based 
 | [1.0.0](#100---2026-08-01) | 2026-08-01 | Hybrid RAG and security foundations |
 
 > [!TIP]
-> When upgrading across major versions, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. What needs manual work in each:
+> When upgrading, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. The releases that need manual work, and what it is:
 >
+> - [12.0.0 → 2026.12.0](docs/upgrading_en.md#upgrading-from-1200-to-2026120): `.env` and `deploy/.env` need no changes; programs that call `POST /api/chat/files/{file_id}/view-token` themselves must send `run_scripts`; tools listed in a skill's `allowed-tools` no longer skip approval on their own, so an admin has to turn that back on for skills you trust.
 > - [11.1.0 → 12.0.0](docs/upgrading_en.md#upgrading-from-1110-to-1200): with `deploy/`, `deploy/.env` must gain `BACKEND_MEMORY_LIMIT` (the memory limit of the backend container), or `docker compose` refuses to start.
 > - [10.0.1 → 11.0.0](docs/upgrading_en.md#upgrading-from-1001-to-1100): `.env` and the database need no changes; clients that call `POST /api/chat/send` themselves must change: closing the connection no longer stops the answer (call the stop API instead), streams gain the `stopped` terminal event, a dropped model connection with no answer text sends `error`, and a message sent while the conversation is generating gets `409`.
 > - [9.1.1 → 10.0.0](docs/upgrading_en.md#upgrading-from-911-to-1000): `.env` gains 7 required settings (the no-data floor `RERANK_BEST_RELEVANCE_THRESHOLD` and 6 retrieval settings), and the backend does not start without them; deployments that left out `CHUNK_SIZE` and `CHUNK_OVERLAP` need one index rebuild after adding the template values.
@@ -72,20 +74,32 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-23
+
+> [!IMPORTANT]
+> Update the frontend and the backend together: getting a web page preview token now requires the new `run_scripts` field. After the upgrade, letting the tools a skill lists skip approval is off for every existing skill. `.env` and `deploy/.env` need no changes, and the database column is added automatically; see the [upgrade guide](docs/upgrading_en.md#upgrading-from-1200-to-2026120) for the steps.
+
 ### Added
 
 - **The security log now covers conversations, the vector store, and approvals**: an admin listing, viewing, or deleting other users' conversations writes `ADMIN_CONVERSATIONS_LISTED`, `ADMIN_CONVERSATION_READ`, and `ADMIN_CONVERSATION_DELETED` (without titles or content), and clearing or reindexing the vector store writes `ADMIN_VECTOR_STORE_CLEARED` and `ADMIN_VECTOR_STORE_REINDEXED`; a non-admin calling an admin endpoint writes `ADMIN_ACCESS_DENIED`, reusing a refresh token writes `REFRESH_TOKEN_REUSED`, and the outcome of a tool call approval writes `TOOL_APPROVAL_RESOLVED`.
 
 ### Changed
 
+- **Versions are now year.month.number**: this release is `2026.12.0` and follows 12.0.0. The month has no leading zero, and the number starts at 0 each month; earlier version numbers and tags stay as they are.
 - **Web page previews no longer run scripts by default**: when a page has scripts, the preview says so and offers "執行腳本" (run scripts), to be clicked only for pages you trust. The body of `POST /api/chat/files/{file_id}/view-token` gains the required field `run_scripts`, so programs that call this endpoint themselves need to change too.
+- **Tools listed by a skill now need approval by default**: `allowed-tools` in `SKILL.md` no longer skips approval on its own. For a skill you trust, an admin can turn on "技能列出的工具免核准" (tools the skill lists skip approval) on the AI Tools page (`preapprove_tools` in `PATCH /api/skills/{skill_id}/settings`); it is off for every existing skill after the upgrade.
 
 ### Security
 
-- **Attachments, web pages, and knowledge-base content can pass for system or user messages less easily**: attachments and the knowledge-base catalog now have untrusted-data markers too, and hidden characters, forged markers, and model role tokens in the content are neutralized before it reaches the model; picking one of the research assistant's own options no longer makes a URL in it count as supplied by the user.
+- **Attachments, web pages, and knowledge-base content can pass for system or user messages less easily**: attachments and the knowledge-base catalog now have untrusted-data markers too, and hidden characters, forged markers and system messages, and model role tokens in the content are neutralized before it reaches the model; the descriptions of custom API tools, MCP tools, and skills get the same treatment, MCP tools whose parameter names contain spaces or punctuation are skipped, and parameter options that have unusual punctuation or are too long are shown under an alias and turned back into the original before the tool runs; picking one of the research assistant's own options no longer makes a URL in it count as supplied by the user.
 - **Web page previews are isolated more completely**: with scripts off, the page does not connect to any external site.
-- **Replies on personal API connections have size and time limits**: on connections that non-admins set up themselves, one reply is limited to 32 MiB and 30 minutes, and compressed replies are refused; on every connection one reply is limited to 2,000,000 characters and 128 tool calls. See [resource limits](docs/configuration_en.md#resource-limits) for every limit.
-- **Log entries cannot be forged and are harder to flush out**: control characters in messages are always escaped and every line of a stack trace is prefixed; an invalid access token writes a single line, and requests blocked by the rate limit no longer write one access log line each.
+- **Replies on personal API connections have size and time limits**: on connections that non-admins set up themselves, one reply is limited to 32 MiB and 30 minutes, and compressed replies are refused; on every connection one reply is limited to 2,000,000 characters and 128 tool calls, and receiving stops as soon as it goes over. See [resource limits](docs/configuration_en.md#resource-limits) for every limit.
+- **Log entries cannot be forged and are harder to flush out**: control characters in messages are always escaped and every line of a stack trace is prefixed; an invalid access token writes a single line, requests blocked by the rate limit no longer write one access log line each, and HTTP requests that cannot be parsed write at most one line a minute; login throttling, failed registrations, token refreshes, and denied admin calls repeated within a short time are merged into a summary.
+- **Logs leave out content that does not belong there**: a failed login records only the names of existing accounts, database errors leave out parameter values, and model request URLs and the nginx access log leave out query strings; logout events now have the user id, and a logout that revokes no token is no longer recorded.
+- **Document parsing is further separated from the backend**: parsing processes get only the environment variables they need, without the database connection or the encryption key; on Linux kernels with Landlock they can read only the program and the files handed to them, and cannot run other programs or open TCP connections; the backend reads what they return as data only.
+- **Every response carries the security headers**: errors, rate-limit responses, and CORS preflight responses now have them too, along with `Cache-Control: no-store`; an exception that an endpoint does not catch now returns JSON with an error code instead of plain text.
+- **Image decoding and creating conversation files moved to separate processes**: they share the time and memory limits of document parsing, and an image with too many pixels is reported as over the limit.
+- **Claude-compatible connections do not follow redirects**: the key is never sent on to another host, as with the other providers.
 - **Container permissions are tighter**: all four containers in `deploy/docker-compose.yml` are barred from gaining new privileges, and the backend drops every Linux capability and no longer receives the database admin password or the SearXNG secret, which it does not need. `deploy/.env` needs no change.
 
 ## [12.0.0] - 2026-12-22

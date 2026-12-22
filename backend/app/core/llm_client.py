@@ -13,7 +13,7 @@ from app.core.limits import MAX_DISCOVERED_MODELS, MAX_REPLY_TEXT_CHARS, MAX_TOO
 from app.core.personal_llm_transport import PersonalLlmHttpx2Transport, PersonalLlmTransport
 from app.core.security_logging import log_fields
 from app.core.ssrf_protection import DnsPool
-from app.core.untrusted_text import without_role_tokens
+from app.core.untrusted_text import map_strings, tool_definitions_as_text, without_role_tokens
 logger = logging.getLogger(__name__)
 _http_client: Optional[httpx.AsyncClient] = None
 _public_http_client: Optional[httpx.AsyncClient] = None
@@ -240,7 +240,13 @@ def _content_without_role_tokens(content: Any) -> Any:
         return [{**part, "text": without_role_tokens(part["text"])} if isinstance(part.get("text"), str) else part for part in content]
     return content
 def _messages_without_role_tokens(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [{**message, "content": _content_without_role_tokens(message.get("content"))} for message in messages]
+    cleaned = []
+    for message in messages:
+        message = {**message, "content": _content_without_role_tokens(message.get("content"))}
+        if message.get("tool_calls"):
+            message["tool_calls"] = map_strings(message["tool_calls"], without_role_tokens)
+        cleaned.append(message)
+    return cleaned
 def _parse_image_url(url: str) -> Tuple[str, str]:
     if url.startswith("data:") and "," in url:
         header, data = url.split(",", 1)
@@ -373,20 +379,22 @@ def _merge_delta(target: Dict[str, Any], delta: Dict[str, Any]) -> None:
             _merge_delta(target.setdefault(key, {}), value)
         elif key in STREAMED_TEXT_FIELDS and isinstance(value, str):
             text = target.get(key) or ""
-            if len(text) + len(value) > MAX_REPLY_TEXT_CHARS:
-                raise RuntimeError(f"模型的回覆超過 {MAX_REPLY_TEXT_CHARS} 個字元，已中斷")
+            _require_reply_length(len(text) + len(value))
             target[key] = text + value
         else:
             target[key] = value
-def _require_tool_call_slot(calls: List[Dict[str, Any]]) -> None:
-    if len(calls) >= MAX_TOOL_CALLS_PER_REPLY:
+def _require_reply_length(chars: int) -> None:
+    if chars > MAX_REPLY_TEXT_CHARS:
+        raise RuntimeError(f"模型的回覆超過 {MAX_REPLY_TEXT_CHARS} 個字元，已中斷")
+def _require_tool_call_count(count: int) -> None:
+    if count > MAX_TOOL_CALLS_PER_REPLY:
         raise RuntimeError(f"模型一次要求的工具呼叫超過 {MAX_TOOL_CALLS_PER_REPLY} 個，已中斷")
 def _merge_tool_call_deltas(calls: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
     for delta in deltas:
         index = delta.get("index")
         continues = isinstance(index, int) and index < len(calls) and (not delta.get("id") or delta["id"] == calls[index].get("id"))
         if not continues:
-            _require_tool_call_slot(calls)
+            _require_tool_call_count(len(calls) + 1)
             calls.append({})
         _merge_delta(calls[index] if continues else calls[-1], {key: value for key, value in delta.items() if key != "index"})
 async def _openai_chat(
@@ -396,7 +404,7 @@ async def _openai_chat(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
     timeout: float,
-    on_text: Optional[Callable[[str], None]]
+    on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     provider = endpoint.provider
     max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
@@ -412,7 +420,7 @@ async def _openai_chat(
             continue
         answered = True
         delta = choice.get("delta") or {}
-        if on_text is not None and isinstance(delta.get("content"), str) and delta["content"]:
+        if isinstance(delta.get("content"), str) and delta["content"]:
             on_text(delta["content"])
         _merge_delta(message, delta)
         if choice.get("finish_reason"):
@@ -586,14 +594,14 @@ async def _responses_chat(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
     timeout: float,
-    on_text: Optional[Callable[[str], None]]
+    on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     payload = _responses_payload(messages, model, tools, reasoning_effort, allow_tool_calls=True)
     final: Optional[Dict[str, Any]] = None
     async for event in _responses_events(endpoint, payload, timeout):
         kind = event.get("type")
         if kind == "response.output_text.delta":
-            if on_text is not None and event.get("delta"):
+            if event.get("delta"):
                 on_text(event["delta"])
         elif kind in RESPONSES_FINAL_EVENTS:
             final = event.get("response") or {}
@@ -731,20 +739,23 @@ async def _ollama_chat(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
     timeout: float,
-    on_text: Optional[Callable[[str], None]]
+    on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     content: List[str] = []
     thinking: List[str] = []
+    thinking_chars = 0
     tool_calls: List[Dict[str, Any]] = []
     stats: Dict[str, Any] = {}
     async for chunk in _ollama_chunks(endpoint, _ollama_payload(messages, model, tools, reasoning_effort), timeout):
         message = chunk.get("message") or {}
-        if on_text is not None and message.get("content"):
+        if message.get("content"):
             on_text(message["content"])
         content.append(message.get("content") or "")
         thinking.append(message.get("thinking") or "")
+        thinking_chars += len(thinking[-1])
+        _require_reply_length(thinking_chars)
         for call in message.get("tool_calls") or []:
-            _require_tool_call_slot(tool_calls)
+            _require_tool_call_count(len(tool_calls) + 1)
             tool_calls.append(call)
         if chunk.get("done"):
             stats = _ollama_stats(chunk)
@@ -775,7 +786,7 @@ def _anthropic_http_client(public_only: bool):
         import anthropic
         transport = PersonalLlmHttpx2Transport(DnsPool.USER_URL) if public_only else None
         options = {"auth": _send_api_key_header, **({"transport": transport} if transport else {})}
-        client = anthropic.DefaultAsyncHttpxClient(**options)
+        client = anthropic.DefaultAsyncHttpxClient(follow_redirects=False, **options)
         _anthropic_http_clients[public_only] = client
     return client
 def _anthropic_base_url(endpoint: LlmEndpoint) -> str:
@@ -942,7 +953,7 @@ async def _anthropic_chat(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
     timeout: float,
-    on_text: Optional[Callable[[str], None]]
+    on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     client = _anthropic_client(endpoint).with_options(timeout=timeout)
     async with client.messages.stream(
@@ -951,9 +962,8 @@ async def _anthropic_chat(
         **_anthropic_request(messages, tools),
         **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
     ) as stream:
-        if on_text is not None:
-            async for text in stream.text_stream:
-                on_text(text)
+        async for text in stream.text_stream:
+            on_text(text)
         response = await stream.get_final_message()
     return _anthropic_message(response), _anthropic_stats(response, model)
 async def _anthropic_stream(
@@ -989,18 +999,28 @@ async def chat_completion(
     on_stats: Optional[StatsCallback] = None
 ) -> Dict[str, Any]:
     messages = _messages_without_role_tokens(messages)
+    tools = tool_definitions_as_text(tools)
     provider = endpoint.provider
     request_timeout = timeout if timeout is not None else settings.LLM_TIMEOUT
     call_log = _LlmCallLog("chat", endpoint, model_name, messages, tools, reasoning_effort, request_timeout)
+    received_chars = 0
+    def receive(text: str) -> None:
+        nonlocal received_chars
+        received_chars += len(text)
+        _require_reply_length(received_chars)
+        if on_text is not None:
+            on_text(text)
     try:
         if _uses_anthropic_api(endpoint, model_name):
-            message, stats = await _anthropic_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
+            message, stats = await _anthropic_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
         elif uses_responses_api(provider, model_name):
-            message, stats = await _responses_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
+            message, stats = await _responses_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
         elif provider == "ollama":
-            message, stats = await _ollama_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
+            message, stats = await _ollama_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
         else:
-            message, stats = await _openai_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, on_text)
+            message, stats = await _openai_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
+        _require_reply_length(len(message.get("content") or ""))
+        _require_tool_call_count(len(message.get("tool_calls") or []))
     except asyncio.CancelledError:
         call_log.cancelled()
         raise
@@ -1022,6 +1042,7 @@ async def stream_completion(
     on_stats: Optional[StatsCallback] = None
 ) -> AsyncIterator[str]:
     messages = _messages_without_role_tokens(messages)
+    tools = tool_definitions_as_text(tools)
     provider = endpoint.provider
     call_log = _LlmCallLog("stream", endpoint, model_name, messages, tools, reasoning_effort, settings.LLM_TIMEOUT)
     if _uses_anthropic_api(endpoint, model_name):
@@ -1040,6 +1061,7 @@ async def stream_completion(
                     on_stats(chunk.fields)
                 continue
             call_log.chunk(chunk)
+            _require_reply_length(call_log.output_chars)
             yield chunk
     except (asyncio.CancelledError, GeneratorExit):
         call_log.cancelled()
@@ -1065,7 +1087,7 @@ async def list_models(endpoint: LlmEndpoint) -> List[str]:
         raise ValueError("Foundry 無法從 API 列出部署，請手動填寫部署名稱")
     if endpoint.provider == "anthropic":
         client = _anthropic_client(endpoint).with_options(timeout=settings.LLM_TAGS_TIMEOUT)
-        models = [model.id async for model in client.models.list(limit=MAX_DISCOVERED_MODELS)]
+        models = [model.id for model in (await client.models.list(limit=MAX_DISCOVERED_MODELS)).data]
     elif endpoint.provider == "ollama":
         models = await _http_model_ids(endpoint, f"{base}/api/tags", _ollama_request_headers(endpoint))
     elif endpoint.provider == "gemini":

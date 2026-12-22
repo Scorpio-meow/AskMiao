@@ -13,6 +13,7 @@ from app.schemas.auth import (
 )
 from app.crud.crud_user import (
     get_user_by_username, get_user_by_email,
+    get_user_by_username_or_email,
     create_user, authenticate_user,
     update_user_password, update_user_email,
     update_user_last_login, get_user_by_id
@@ -43,10 +44,7 @@ def _client_address(request: Request) -> Optional[str]:
 def _reject_if_throttled(request: Request, username: str, address: Optional[str]) -> None:
     retry_after = login_throttle.retry_after(username, address)
     if retry_after:
-        log_security_event("LOGIN_THROTTLED", request=request, details={
-            "username": username,
-            "retry_after": retry_after
-        }, severity="WARNING")
+        log_security_event("LOGIN_THROTTLED", request=request, details={"retry_after": retry_after}, severity="WARNING")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="登入失敗次數過多，請稍後再試",
@@ -161,8 +159,10 @@ async def login(
         user = await asyncio.to_thread(authenticate_user, db, credentials.username, credentials.password)
         if not user:
             locked = login_throttle.record_failure(credentials.username, address)
+            account = get_user_by_username_or_email(db, credentials.username)
             log_security_event("LOGIN_FAILED", request=request, details={
-                "username": credentials.username,
+                "username": account.username if account else None,
+                "known_account": account is not None,
                 "reason": "無效的憑證",
                 "locked": locked
             }, severity="WARNING" if locked else "INFO")
@@ -339,12 +339,11 @@ async def logout(
             detail="權杖類型無效",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    revoke_token(db, credentials.credentials)
-    refresh_token_value = request.cookies.get(REFRESH_COOKIE_NAME)
-    if refresh_token_value:
-        revoke_token(db, refresh_token_value)
+    tokens = [credentials.credentials, request.cookies.get(REFRESH_COOKIE_NAME)]
+    revoked = [revoke_token(db, token) for token in tokens if token]
     _clear_refresh_cookie(response)
-    log_security_event("USER_LOGOUT", request=request, details={"sub": payload.get("sub")})
+    if any(revoked):
+        log_security_event("USER_LOGOUT", request=request, user_id=int(payload["sub"]))
     return MessageResponse(message="登出成功")
 @router.post("/validate-token", response_model=MessageResponse)
 async def validate_token(

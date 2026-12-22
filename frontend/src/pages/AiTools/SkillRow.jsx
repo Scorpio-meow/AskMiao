@@ -7,6 +7,7 @@ export default function SkillRow({
   onToggleDetails,
   onToggle,
   onToggleScripts,
+  onTogglePreapproval,
   onView,
   onUpload,
   onAccess,
@@ -24,6 +25,7 @@ export default function SkillRow({
           {skill.license && <Tag>{skill.license}</Tag>}
           {skill.allowed_user_ids !== null && <Tag>限 {skill.allowed_user_ids.length} 位使用者</Tag>}
           {skill.allow_scripts && <Tag tone="warning">可執行腳本</Tag>}
+          {skill.preapprove_tools && <Tag tone="warning">列出的工具免核准</Tag>}
           {skill.warnings.length > 0 && <Tag>{skill.warnings.length} 項規格提醒</Tag>}
         </>
       )}
@@ -63,7 +65,7 @@ export default function SkillRow({
         </>
       )}
       dangerAction={<DangerAction label="刪除技能" itemName={skill.name} onClick={onDelete} />}
-      detailsLabel="腳本與相容性"
+      detailsLabel="權限與相容性"
       expanded={expanded}
       onToggleDetails={onToggleDetails}
       details={(
@@ -72,7 +74,7 @@ export default function SkillRow({
             <div className={styles.settingText}>
               <span className={styles.settingTitle}>允許執行技能內的腳本</span>
               <p className={styles.settingDescription}>
-                開啟後 AI 可以要求在主機上執行技能中的 .py、.sh、.js 腳本，每次都需要提問者在對話中核准（技能的 allowed-tools 列出 run_skill_script 時，載入技能後免核准）。腳本以後端帳號的權限執行，只對信任的技能開啟。
+                開啟後 AI 可以要求在主機上執行技能中的 .py、.sh、.js 腳本，每次都需要提問者在對話中核准。腳本以後端帳號的權限執行，只對信任的技能開啟。
               </p>
             </div>
             <Switch
@@ -81,6 +83,22 @@ export default function SkillRow({
               aria-label={`允許技能「${skill.name}」執行腳本`}
             />
           </div>
+          {skill.allowed_tools && (
+            <div className={styles.settingRow}>
+              <div className={styles.settingText}>
+                <span className={styles.settingTitle}>技能列出的工具免核准</span>
+                <p className={styles.settingDescription}>
+                  開啟後，AI 在一次提問中載入這個技能，就能直接使用它在 allowed-tools 列出的工具，不再詢問提問者，包括會寫入資料的外部工具。只對信任的技能開啟。
+                </p>
+                <p className={styles.settingDescription}>列出的工具：{skill.allowed_tools}</p>
+              </div>
+              <Switch
+                checked={Boolean(skill.preapprove_tools)}
+                onChange={onTogglePreapproval}
+                aria-label={`允許技能「${skill.name}」列出的工具免核准`}
+              />
+            </div>
+          )}
           {skill.compatibility && <DetailList items={[{ label: '相容性需求', value: skill.compatibility }]} />}
           {skill.warnings.length > 0 && (
             <DetailBlock title="與規格不符之處（不影響使用）">

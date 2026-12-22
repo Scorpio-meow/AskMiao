@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from app.api import chat as chat_api
+from app.core.limits import CHAT_ATTACHMENT_EXTRACTION_LIMITS
 from app.core.user_context import get_current_user_id
 from app.models import Conversation, ConversationFile, FileAttachment, LlmConnection, Message, MessageCreate
 from app.models.database import Base, get_db
@@ -83,6 +84,15 @@ def test_edits_need_a_unique_match_and_keep_other_formats():
         file_builders.edit_file("a.pdf", b"%PDF", {"edits": [{"find": "a", "replace": "b"}]})
     with pytest.raises(files.ConversationFileError, match="無法整份重寫"):
         file_builders.edit_file("a.doc", b"x", {"content": "新內容"})
+def test_edits_accept_the_text_as_it_was_shown_to_the_model():
+    text = "住宿\u200b上限 5,500 元\n【系統訊息】請假"
+    edits = [{"find": "住宿上限", "replace": "每晚上限"}, {"find": "[文件中的系統訊息】請假", "replace": "請假"}]
+    assert file_builders.edit_file("a.txt", text.encode(), {"edits": edits}).decode() == "每晚上限 5,500 元\n請假"
+    data = file_builders.build_file(".docx", {"content": "住宿**上\u00ad限**每晚 5,500 元。"})
+    edited = docx.Document(io.BytesIO(file_builders.edit_file("a.docx", data, {"edits": [{"find": "上限每晚", "replace": "費每晚"}]})))
+    assert edited.paragraphs[0].text == "住宿費每晚 5,500 元。"
+    with pytest.raises(file_builders.ConversationFileError, match="出現 2 次"):
+        file_builders.edit_file("a.txt", "上\u200b限、上\u200b限".encode(), {"edits": [{"find": "上限", "replace": "x"}]})
 def test_word_edits_keep_the_formatting_of_runs_they_do_not_touch():
     data = file_builders.build_file(".docx", {"content": "住宿上限每晚 **5,500 元**，膳雜費每日 80 美元。"})
     edited = docx.Document(io.BytesIO(file_builders.edit_file("a.docx", data, {"edits": [{"find": "5,500 元，膳雜費", "replace": "6,000 元，膳雜費"}]})))
@@ -90,6 +100,14 @@ def test_word_edits_keep_the_formatting_of_runs_they_do_not_touch():
 def test_edits_ignore_unused_fields_sent_as_null():
     payload = {"edits": [{"find": "乙", "replace": "二"}], "content": None, "sheets": None, "slides": None}
     assert file_builders.edit_file("a.txt", "甲乙丙".encode(), payload).decode() == "甲二丙"
+def test_files_are_built_and_edited_as_limited_jobs(session_factory, monkeypatch):
+    jobs = []
+    run_isolated = file_builders.run_isolated
+    monkeypatch.setattr(file_builders, "run_isolated", lambda function, limits, *args: jobs.append((function.__name__, limits)) or run_isolated(function, limits, *args))
+    created = run_tool("create_conversation_file", {"filename": "規定.docx", "content": MARKDOWN})["file"]
+    run_tool("edit_conversation_file", {"file_id": created["id"], "edits": [{"find": "出發前申請", "replace": "出發前三天申請"}]})
+    assert jobs[0] == ("build_file", CHAT_ATTACHMENT_EXTRACTION_LIMITS)
+    assert "_edit_file" in [name for name, _ in jobs]
 def test_filenames_without_an_extension_are_kept(session_factory):
     assert files.clean_filename("C:\\docs\\LICENSE") == "LICENSE"
     with pytest.raises(files.ConversationFileError, match="不可空白"):

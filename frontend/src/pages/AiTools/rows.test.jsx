@@ -167,4 +167,22 @@ describe('skill row', () => {
     expect(textOf(html)).toContain('可執行腳本');
     expect(textOf(html)).toContain('1 項規格提醒');
   });
+  const settingsOf = (changes) => renderToStaticMarkup(
+    <ul>
+      <SkillRow skill={{ ...skill, ...changes }} expanded onToggleDetails={noop} onToggle={noop} onToggleScripts={noop} onTogglePreapproval={noop} />
+    </ul>
+  );
+  const preapprovalSwitch = (text) => text.match(/<input[^>]*aria-label="允許技能「pdf-forms」列出的工具免核准"[^>]*>/)?.[0];
+  it('offers approval-free tools only when the skill lists some', () => {
+    expect(preapprovalSwitch(settingsOf({}))).toBeUndefined();
+    const off = settingsOf({ allowed_tools: 'send_ticket', preapprove_tools: false });
+    expect(preapprovalSwitch(off)).toContain('aria-checked="false"');
+    expect(textOf(off)).toContain('列出的工具：send_ticket');
+    expect(off.match(/列出的工具免核准/g)).toHaveLength(2);
+  });
+  it('marks a skill whose tools skip approval', () => {
+    const on = settingsOf({ allowed_tools: 'send_ticket', preapprove_tools: true });
+    expect(preapprovalSwitch(on)).toContain('aria-checked="true"');
+    expect(on.match(/列出的工具免核准/g)).toHaveLength(3);
+  });
 });

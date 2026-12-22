@@ -140,7 +140,10 @@ async def _create(user_id: int, conversation_id: int, arguments: Dict[str, Any])
     if not isinstance(arguments.get("filename"), str):
         raise files.ConversationFileError("filename 必須是含副檔名的檔名")
     filename = files.clean_filename(arguments["filename"])
-    data = await asyncio.to_thread(file_builders.build_file, files.extension_of(filename), arguments)
+    async with file_builders.extraction_slots:
+        data = await asyncio.to_thread(
+            file_builders.run_file_job, file_builders.build_file, CHAT_ATTACHMENT_EXTRACTION_LIMITS, files.extension_of(filename), arguments
+        )
     async with files.storage_lock:
         created = await asyncio.to_thread(_save, user_id, conversation_id, filename, data, None)
     return {

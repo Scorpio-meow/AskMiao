@@ -1232,6 +1232,11 @@
   color: var(--ink-3);
   white-space: nowrap;
   pointer-events: none;
+
+  .star--year & {
+    top: auto;
+    bottom: calc(50% + var(--r) + 10px);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

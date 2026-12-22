@@ -173,11 +173,11 @@ export default function AiTools() {
       showSnackbar(getRequestErrorMessage(err, '切換狀態失敗'), 'error');
     }
   };
-  const handleSkillScripts = async (skill) => {
+  const handleSkillSetting = async (skill, setting, messages) => {
     try {
-      const res = await skillService.updateSkillSettings(skill.id, { allow_scripts: !skill.allow_scripts });
+      const res = await skillService.updateSkillSettings(skill.id, { [setting]: !skill[setting] });
       setSkills((prev) => prev.map((s) => (s.id === skill.id ? res.skill : s)));
-      showSnackbar(res.skill.allow_scripts ? `已允許「${skill.name}」執行腳本` : `已停止「${skill.name}」執行腳本`, 'success');
+      showSnackbar(res.skill[setting] ? messages.on : messages.off, 'success');
     } catch (err) {
       console.warn('更新技能設定失敗:', describeRequestError(err));
       showSnackbar(getRequestErrorMessage(err, '更新技能設定失敗'), 'error');
@@ -463,7 +463,14 @@ export default function AiTools() {
                   expanded={expanded.has(`skill-${skill.id}`)}
                   onToggleDetails={() => toggleDetails(`skill-${skill.id}`)}
                   onToggle={handleToggleSkill}
-                  onToggleScripts={() => handleSkillScripts(skill)}
+                  onToggleScripts={() => handleSkillSetting(skill, 'allow_scripts', {
+                    on: `已允許「${skill.name}」執行腳本`,
+                    off: `已停止「${skill.name}」執行腳本`,
+                  })}
+                  onTogglePreapproval={() => handleSkillSetting(skill, 'preapprove_tools', {
+                    on: `「${skill.name}」列出的工具已改為免核准`,
+                    off: `「${skill.name}」列出的工具已恢復核准`,
+                  })}
                   onView={() => setDialog({ type: 'skillDetail', skill })}
                   onUpload={() => setDialog({ type: 'skillUpload', skill })}
                   onAccess={() => setDialog({ type: 'skillAccess', skill })}

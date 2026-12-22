@@ -15,6 +15,7 @@ if DATABASE_URL.startswith("sqlite"):
         DATABASE_URL, 
         connect_args={"check_same_thread": False},
         echo=ECHO_SQL,
+        hide_parameters=True,
         pool_size=5,
         max_overflow=10,
         pool_recycle=POOL_RECYCLE
@@ -23,6 +24,7 @@ else:
     engine = create_engine(
         DATABASE_URL,
         echo=ECHO_SQL,
+        hide_parameters=True,
         pool_size=POOL_SIZE,
         max_overflow=MAX_OVERFLOW,
         pool_recycle=POOL_RECYCLE,
@@ -47,6 +49,7 @@ COLUMN_UPGRADES = (
     ("mcp_servers", "oauth_tokens", "TEXT", "UPDATE mcp_servers SET oauth_tokens = NULL"),
     ("mcp_servers", "protocol_version", "VARCHAR", "UPDATE mcp_servers SET protocol_version = NULL"),
     ("agent_skills", "allow_scripts", "BOOLEAN", "UPDATE agent_skills SET allow_scripts = FALSE"),
+    ("agent_skills", "preapprove_tools", "BOOLEAN", "UPDATE agent_skills SET preapprove_tools = FALSE"),
     ("agent_skills", "allowed_user_ids", "TEXT", "UPDATE agent_skills SET allowed_user_ids = NULL"),
     ("custom_api_tools", "param_styles", "TEXT", "UPDATE custom_api_tools SET param_styles = NULL"),
     ("custom_api_tools", "workflow_definition", "TEXT", "UPDATE custom_api_tools SET workflow_definition = NULL"),

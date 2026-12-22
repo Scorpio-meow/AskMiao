@@ -31,7 +31,7 @@ from app.core.security_logging import log_fields
 from app.rag.file_tools import FILE_TOOL_NAMES, execute_file_tool, file_tool_approval, file_tool_definitions
 from app.rag.dates import DateValue, date_alternation, forms_for
 from app.rag.retrievers.hybrid import is_text_chunk, matches_target_document
-from app.core.untrusted_text import untrusted_text
+from app.core.untrusted_text import untrusted_json, untrusted_text
 from app.rag.web_pages import is_text, is_web_page, read_page, relevant_passages, split_passages
 from app.services import agent_skills
 from app.services.structured_data import merge_record_parts
@@ -437,14 +437,15 @@ class ResearchToolRegistry:
         filenames: List[str] = []
         catalog_chars = 0
         for idx, (filename, desc) in enumerate(doc_items, start=1):
-            line = prompts.KNOWLEDGE_BASE_ENTRY.format(index=idx, filename=untrusted_text(filename), description=untrusted_text(desc))
+            line = f"{idx}. {untrusted_json(prompts.KNOWLEDGE_BASE_ENTRY.format(filename=filename, description=desc))}"
             catalog_chars += len(line)
             if catalog_chars > MAX_KB_CATALOG_CHARS:
                 doc_descriptions.append(prompts.KNOWLEDGE_BASE_UNLISTED.format(count=len(doc_items) - idx + 1))
                 filenames = []
                 break
             doc_descriptions.append(line)
-            filenames.append(filename)
+            if untrusted_text(filename) == filename:
+                filenames.append(filename)
         return prompts.KNOWLEDGE_BASE_SEARCH + prompts.KNOWLEDGE_BASE_CATALOG.format(catalog="\n".join(doc_descriptions)), filenames
     def get_tool_definitions(
         self, user_id: Optional[int] = None, conversation_id: Optional[int] = None, requested_skill: Optional[str] = None
@@ -565,6 +566,7 @@ class ResearchToolRegistry:
         try:
             from app.models.database import SessionLocal
             from app.models import CustomApiTool, McpServer
+            from app.services.external_tool_definitions import external_tool_definition
             from app.services.mcp_service import McpManager
             from app.services.openapi_parser import fit_tool_name
             db = SessionLocal()
@@ -578,14 +580,8 @@ class ResearchToolRegistry:
                         pass
                 
                 desc = ct.description or ct.display_name or ct.name
-                base_tools.append({
-                    "type": "function",
-                    "function": {
-                        "name": fit_tool_name(ct.name),
-                        "description": prompts.CUSTOM_API_TOOL.format(display_name=ct.display_name, description=desc),
-                        "parameters": p_schema
-                    }
-                })
+                about = {"title": ct.display_name, "description": desc}
+                base_tools.append(external_tool_definition(fit_tool_name(ct.name), prompts.CUSTOM_API_TOOL, about, p_schema))
             mcp_servers = db.query(McpServer).filter(McpServer.is_enabled == True).order_by(McpServer.id).all()
             for ms in mcp_servers:
                 if ms.discovered_tools:
@@ -620,26 +616,28 @@ class ResearchToolRegistry:
                 "read_mcp_resource",
                 "discovered_resources",
                 prompts.MCP_RESOURCE_CATALOG,
-                lambda r: f"- {r['uri']}｜{r.get('name') or ''}{('：' + r['description']) if r.get('description') else ''}",
+                lambda r: {key: r[key] for key in ("uri", "name", "description") if r.get(key)},
                 {"uri": {"type": "string", "description": prompts.MCP_RESOURCE_URI}},
             ),
             (
                 "get_mcp_prompt",
                 "discovered_prompts",
                 prompts.MCP_PROMPT_CATALOG,
-                lambda p: f"- {p['name']}{('：' + p['description']) if p.get('description') else ''}"
-                + (f"（參數：{', '.join(a['name'] + ('*' if a.get('required') else '') for a in p.get('arguments') or [])}）" if p.get("arguments") else ""),
+                lambda p: {
+                    **{key: p[key] for key in ("name", "description") if p.get(key)},
+                    **({"arguments": [a["name"] + ("*" if a.get("required") else "") for a in p["arguments"]]} if p.get("arguments") else {}),
+                },
                 {"name": {"type": "string", "description": prompts.MCP_PROMPT_NAME}, "arguments": {"type": "object", "description": prompts.MCP_PROMPT_ARGUMENTS}},
             ),
         ):
             lines: List[str] = []
             servers_used: List[str] = []
-            used = len(header)
+            used = len(header.format(catalog=""))
             for server in servers:
                 items = self._mcp_catalog(server, column)
                 if not items:
                     continue
-                section = [f"[{server.name}] {server.display_name}"] + [render(item) for item in items]
+                section = [untrusted_json({"server": server.name, "title": server.display_name})] + [untrusted_json(render(item)) for item in items]
                 text = "\n".join(section) + "\n"
                 if used + len(text) > MAX_MCP_CATALOG_CHARS:
                     logger.warning(f"MCP {column} 目錄超過 {MAX_MCP_CATALOG_CHARS} 字，未列入伺服器：{server.name}")
@@ -655,7 +653,7 @@ class ResearchToolRegistry:
                 "type": "function",
                 "function": {
                     "name": tool_name,
-                    "description": header + "".join(lines),
+                    "description": header.format(catalog="".join(lines)),
                     "parameters": {"type": "object", "properties": properties, "required": required},
                 },
             })
@@ -698,7 +696,7 @@ class ResearchToolRegistry:
         script_names: List[str] = []
         used = len(header) + len("<available_skills>\n</available_skills>")
         for skill in sorted(self._enabled_skills(user_id), key=lambda skill: skill.name != requested_skill):
-            entry = f"  <skill>\n    <name>{skill.name}</name>\n    <description>{skill.description}</description>\n  </skill>\n"
+            entry = f"  <skill>\n    <name>{skill.name}</name>\n    <description>{untrusted_json(skill.description)}</description>\n  </skill>\n"
             if used + len(entry) > MAX_SKILL_CATALOG_CHARS:
                 logger.warning(f"技能目錄超過 {MAX_SKILL_CATALOG_CHARS} 字，未列入技能：{skill.name}")
                 continue
@@ -763,7 +761,7 @@ class ResearchToolRegistry:
         skill = await asyncio.to_thread(self._visible_skill, name, user_id)
         if skill is None:
             return {"error": f"沒有啟用中的技能：{name}"}
-        return await asyncio.to_thread(agent_skills.activate_skill, name, bool(skill.allow_scripts))
+        return await asyncio.to_thread(agent_skills.activate_skill, name, bool(skill.allow_scripts), bool(skill.preapprove_tools))
     async def read_skill_resource(self, skill: str, path: str, user_id: Optional[int] = None) -> Dict[str, Any]:
         if await asyncio.to_thread(self._visible_skill, skill, user_id) is None:
             return {"error": f"沒有啟用中的技能：{skill}"}

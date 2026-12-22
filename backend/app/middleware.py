@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.access_log import AccessLogMiddleware
 from app.core.body_limit import RequestBodyLimitMiddleware
+from app.core.error_response import UnhandledErrorMiddleware
 from app.core.request_context import REQUEST_ID_HEADER
 from app.core.security import (
     SecurityHeadersMiddleware, 
@@ -11,9 +12,8 @@ from app.core.security import (
 )
 logger = logging.getLogger(__name__)
 def setup_middlewares(app: FastAPI) -> None:
-    app.add_middleware(SecurityHeadersMiddleware)
-    logger.info("SecurityHeadersMiddleware loaded")
     app.add_middleware(RequestBodyLimitMiddleware)
+    app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(AccessLogMiddleware)
     if settings.RATE_LIMIT_ENABLED:
         app.add_middleware(
@@ -35,6 +35,8 @@ def setup_middlewares(app: FastAPI) -> None:
         CORSMiddleware,
         **cors_kwargs,
     )
+    app.add_middleware(SecurityHeadersMiddleware)
+    logger.info("SecurityHeadersMiddleware loaded")
     logger.info(f"CORS 白名單: {allowed_origins}")
     
     if settings.ENVIRONMENT == "production":

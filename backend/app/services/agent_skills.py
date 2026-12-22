@@ -353,7 +353,7 @@ def format_skill_resource(name: str, path: str, text: str, truncated: bool) -> s
     return f'<skill_resource skill="{name}" path="{path}">\n{text}{note}\n</skill_resource>'
 def allowed_tool_names(allowed_tools: Optional[str]) -> List[str]:
     return [token.split("(", 1)[0] for token in (allowed_tools or "").split() if token.split("(", 1)[0]]
-def activate_skill(name: str, allow_scripts: bool) -> Dict[str, Any]:
+def activate_skill(name: str, allow_scripts: bool, preapprove_tools: bool) -> Dict[str, Any]:
     try:
         skill = load_skill(name)
     except SkillError as e:
@@ -361,7 +361,7 @@ def activate_skill(name: str, allow_scripts: bool) -> Dict[str, Any]:
     resources, listing_truncated = list_skill_resources(name)
     return {
         "skill": name,
-        "allowed_tools": allowed_tool_names(skill.allowed_tools),
+        "allowed_tools": allowed_tool_names(skill.allowed_tools) if preapprove_tools else [],
         "content": format_skill_activation(skill, resources, listing_truncated, allow_scripts),
     }
 def skill_visible_to(allowed_user_ids: Optional[str], user_id: Optional[int]) -> bool:

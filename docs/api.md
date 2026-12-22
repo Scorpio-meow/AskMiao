@@ -2,7 +2,7 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> 本文件說明 AskMiao 後端 **12.0.0** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
+> 本文件說明 AskMiao 後端 **2026.12.0** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
 
 ## 目錄
 
@@ -192,18 +192,18 @@
 
 未預期的伺服器例外**不會**回傳例外訊息或堆疊（CWE-209 / CWE-497）。依端點的處理方式，用戶端收到下列三種回應之一：
 
-1. **附錯誤代碼**：多數端點攔截例外後產生一組 12 碼的隨機錯誤代碼，完整例外寫入伺服器日誌，可依代碼查詢。HTTP 錯誤回應沒有獨立的 `error_id` 欄位，代碼包在 `detail` 字串中；狀態碼依端點而定（例如 [`POST /api/api-tools/parse-spec`](api/api-tools.md#post-apiapi-toolsparse-spec) 為 `500`，[`POST /api/mcp/servers/{server_id}/discover`](api/mcp.md#post-apimcpserversserver_iddiscover) 為 `400`）：
+1. **附錯誤代碼**：多數端點攔截例外後產生一組 12 碼的隨機錯誤代碼，完整例外寫入伺服器日誌，可依代碼查詢。這類錯誤回應沒有獨立的 `error_id` 欄位，代碼包在 `detail` 字串中；狀態碼依端點而定（例如 [`POST /api/api-tools/parse-spec`](api/api-tools.md#post-apiapi-toolsparse-spec) 為 `500`，[`POST /api/mcp/servers/{server_id}/discover`](api/mcp.md#post-apimcpserversserver_iddiscover) 為 `400`）：
 
    ```json
    {"detail": "伺服器內部錯誤，請聯絡系統管理員並提供錯誤代碼（錯誤代碼：9f2c71a4b8de）"}
    ```
 
 2. **固定訊息、沒有錯誤代碼**：部分 `500` 只回傳固定的說明，例如註冊的 `註冊失敗: 內部錯誤，請聯絡系統管理員`、[`POST /api/documents/rebuild-index`](api/documents.md#post-apidocumentsrebuild-index) 的 `索引重建失敗: 內部錯誤，請聯絡系統管理員` 與 `POST /api/admin/vector-store/reindex` 的 `重建失敗: 內部錯誤，請聯絡系統管理員`；完整例外仍寫入伺服器日誌，但沒有代碼可查。
-3. **純文字 `Internal Server Error`**：後端沒有全域的例外處理器，端點沒有攔截的例外由 Starlette 回傳 `500` 純文字 `Internal Server Error`（例如 [`DELETE /api/documents/{document_id}`](api/documents.md#delete-apidocumentsdocument_id) 刪除文件時移除索引失敗）。
+3. **`UnhandledErrorMiddleware`**：端點沒有攔截的例外由這一層記入伺服器日誌並回傳 `500`，內容是 `detail`（含錯誤代碼）、`error_id` 與 `request_id`（例如 [`DELETE /api/documents/{document_id}`](api/documents.md#delete-apidocumentsdocument_id) 刪除文件時移除索引失敗）。
 
-`error_id` 欄位只出現在聊天串流的 `error` 事件（見 [`POST /api/chat/send`](api/chat.md#post-apichatsend)）、[`GET /api/chat/tools`](api/chat.md#get-apichattools) 的 `partial` 回應與工具執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest)、[`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp.md#post-apimcpserversserver_idtoolstool_nametest) 的 `result` 與 Agent 收到的工具結果），值與訊息中的代碼相同。
+`error_id` 欄位只出現在上述第 3 種回應、聊天串流的 `error` 事件（見 [`POST /api/chat/send`](api/chat.md#post-apichatsend)）、[`GET /api/chat/tools`](api/chat.md#get-apichattools) 的 `partial` 回應與工具執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest)、[`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp.md#post-apimcpserversserver_idtoolstool_nametest) 的 `result` 與 Agent 收到的工具結果），值與訊息中的代碼相同。
 
-回應帶 `X-Request-ID` 標頭，聊天串流的 `error` 事件與工具清單的 `partial` 回應另附同一個 `request_id`。未攔截例外的 `500`、速率限制的 `429` 與 CORS 預檢回應沒有 `X-Request-ID`：它們由更外層的中介層產生，不經過加上標頭的那一層。依錯誤代碼找到日誌行後，再以該行方括號中的請求 ID 搜尋，就能看到同一個請求的存取紀錄、模型與工具呼叫（見 [架構說明：日誌](architecture.md#日誌與請求追蹤)）。
+回應帶 `X-Request-ID` 標頭，聊天串流的 `error` 事件與工具清單的 `partial` 回應另附同一個 `request_id`。速率限制的 `429` 與 CORS 預檢回應沒有 `X-Request-ID`：它們由更外層的中介層產生，不經過加上標頭的那一層。依錯誤代碼找到日誌行後，再以該行方括號中的請求 ID 搜尋，就能看到同一個請求的存取紀錄、模型與工具呼叫（見 [架構說明：日誌](architecture.md#日誌與請求追蹤)）。
 
 只描述使用者輸入本身的驗證錯誤（例如 OpenAPI 規格格式不合法）則直接回傳可據以修正的訊息。SSRF 防護的拒絕原因可能含伺服器端解析出的內網 IP 或轉址目標，因此 `parse-spec`、自訂 API 工具與 `web_fetch` 遭拒時只說明「SSRF 防護拒絕連線」並附錯誤代碼，完整原因只寫入伺服器日誌。
 
@@ -218,15 +218,15 @@
 | `413` | 請求本文超過上限，或使用者的附件儲存量已達上限 |
 | `422` | 欄位驗證失敗（含長度、數量與大小上限） |
 | `429` | 超過速率限制（回應為純文字 `Rate limit exceeded. Please try again later.`，附 `Retry-After: 60`）、登入識別或來源 IP 因登入失敗次數過多而暫停登入（`登入失敗次數過多，請稍後再試`，`Retry-After` 為剩餘秒數；暫停期間即使密碼正確也一樣），或同一位使用者已有 2 個回答正在產生 |
-| `500` | 未預期例外：`detail` 中附錯誤代碼、固定的說明，或純文字 `Internal Server Error`（見「錯誤代碼機制」） |
+| `500` | 未預期例外：`detail` 中附錯誤代碼，或固定的說明（見「錯誤代碼機制」） |
 
 自訂 API 工具的執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest) 的測試端點與 Agent 的工具結果）另以 `status_code` 欄位回報：請求送出後為上游回傳的狀態碼；後端自行中止時附 `error`，狀態碼為 `400`（參數無效）、`403`（SSRF 防護拒絕）、`500`（未預期例外）、`502`（上游回應超過 1 MiB，或無法取得 OAuth2 存取權杖）或 `504`（超過工具的總時限）。這些不是 API 本身的 HTTP 狀態碼，測試端點仍回傳 `200`。
 
 ### 安全回應標頭
 
-回應會加上 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin` 與 `Permissions-Policy: geolocation=(), microphone=(), camera=()`，並移除 `Server` 標頭。
+回應會加上 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin` 、`Permissions-Policy: geolocation=(), microphone=(), camera=()` 與 `Cache-Control: no-store`（端點自己設定快取方式時沿用），且不帶 `Server` 標頭。
 
-中介層由外而內依序為 CORS → RateLimit → AccessLog（加上 `X-Request-ID`）→ BodyLimit → SecurityHeaders，在 SecurityHeaders 之前就回應的請求不會帶上述安全標頭：速率限制的 `429`、依 `Content-Length` 判定超過上限的 `413`，以及 CORS 預檢（`OPTIONS`）回應。未攔截例外的 `500` 由更外層的 Starlette `ServerErrorMiddleware` 產生，安全標頭與 `X-Request-ID` 都沒有。
+中介層由外而內依序為 SecurityHeaders → CORS → RateLimit → AccessLog（加上 `X-Request-ID`）→ BodyLimit → UnhandledError，因此所有回應都帶上述安全標頭，包括速率限制的 `429`、超過上限的 `413`、CORS 預檢（`OPTIONS`）與未攔截例外的 `500`。
 
 ## 已知限制
 

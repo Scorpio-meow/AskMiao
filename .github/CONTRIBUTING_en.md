@@ -64,7 +64,7 @@ Install the backend and frontend by following [Quick Start](../README_en.md#quic
 
 ## Tests and checks
 
-Pushes to `New` and pull requests against `New` run the GitHub Actions [CI](workflows/ci.yml): backend tests, frontend lint, unit tests, type check, and build, plus builds of both Docker images. Run the checks below locally as well before opening a pull request, and list the results in its description.
+Pushes to `New` and pull requests against `New` run the GitHub Actions [CI](workflows/ci.yml): backend tests, frontend lint, unit tests, type check, and build. They also build both Docker images, start every container with `deploy/docker-compose.yml`, and check the container permissions, the nginx configuration, and the isolation of document parsing (`.github/scripts/check_containers.sh`). Run the checks below locally as well before opening a pull request, and list the results in its description.
 
 **Backend**:
 
@@ -105,7 +105,7 @@ When fixing a bug, add a test that reproduces it and passes after the fix whenev
 
 - **Bilingual documents**: the README, CHANGELOG, `docs/`, ADRs, and this document each have an English `_en` twin. Update both versions together.
 - **Changelog**: record your change under `[Unreleased]` in both `CHANGELOG.md` and `CHANGELOG_en.md`, using the Keep a Changelog categories (Added, Changed, Removed, Fixed, Security).
-- **Version numbers**: `__version__` in `backend/app/__init__.py` and `version` in `frontend/package.json` are updated by the maintainer at release time; pull requests do not need to change them. When the maintainer pushes a `vX.Y.Z` tag, the [release workflow](workflows/release.yml) runs the full CI, checks that the tag matches `__version__`, and creates a GitHub Release from that version's entries in both changelogs.
+- **Version numbers**: `__version__` in `backend/app/__init__.py` and `version` in `frontend/package.json` are updated by the maintainer at release time; pull requests do not need to change them. Versions are year.month.number, with no leading zero in the month and the number starting at 0 each month. When the maintainer pushes the version as a tag (such as `v2026.12.0`), the [release workflow](workflows/release.yml) runs the full CI, checks that the tag matches `__version__`, and creates a GitHub Release from that version's entries in both changelogs.
 - **Taiwanese terms**: user-facing text uses Traditional Chinese as written in Taiwan, for example 使用者名稱, 電子郵件, 權杖, and 字元.
 - **Intro site sync**: the intro site's interactive demos reproduce backend rules in the browser. When you change the rules in these files (under `backend/app/`), update `site/index.html` and `site/main.js` as well:
   - `rag/research_session.py`: citation numbering and URL provenance

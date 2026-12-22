@@ -50,6 +50,7 @@ def _skill_response(skill: AgentSkill) -> Dict[str, Any]:
         "warnings": _json_or_none(skill.warnings) or [],
         "is_enabled": bool(skill.is_enabled),
         "allow_scripts": bool(skill.allow_scripts),
+        "preapprove_tools": bool(skill.preapprove_tools),
         "allowed_user_ids": None if skill.allowed_user_ids is None else (_json_or_none(skill.allowed_user_ids) or []),
         "files_present": skill_files_present(skill.name),
         "created_at": skill.created_at,
@@ -192,11 +193,13 @@ def _install_and_record(
             raise HTTPException(status_code=400, detail=str(e))
         fields = skill_record_fields(parsed)
         if existing:
+            if existing.allowed_tools != fields["allowed_tools"]:
+                existing.preapprove_tools = False
             for key, value in fields.items():
                 setattr(existing, key, value)
             skill = existing
         else:
-            skill = AgentSkill(name=parsed.name, is_enabled=True, allow_scripts=False, created_by=current_user["user_id"], **fields)
+            skill = AgentSkill(name=parsed.name, is_enabled=True, allow_scripts=False, preapprove_tools=False, created_by=current_user["user_id"], **fields)
             db.add(skill)
         db.commit()
         db.refresh(skill)
@@ -240,6 +243,8 @@ def update_skill_settings(
     skill = _get_skill(db, skill_id)
     if settings_data.allow_scripts is not None:
         skill.allow_scripts = settings_data.allow_scripts
+    if settings_data.preapprove_tools is not None:
+        skill.preapprove_tools = settings_data.preapprove_tools
     if settings_data.allowed_user_ids is not None:
         user_ids = sorted(set(settings_data.allowed_user_ids))
         existing = {row.id for row in db.query(User.id).filter(User.id.in_(user_ids)).all()} if user_ids else set()
@@ -253,7 +258,13 @@ def update_skill_settings(
         "ADMIN_SKILL_SETTINGS_UPDATED",
         request=request,
         user_id=current_user["user_id"],
-        details={"skill": skill.name, "allow_scripts": bool(skill.allow_scripts), "allowed_user_ids": _json_or_none(skill.allowed_user_ids)},
+        details={
+            "skill": skill.name,
+            "allow_scripts": bool(skill.allow_scripts),
+            "preapprove_tools": bool(skill.preapprove_tools),
+            "allowed_tools": skill.allowed_tools,
+            "allowed_user_ids": _json_or_none(skill.allowed_user_ids),
+        },
     )
     return {"status": "success", "message": "技能設定已更新", "skill": _skill_response(skill)}
 @router.delete("/{skill_id}")

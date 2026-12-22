@@ -10,7 +10,8 @@ SERVER_ERROR_STATUS = 500
 NO_REQUEST_VALUE = "-"
 access_logger = logging.getLogger("app.access")
 def _query_keys(query_string: bytes) -> str:
-    keys = dict.fromkeys(key for key, _ in parse_qsl(query_string.decode("latin-1"), keep_blank_values=True))
+    named = "&".join(part for part in query_string.decode("latin-1").split("&") if "=" in part)
+    keys = dict.fromkeys(key for key, _ in parse_qsl(named, keep_blank_values=True))
     return ",".join(keys)
 class AccessLogMiddleware:
     def __init__(self, app: ASGIApp):

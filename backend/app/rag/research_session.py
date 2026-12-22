@@ -95,11 +95,16 @@ def _record_link(item: Dict[str, Any]) -> Dict[str, Any]:
     return detail
 TOOL_RESULT_OPEN = "<untrusted_tool_result"
 TOOL_RESULT_CLOSE = "</untrusted_tool_result"
-TOOL_RESULT_BLOCK_PATTERN = re.compile(r"<untrusted_tool_result\b[^>]*>.*?</untrusted_tool_result\b[^>]*>", re.DOTALL)
-TOOL_RESULT_TAG_PATTERN = re.compile(r"</?untrusted_tool_result\b[^>]*>")
-TOOL_RESULT_OPEN_TAG_PATTERN = re.compile(r"<untrusted_tool_result\b[^>]*>")
+TOOL_RESULT_TAG_PATTERN = re.compile(r"</?untrusted_tool_result\b[^<>]*>")
+TOOL_RESULT_OPEN_TAG_PATTERN = re.compile(r"<untrusted_tool_result\b[^<>]*>")
+TOOL_RESULT_CLOSE_TAG_PATTERN = re.compile(r"</untrusted_tool_result\b[^<>]*>")
 def strip_tool_result_blocks(text: str) -> str:
-    return TOOL_RESULT_TAG_PATTERN.sub("", TOOL_RESULT_BLOCK_PATTERN.sub("", text))
+    kept = []
+    position = 0
+    while (opened := TOOL_RESULT_OPEN_TAG_PATTERN.search(text, position)) and (closed := TOOL_RESULT_CLOSE_TAG_PATTERN.search(text, opened.end())):
+        kept.append(text[position:opened.start()])
+        position = closed.end()
+    return TOOL_RESULT_TAG_PATTERN.sub("", "".join(kept) + text[position:])
 def _pending_start(text: str) -> int:
     cut = len(text)
     last_lt = text.rfind("<")
@@ -107,21 +112,19 @@ def _pending_start(text: str) -> int:
         tail = text[last_lt:]
         if any(tag.startswith(tail) or tail.startswith(tag) for tag in (TOOL_RESULT_OPEN, TOOL_RESULT_CLOSE)):
             cut = last_lt
-    unclosed = [m for m in TOOL_RESULT_OPEN_TAG_PATTERN.finditer(text, 0, cut) if TOOL_RESULT_CLOSE not in text[m.end():cut]]
-    return unclosed[0].start() if unclosed else cut
+    unclosed = TOOL_RESULT_OPEN_TAG_PATTERN.search(text, max(0, text.rfind(TOOL_RESULT_CLOSE, 0, cut)), cut)
+    return unclosed.start() if unclosed else cut
 class ToolResultFilter:
     def __init__(self) -> None:
-        self._raw = ""
-        self._emitted = 0
+        self._pending = ""
     def feed(self, chunk: str) -> str:
-        self._raw += chunk
-        return self._emit(strip_tool_result_blocks(self._raw[:_pending_start(self._raw)]))
+        text = self._pending + chunk
+        start = _pending_start(text)
+        self._pending = text[start:]
+        return strip_tool_result_blocks(text[:start])
     def flush(self) -> str:
-        return self._emit(strip_tool_result_blocks(self._raw))
-    def _emit(self, clean: str) -> str:
-        delta = clean[self._emitted:]
-        self._emitted = max(self._emitted, len(clean))
-        return delta
+        text, self._pending = self._pending, ""
+        return strip_tool_result_blocks(text)
 def strip_citations(text: str) -> str:
     return CODE_OR_CITATION_PATTERN.sub(lambda match: match.group("code") or "", text)
 def approval_key(name: str, arguments: Dict[str, Any]) -> str:

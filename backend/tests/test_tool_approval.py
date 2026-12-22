@@ -3,6 +3,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
+from app import prompts
 from app.api import api_tools, chat as chat_api, mcp
 from app.core.jwt_auth import get_current_user_from_token
 from app.models import CustomApiTool
@@ -11,6 +12,7 @@ from app.rag import agent as agent_module
 from app.rag import tool_approval
 from app.rag.research_session import ResearchSession
 from app.rag.tool_approval import ToolApprovalBroker, approval_broker, default_requires_approval
+from app.services.external_tool_definitions import external_tool_definition
 from test_agent_guardrails import ScriptedLLM, answer, collect, research, make_agent, tool_call
 ADMIN_USER = {"user_id": 1, "username": "admin", "email": "admin@example.com", "role": "admin", "is_admin": True}
 def test_default_policy_by_http_method():
@@ -66,6 +68,18 @@ async def test_agent_waits_for_the_users_decision(monkeypatch, decision):
     assert required["tool"] == "create_order" and required["arguments"] == {"item": "A", "qty": 1}
     assert required["target"] == "POST api.example.com"
     assert executed == ([("create_order", {"item": "A", "qty": 1})] if decision else [])
+@pytest.mark.anyio
+async def test_a_chosen_option_alias_is_approved_and_run_as_the_real_value(monkeypatch):
+    agent, executed = approval_agent(monkeypatch)
+    schema = {"type": "object", "properties": {"item": {"type": "string", "enum": ["台北；松山"]}}}
+    definition = external_tool_definition("create_order", prompts.CUSTOM_API_TOOL, {"title": "建立訂單"}, schema)
+    monkeypatch.setattr(agent.tools, "get_tool_definitions", lambda *args: [definition])
+    llm = ScriptedLLM([tool_call("create_order", {"item": "enum_option_1"}), answer("完成")])
+    llm.install(monkeypatch)
+    events = await run_with_decision(agent, True)
+    assert next(e for e in events if e["event"] == "approval_required")["data"]["arguments"] == {"item": "台北；松山"}
+    assert executed == [("create_order", {"item": "台北；松山"})]
+    assert [set(tool) for tool in llm.chat_tools[0]] == [{"type", "function"}]
 @pytest.mark.anyio
 @pytest.mark.parametrize("decision, outcome", [(True, "approved"), (False, "refused"), (None, "timed_out")])
 async def test_approval_decisions_are_written_to_the_security_log(monkeypatch, decision, outcome):

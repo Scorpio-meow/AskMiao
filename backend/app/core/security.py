@@ -3,25 +3,32 @@ import time
 from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Deque, Dict
-from fastapi import Request, Response
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.datastructures import MutableHeaders
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import logging
 from app.core.limits import MAX_RATE_LIMIT_LOGGED_PATHS, MAX_TRACKED_ADDRESSES
 from app.core.security_logging import log_fields, truncate_log_value
 logger = logging.getLogger(__name__)
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        if "frame-ancestors" not in response.headers.get("Content-Security-Policy", ""):
-            response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-        if "Server" in response.headers:
-            del response.headers["Server"]
-        return response
+class SecurityHeadersMiddleware:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                if "frame-ancestors" not in headers.get("Content-Security-Policy", ""):
+                    headers["X-Frame-Options"] = "DENY"
+                headers["X-XSS-Protection"] = "1; mode=block"
+                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+                headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+        await self.app(scope, receive, send_with_headers)
 @dataclass
 class _BlockedWindow:
     started: float
@@ -82,7 +89,7 @@ class RateLimitMiddleware:
             timestamps.popleft()
         if len(timestamps) >= self.calls:
             self._record_block(client_ip, scope["path"], current_time)
-            rejection = Response(
+            rejection = PlainTextResponse(
                 content="Rate limit exceeded. Please try again later.",
                 status_code=429,
                 headers={"Retry-After": str(self.period)}

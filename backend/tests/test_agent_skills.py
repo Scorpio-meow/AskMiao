@@ -214,13 +214,13 @@ def test_install_rejects_conflicting_entries(skills_dir):
 def test_activation_content_lists_resources_without_reading_them(skills_dir):
     skill, files = read_skill_upload("pdf.zip", make_zip({"SKILL.md": PDF_SKILL, "scripts/run.py": "print(1)"}))
     agent_skills.install_skill(skill, files, replace=False)
-    content = agent_skills.activate_skill("pdf-processing", False)["content"]
+    content = agent_skills.activate_skill("pdf-processing", False, False)["content"]
     assert content.startswith('<skill_content name="pdf-processing">')
     assert "<file>scripts/run.py</file>" in content
     assert "print(1)" not in content
     assert "name: pdf-processing" not in content
     assert "本系統不會執行技能內的腳本" in content
-    scripted = agent_skills.activate_skill("pdf-processing", True)["content"]
+    scripted = agent_skills.activate_skill("pdf-processing", True, False)["content"]
     assert "run_skill_script" in scripted
     assert "不會執行" not in scripted
 def test_non_admin_cannot_manage_skills(skills_dir):
