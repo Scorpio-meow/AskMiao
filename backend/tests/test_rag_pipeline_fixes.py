@@ -1,3 +1,4 @@
+from dataclasses import replace
 import datetime
 import io
 from types import SimpleNamespace
@@ -86,11 +87,11 @@ def test_stamped_scan_pages_are_sent_to_ocr(tmp_path):
     def ocr(image):
         calls.append(image)
         return f"受控文件 文件編號 QP-01 第 {len(calls)} 頁\n{bodies[len(calls) - 1]}"
-    text = PDFService.extract_text_robust(stamped_scan(tmp_path, 3), None, ocr)
+    text = PDFService.extract_text_robust(stamped_scan(tmp_path, 3), ADMIN_UPLOAD_EXTRACTION_LIMITS, ocr)
     assert len(calls) == 3
     assert all(body in text for body in bodies) and text.count("(OCR 辨識)") == 3
 def test_stamped_scan_keeps_its_text_layer_when_ocr_is_not_configured(tmp_path):
-    text = PDFService.extract_text_robust(stamped_scan(tmp_path, 2), None, None)
+    text = PDFService.extract_text_robust(stamped_scan(tmp_path, 2), ADMIN_UPLOAD_EXTRACTION_LIMITS, None)
     assert "受控文件 文件編號 QP-01 第 1 頁" in text
 def test_pages_without_text_get_the_ocr_budget_before_stamped_pages(tmp_path):
     pdf = pymupdf.open(stamped_scan(tmp_path, 2))
@@ -101,7 +102,7 @@ def test_pages_without_text_get_the_ocr_budget_before_stamped_pages(tmp_path):
     path = tmp_path / "mixed.pdf"
     pdf.save(str(path))
     pdf.close()
-    text = PDFService.extract_text_robust(str(path), 1, lambda image: "附件掃描內容")
+    text = PDFService.extract_text_robust(str(path), replace(ADMIN_UPLOAD_EXTRACTION_LIMITS, max_ocr_pages=1), lambda image: "附件掃描內容")
     assert "--- 第 3 頁 (OCR 辨識) ---\n附件掃描內容" in text
     assert "受控文件 文件編號 QP-01 第 1 頁" in text and text.count("(OCR 辨識)") == 1
 def test_lines_repeated_on_every_pdf_page_are_kept():

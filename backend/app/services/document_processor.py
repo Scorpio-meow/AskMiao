@@ -25,6 +25,7 @@ from app.core.limits import (
     ExtractionLimits,
 )
 from app.services.image_files import IMAGE_CONTENT_TYPES, IMAGE_SIGNATURES, ImageFileError, png_bytes, within_pixels
+from app.services.parse_sandbox import DocumentLimitExceeded, DocumentRejected, run_isolated
 from app.services.system_models import SystemModelTarget
 from app.services.structured_data import (
     KIND_LABELS,
@@ -45,12 +46,6 @@ DOCX_HEADING_STYLE_PATTERN = re.compile(r"^(?:Heading|標題)\s*(\d+)$")
 MAX_MARKDOWN_HEADING_LEVEL = 6
 OOXML_CONTENT_TYPES_PART = "[Content_Types].xml"
 OOXML_XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
-class DocumentRejected(ValueError):
-    def __init__(self, reason: str):
-        super().__init__(reason)
-        self.reason = reason
-class DocumentLimitExceeded(DocumentRejected):
-    pass
 def _is_xml_content_type(content_type: str) -> bool:
     lowered = content_type.lower()
     return lowered.endswith("+xml") or lowered.endswith("/xml")
@@ -182,42 +177,45 @@ class DocumentProcessor:
             if ext in IMAGE_CONTENT_TYPES:
                 return plain_result(DocumentProcessor._extract_from_image(file_path, ocr), False, None)
             if ext == ".pdf" or content_type == "application/pdf":
-                return plain_result(DocumentProcessor._extract_from_pdf(file_path, limits.max_ocr_pages, ocr), False, None)
-            elif ext == ".docx" or content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-                DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=True)
-                return plain_result(DocumentProcessor._extract_from_docx(file_path), False, None)
-            elif ext == ".pptx" or content_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
-                DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=True)
-                return plain_result(DocumentProcessor._extract_from_pptx(file_path), False, None)
-            elif ext == ".xlsx" or content_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
-                DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=False)
-                return extract_xlsx(
-                    file_path, domain_profile.record_label_fields, lambda: DocumentProcessor._extract_from_xlsx(file_path)
-                )
-            elif ext == ".csv" or content_type == "text/csv":
-                return extract_csv(
-                    file_path,
-                    domain_profile.record_label_fields,
-                    lambda: DocumentProcessor._extract_from_csv(file_path),
-                    lambda: DocumentProcessor._extract_from_txt(file_path),
-                )
-            elif ext in TREE_TEXT_EXTENSIONS:
-                return extract_tree_text(
-                    ext,
-                    DocumentProcessor._extract_from_txt(file_path),
-                    limits.max_structured_parse_chars,
-                    domain_profile.record_label_fields,
-                    domain_profile.record_ignore_fields,
-                )
-            elif ext in CODE_OR_DATA_EXTENSIONS:
-                return plain_result(clean_noise(DocumentProcessor._extract_from_txt(file_path)), False, None)
-            elif ext in (".html", ".htm") or content_type == "text/html":
-                return plain_result(DocumentProcessor._extract_from_html(file_path), False, None)
-            else:
-                return plain_result(DocumentProcessor._extract_from_txt(file_path), False, None)
+                return plain_result(DocumentProcessor._extract_from_pdf(file_path, limits, ocr), False, None)
+            return run_isolated(DocumentProcessor._parse_document, limits, os.path.abspath(file_path), ext, content_type, limits)
         except Exception as e:
             logger.error(f"擷取文字時發生錯誤: {e}")
             raise
+    @staticmethod
+    def _parse_document(file_path: str, ext: str, content_type: str, limits: ExtractionLimits) -> ExtractionResult:
+        if ext == ".docx" or content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+            DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=True)
+            return plain_result(DocumentProcessor._extract_from_docx(file_path), False, None)
+        elif ext == ".pptx" or content_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+            DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=True)
+            return plain_result(DocumentProcessor._extract_from_pptx(file_path), False, None)
+        elif ext == ".xlsx" or content_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+            DocumentProcessor._check_ooxml_archive(file_path, limits, builds_dom=False)
+            return extract_xlsx(
+                file_path, domain_profile.record_label_fields, lambda: DocumentProcessor._extract_from_xlsx(file_path)
+            )
+        elif ext == ".csv" or content_type == "text/csv":
+            return extract_csv(
+                file_path,
+                domain_profile.record_label_fields,
+                lambda: DocumentProcessor._extract_from_csv(file_path),
+                lambda: DocumentProcessor._extract_from_txt(file_path),
+            )
+        elif ext in TREE_TEXT_EXTENSIONS:
+            return extract_tree_text(
+                ext,
+                DocumentProcessor._extract_from_txt(file_path),
+                limits.max_structured_parse_chars,
+                domain_profile.record_label_fields,
+                domain_profile.record_ignore_fields,
+            )
+        elif ext in CODE_OR_DATA_EXTENSIONS:
+            return plain_result(clean_noise(DocumentProcessor._extract_from_txt(file_path)), False, None)
+        elif ext in (".html", ".htm") or content_type == "text/html":
+            return plain_result(DocumentProcessor._extract_from_html(file_path), False, None)
+        else:
+            return plain_result(DocumentProcessor._extract_from_txt(file_path), False, None)
     
     @staticmethod
     def _check_ooxml_archive(file_path: str, limits: ExtractionLimits, builds_dom: bool) -> None:
@@ -301,9 +299,9 @@ class DocumentProcessor:
         logger.info(f"成功從圖片 {os.path.basename(file_path)} 辨識出 {len(text)} 字元")
         return text
     @staticmethod
-    def _extract_from_pdf(file_path: str, max_ocr_pages: Optional[int], ocr: Optional[Callable[[bytes], str]]) -> str:
+    def _extract_from_pdf(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> str:
         from app.services.pdf_service import PDFService
-        return PDFService.extract_text_robust(file_path, max_ocr_pages=max_ocr_pages, ocr=ocr)
+        return PDFService.extract_text_robust(file_path, limits, ocr)
     
     @staticmethod
     def _extract_from_docx(file_path: str) -> str:

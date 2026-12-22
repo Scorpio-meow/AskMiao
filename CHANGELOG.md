@@ -6,6 +6,7 @@
 
 | 版本 | 發行日期 | 重點 |
 |---|---|---|
+| [12.0.0](#1200---2026-12-22) | 2026-12-22 | 文件改在獨立行程中解析，超過時間或記憶體上限就強制結束；以 `deploy/` 部署時 `deploy/.env` 必須新增 `BACKEND_MEMORY_LIMIT` |
 | [11.1.0](#1110---2026-12-21) | 2026-12-21 | 安全日誌補上知識庫、API 工具與 MCP 的變更；密碼改為拒絕常見密碼，不再要求大小寫字母與數字；權杖撤銷名單改存資料庫，重啟後仍有效 |
 | [11.0.2](#1102---2026-12-16) | 2026-12-16 | 用 HTTP 開啟時對話可以加入附件；介紹影片換成 88 秒新版並有自己的觀看頁，附章節與文字稿 |
 | [11.0.1](#1101---2026-12-05) | 2026-12-05 | 讀網頁時不再只拿到麵包屑導覽或聯絡資訊，HTML 註解不再留下「-->」；讀不到 PDF 或網站回傳 HTTP 錯誤時分別說明原因 |
@@ -57,6 +58,7 @@
 > [!TIP]
 > 跨主版本升級時，請依序完成 [升級指南](docs/upgrading.md) 中每一版的步驟。各版需要手動處理的重點：
 >
+> - [11.1.0 → 12.0.0](docs/upgrading.md#從-1110-升級到-1200)：以 `deploy/` 部署時，`deploy/.env` 必須加上 `BACKEND_MEMORY_LIMIT`（後端容器的記憶體上限），否則 `docker compose` 會拒絕啟動。
 > - [10.0.1 → 11.0.0](docs/upgrading.md#從-1001-升級到-1100)：`.env` 與資料庫不用調整；自行串接 `POST /api/chat/send` 的用戶端要修改：關閉連線不再停止回答（改呼叫停止 API），串流新增 `stopped` 結束事件，模型連線中斷而且沒有回答文字時改送 `error`，對話正在產生回答時再送訊息會回 `409`。
 > - [9.1.1 → 10.0.0](docs/upgrading.md#從-911-升級到-1000)：`.env` 新增 7 個必填設定（查無下限 `RERANK_BEST_RELEVANCE_THRESHOLD` 與 6 個檢索設定），沒有補齊時後端無法啟動；之前沒寫 `CHUNK_SIZE`、`CHUNK_OVERLAP` 的部署，補上範本值後要重建一次索引。
 > - [8.14.3 → 9.0.0](docs/upgrading.md#從-8143-升級到-900)：`ENABLE_WEB_SEARCH=true` 時 `.env` 必須設定 `WEB_SEARCH_ENDPOINT`；以 `deploy/` 部署時 `deploy/.env` 另需 `SEARXNG_SECRET`；`OLLAMA_API_KEY` 等聯網設定移除。
@@ -69,6 +71,16 @@
 ---
 
 ## [Unreleased]
+
+## [12.0.0] - 2026-12-22
+
+> [!IMPORTANT]
+> 以 `deploy/` 部署時，升級前要先在 `deploy/.env` 加上 `BACKEND_MEMORY_LIMIT`，否則 `docker compose` 會拒絕啟動，步驟見 [升級指南](docs/upgrading.md#從-1110-升級到-1200)。資料庫結構與 API 格式沒有變更。
+
+### Security
+
+- **文件改在獨立行程中解析，超過時間或記憶體上限就強制結束**：聊天附件、知識庫上傳、檔案預覽與檔案工具都適用。聊天附件每個檔案最多 60 秒、1 GiB，管理員上傳最多 600 秒、2 GiB，超過時只有那個檔案讀不到，後端照常運作。各項上限見 [資源上限](docs/configuration.md#資源上限)。
+- **後端容器加上記憶體上限**：`deploy/docker-compose.yml` 新增必填的 `BACKEND_MEMORY_LIMIT`。既有部署升級前要先在 `deploy/.env` 加上這個值，例如 `BACKEND_MEMORY_LIMIT=6g`，否則 `docker compose` 會拒絕啟動；估算方式見 [部署指南](docs/deployment.md#2-產生-deployenv)。
 
 ## [11.1.0] - 2026-12-21
 

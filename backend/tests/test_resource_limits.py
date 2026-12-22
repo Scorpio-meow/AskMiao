@@ -298,7 +298,7 @@ def test_ocr_rendering_is_single_threaded_pixel_bounded_and_page_capped(monkeypa
     ocr_calls = []
     monkeypatch.setattr(PDFService, "_render_page_png", classmethod(recording_render))
     monkeypatch.setattr(PDFService, "_ocr_page_sync", classmethod(lambda cls, ocr, img, page_num: ocr_calls.append(page_num) or f"第{page_num}頁文字"))
-    text = PDFService.extract_text_robust(blank_pdf(tmp_path, 5, size=(14400, 14400)), max_ocr_pages=2, ocr=lambda png: "")
+    text = PDFService.extract_text_robust(blank_pdf(tmp_path, 5, size=(14400, 14400)), replace(CHAT_ATTACHMENT_EXTRACTION_LIMITS, max_ocr_pages=2), lambda png: "")
     assert sorted(ocr_calls) == [1, 2]
     assert [thread for thread, _ in rendered] == [main_thread, main_thread]
     assert all(pixels <= 40_000 * 1.05 for _, pixels in rendered)
@@ -357,6 +357,13 @@ def test_structured_parse_budget_skips_json_loads(tmp_path):
         str(path), "application/json", replace(CHAT_ATTACHMENT_EXTRACTION_LIMITS, max_structured_parse_chars=10), None
     )
     assert raw.startswith("[{")
+def test_repeated_csv_column_names_are_numbered_in_linear_time(tmp_path):
+    path = tmp_path / "wide.csv"
+    path.write_text(",".join(["a", "a_2"] + ["a"] * 20_000) + "\n" + ",".join(["x"] * 20_002), encoding="utf-8")
+    extraction = assert_fast(DocumentProcessor.extract_document, str(path), "", CHAT_ATTACHMENT_EXTRACTION_LIMITS, None)
+    names = [name for name, _ in extraction.records[0].fields]
+    assert names[:4] == ["a", "a_2", "a_3", "a_4"]
+    assert len(set(names)) == 20_002
 def test_attachment_over_budget_is_reported_instead_of_parsed(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_module, "CHAT_ATTACHMENT_EXTRACTION_LIMITS", replace(CHAT_ATTACHMENT_EXTRACTION_LIMITS, max_ooxml_members=1))
     path = write_zip(tmp_path / "a.docx", {"[Content_Types].xml": CONTENT_TYPES_XML, "word/body.bin": "<w:p/>"})

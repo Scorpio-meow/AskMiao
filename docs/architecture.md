@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **11.1.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **12.0.0** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -153,6 +153,7 @@ AskMiao/
 │   │   │   ├── chat_service.py         # 對話與訊息的儲存
 │   │   │   ├── agent_instructions.py   # 組織與個人的長期指示
 │   │   │   ├── document_processor.py   # 文件擷取與 AI 摘要（PDF 擷取在 pdf_service.py）
+│   │   │   ├── parse_sandbox.py        # 在限時、限記憶體的獨立行程中解析文件
 │   │   │   ├── structured_data/        # JSON、YAML、CSV、XLSX 解析成結構化記錄
 │   │   │   ├── image_files.py          # 圖片格式與尺寸檢查、轉 PNG（OCR 與預覽共用）
 │   │   │   ├── document_removal.py     # 刪除文件的資料列、上傳檔、片段與向量

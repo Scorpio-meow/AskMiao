@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from pptx import Presentation
 from pptx.shapes.picture import Picture
 from app.core.limits import (
+    CHAT_ATTACHMENT_EXTRACTION_LIMITS,
     FILE_CHECK_ITEMS,
     FILE_PREVIEW_ITEMS,
     FILE_PREVIEW_PAGE_DPI,
@@ -23,7 +24,7 @@ from app.core.limits import (
     ExtractionLimits,
 )
 from app.services.conversation_files import ConversationFileError, extension_of
-from app.services.file_builders import decode_text, with_checked_file
+from app.services.file_builders import decode_text, run_file_job, with_checked_file
 from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
 HTML_EXTENSIONS = (".html", ".htm")
 MARKDOWN_EXTENSIONS = (".md", ".markdown")
@@ -68,6 +69,8 @@ def _open_pdf(data: bytes) -> pymupdf.Document:
         raise ConversationFileError("PDF 有密碼保護，無法預覽")
     return document
 def render_pdf_page(data: bytes, page_number: int) -> bytes:
+    return run_file_job(_render_page, CHAT_ATTACHMENT_EXTRACTION_LIMITS, data, page_number)
+def _render_page(data: bytes, page_number: int) -> bytes:
     if is_image(data):
         if page_number != 1:
             raise ConversationFileError("頁碼超出範圍")
@@ -219,7 +222,7 @@ def _preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: b
     return text_preview(text)
 def build_preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: bool) -> Dict[str, Any]:
     try:
-        return _preview(filename, data, limits, allow_html)
+        return run_file_job(_preview, limits, filename, data, limits, allow_html)
     except ConversationFileError as e:
         return {"type": "unsupported", "reason": str(e)}
 def structure_check(filename: str, data: bytes, limits: ExtractionLimits) -> Dict[str, Any]:

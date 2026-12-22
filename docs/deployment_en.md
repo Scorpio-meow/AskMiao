@@ -50,6 +50,7 @@ PUBLIC_ORIGIN=https://askmiao.example.com \
 WEB_PORT=8080 \
 NETWORK_SUBNET=172.31.240.0/24 \
 WEB_CONTAINER_IP=172.31.240.10 \
+BACKEND_MEMORY_LIMIT=6g \
 ./gen-env.sh
 ```
 
@@ -59,8 +60,9 @@ WEB_CONTAINER_IP=172.31.240.10 \
 | `WEB_PORT` | The host port mapped to port 80 of the `web` container |
 | `NETWORK_SUBNET` | The subnet of the compose network. Pick a range that does not overlap the company network, a VPN, or other Docker networks on the host |
 | `WEB_CONTAINER_IP` | The fixed IP of the `web` container inside that subnet, written to `FORWARDED_ALLOW_IPS` so the backend trusts the `X-Forwarded-For` header nginx sends |
+| `BACKEND_MEMORY_LIMIT` | The memory limit of the backend container; past it the system ends the container and it restarts. Take the backend's usual memory use and add 4 GiB for document parsing (two chat attachments at 1 GiB each plus one admin upload at 2 GiB, parsed at the same time) |
 
-`gen-env.sh` copies `backend/.env.example` and appends the deployment settings: `HOST=0.0.0.0`, `ENVIRONMENT=production`, `COOKIE_SECURE`, a randomly generated `TOOL_SECRETS_KEY`, `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`, `POSTGRES_APP_USER=askmiao_app`, a `DATABASE_URL` pointing at `postgres:5432`, and the four values above. Only the owner can read or write the file, and the script refuses to overwrite an existing `deploy/.env`.
+`gen-env.sh` copies `backend/.env.example` and appends the deployment settings: `HOST=0.0.0.0`, `ENVIRONMENT=production`, `COOKIE_SECURE`, a randomly generated `TOOL_SECRETS_KEY`, `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`, `POSTGRES_APP_USER=askmiao_app`, a `DATABASE_URL` pointing at `postgres:5432`, and the five values above. Only the owner can read or write the file, and the script refuses to overwrite an existing `deploy/.env`.
 
 The file is both the source of compose variables and the environment of the backend container. Other settings (for example `MAX_FILE_SIZE_MB` or `ALLOW_REGISTRATION`) can be edited directly in `deploy/.env`; see the [configuration reference](configuration_en.md) for each one.
 

@@ -50,6 +50,7 @@ PUBLIC_ORIGIN=https://askmiao.example.com \
 WEB_PORT=8080 \
 NETWORK_SUBNET=172.31.240.0/24 \
 WEB_CONTAINER_IP=172.31.240.10 \
+BACKEND_MEMORY_LIMIT=6g \
 ./gen-env.sh
 ```
 
@@ -59,8 +60,9 @@ WEB_CONTAINER_IP=172.31.240.10 \
 | `WEB_PORT` | 主機上對應到 `web` 容器 80 埠的連接埠 |
 | `NETWORK_SUBNET` | compose 內部網路的子網路。請選不會和公司內網、VPN 或主機上其他 Docker 網路重疊的網段 |
 | `WEB_CONTAINER_IP` | `web` 容器在該子網路中的固定 IP，寫入 `FORWARDED_ALLOW_IPS`，讓後端採信 nginx 轉送的 `X-Forwarded-For` |
+| `BACKEND_MEMORY_LIMIT` | 後端容器的記憶體上限，超過時容器會被系統終止並重新啟動。以後端平時的用量加上 4 GiB 的文件解析空間估算（同時解析兩個聊天附件各 1 GiB，加上一個管理員上傳 2 GiB） |
 
-`gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`，以及上表的四個值。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
+`gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`，以及上表的五個值。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
 
 這份檔案同時是 compose 的變數來源與後端容器的環境變數。其他設定（例如 `MAX_FILE_SIZE_MB`、`ALLOW_REGISTRATION`）可以直接編輯 `deploy/.env`，各項說明見 [設定參考](configuration.md)。
 

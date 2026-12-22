@@ -27,6 +27,7 @@ from app.core.limits import (
 )
 from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocumentProcessor, DocumentRejected
+from app.services.parse_sandbox import run_isolated
 CREATABLE_EXTENSIONS = (".md", ".txt", ".csv", ".json", ".html", ".docx", ".xlsx", ".pptx", ".pdf")
 TEXT_EXTENSIONS = (".md", ".txt", ".csv", ".json", ".html", ".htm", ".css", ".js", ".ts", ".py")
 TEXT_ENCODINGS = ("utf-8-sig", "big5", "gbk", "gb2312")
@@ -272,6 +273,11 @@ def decode_text(data: bytes) -> str:
         except UnicodeDecodeError:
             continue
     raise ConversationFileError("無法辨識這個檔案的文字編碼")
+def run_file_job(function: Callable[..., Any], limits: ExtractionLimits, *args: Any) -> Any:
+    try:
+        return run_isolated(function, limits, *args)
+    except DocumentRejected as e:
+        raise ConversationFileError(e.reason) from e
 def with_checked_file(data: bytes, extension: str, limits: ExtractionLimits, use: Callable[[str], Any]) -> Any:
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, f"file{extension}")
@@ -307,6 +313,8 @@ def file_text(filename: str, data: bytes) -> str:
     extension = extension_of(filename)
     if extension in TEXT_EXTENSIONS:
         return decode_text(data)
+    return run_file_job(_office_text, CHAT_ATTACHMENT_EXTRACTION_LIMITS, extension, data)
+def _office_text(extension: str, data: bytes) -> str:
     if extension == ".xlsx":
         return with_checked_file(data, extension, CHAT_ATTACHMENT_EXTRACTION_LIMITS, _xlsx_text)
     return with_checked_file(data, extension, CHAT_ATTACHMENT_EXTRACTION_LIMITS, _extracted_text)
@@ -417,6 +425,8 @@ def _edit_xlsx(path: str, cells: List[Dict[str, Any]]) -> bytes:
     workbook.save(buffer)
     return buffer.getvalue()
 def edit_file(filename: str, data: bytes, payload: Dict[str, Any]) -> bytes:
+    return run_file_job(_edit_file, CHAT_ATTACHMENT_EXTRACTION_LIMITS, filename, data, payload)
+def _edit_file(filename: str, data: bytes, payload: Dict[str, Any]) -> bytes:
     extension = extension_of(filename)
     rewrite = any(payload.get(key) is not None for key in ("content", "sheets", "slides"))
     if rewrite:

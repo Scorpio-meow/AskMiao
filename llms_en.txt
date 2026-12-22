@@ -2,7 +2,7 @@
 
 [繁體中文](llms.txt) | [English](llms_en.txt)
 
-> An enterprise knowledge-base chat system that checks its own sources and cites them (version 11.1.0). The FastAPI backend answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and a ReAct research agent, citing the chunks or web pages it used as `[n]`; the React frontend streams the research trace and citations over SSE.
+> An enterprise knowledge-base chat system that checks its own sources and cites them (version 12.0.0). The FastAPI backend answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and a ReAct research agent, citing the chunks or web pages it used as `[n]`; the React frontend streams the research trace and citations over SSE.
 
 This file is for AI agents: read "System constraints" before changing code, and run the checks under "Verification" afterwards.
 
@@ -49,6 +49,7 @@ This file is for AI agents: read "System constraints" before changing code, and 
 - [backend/app/models/database.py](backend/app/models/database.py): the engine and `upgrade_schema()` (adds and backfills columns on existing tables, then encrypts plaintext tool credentials)
 - [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0 and OpenAPI 3.0–3.2 parsing and tool name generation; `openapi_documents.py` (loading, external `$ref`, YAML aliases rejected), `openapi_schema.py` (schema normalization), `openapi_overlay.py` (Overlays), `jsonpath.py` (RFC 9535), `arazzo.py` (Arazzo workflow import and execution), `api_tool_request.py` (style-aware parameter and body serialization)
 - [backend/app/services/document_processor.py](backend/app/services/document_processor.py) and [backend/app/services/pdf_service.py](backend/app/services/pdf_service.py): text extraction, PDF OCR, AI summaries
+- [backend/app/services/parse_sandbox.py](backend/app/services/parse_sandbox.py): documents are parsed, previewed, and edited through `run_isolated()` in separate processes that are killed past a time or memory limit
 - [backend/app/api/skills.py](backend/app/api/skills.py) and [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills upload (zip, `SKILL.md`, or a folder in which every directory containing a `SKILL.md` becomes one skill), path checks, installation, and `run_skill_script` (runs scripts on the host as the backend account; not a sandbox)
 - [backend/app/api/llm_connections.py](backend/app/api/llm_connections.py) and [backend/app/services/llm_connections.py](backend/app/services/llm_connections.py): each account's API connections and admins' shared connections; keys are encrypted with `TOOL_SECRETS_KEY`, and non-admin connection addresses are SSRF-validated and pinned
 - [backend/app/services/mcp_oauth.py](backend/app/services/mcp_oauth.py): OAuth for remote MCP servers (metadata discovery, PKCE, dynamic registration, and Client ID Metadata Documents)

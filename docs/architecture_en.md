@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **11.1.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **12.0.0**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -153,6 +153,7 @@ AskMiao/
 │   │   │   ├── chat_service.py         # Conversation and message storage
 │   │   │   ├── agent_instructions.py   # Organization and personal standing instructions
 │   │   │   ├── document_processor.py   # Document extraction and AI summaries (PDF extraction in pdf_service.py)
+│   │   │   ├── parse_sandbox.py        # Parses documents in separate processes with time and memory limits
 │   │   │   ├── structured_data/        # Parses JSON, YAML, CSV, and XLSX into structured records
 │   │   │   ├── image_files.py          # Image format and size checks, PNG conversion (shared by OCR and previews)
 │   │   │   ├── document_removal.py     # Deletes a document's row, uploaded file, chunks, and vectors

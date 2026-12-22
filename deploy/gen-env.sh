@@ -4,6 +4,7 @@ set -euo pipefail
 : "${WEB_PORT:?WEB_PORT is required}"
 : "${NETWORK_SUBNET:?NETWORK_SUBNET is required}"
 : "${WEB_CONTAINER_IP:?WEB_CONTAINER_IP is required}"
+: "${BACKEND_MEMORY_LIMIT:?BACKEND_MEMORY_LIMIT is required}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target="$root/deploy/.env"
 if [ -e "$target" ]; then
@@ -40,6 +41,7 @@ FORWARDED_ALLOW_IPS=$WEB_CONTAINER_IP
 WEB_PORT=$WEB_PORT
 WEB_CONTAINER_IP=$WEB_CONTAINER_IP
 NETWORK_SUBNET=$NETWORK_SUBNET
+BACKEND_MEMORY_LIMIT=$BACKEND_MEMORY_LIMIT
 OVERRIDES
 } > "$target"
 echo "wrote $target"

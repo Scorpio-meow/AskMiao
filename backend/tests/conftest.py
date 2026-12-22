@@ -30,6 +30,10 @@ def no_leftover_chat_generations(monkeypatch):
     monkeypatch.setattr(chat_api.generations, "_active", {})
     yield
     assert (chat_api.generations._active, chat_api._busy_conversations) == ({}, {}), "測試結束時還有回答在產生，請在測試中停止或等它完成"
+@pytest.fixture(autouse=True)
+def inline_parsing(monkeypatch):
+    from app.services import parse_sandbox
+    monkeypatch.setattr(parse_sandbox, "inline", True)
 @pytest.fixture(scope="session", autouse=True)
 def isolated_log_dir(tmp_path_factory):
     from app.core.config import settings

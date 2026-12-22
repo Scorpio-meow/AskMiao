@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 11.1.0 to 12.0.0](#upgrading-from-1110-to-1200)
 - [Upgrading from 11.0.2 to 11.1.0](#upgrading-from-1102-to-1110)
 - [Upgrading from 11.0.1 to 11.0.2](#upgrading-from-1101-to-1102)
 - [Upgrading from 11.0.0 to 11.0.1](#upgrading-from-1100-to-1101)
@@ -57,6 +58,36 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 11.1.0 to 12.0.0
+
+For upgrading from 11.1.0 to 12.0.0 (2026-12-22); see the [CHANGELOG](../CHANGELOG_en.md#1200---2026-12-22) for the full list of changes. This release moves document parsing into separate processes and gives the backend container a memory limit. The database schema and the API format do not change.
+
+### New required variable (`deploy/`)
+
+1. Before upgrading, check the backend's usual memory use from the `deploy/` directory:
+
+   ```bash
+   docker stats --no-stream $(docker compose ps -q backend)
+   ```
+
+2. Add 4 GiB for document parsing to that figure, and put the result in `deploy/.env` as `BACKEND_MEMORY_LIMIT`. For example, use `6g` when the backend normally takes 1.5 GiB:
+
+   ```bash
+   printf '\nBACKEND_MEMORY_LIMIT=6g\n' >> .env
+   ```
+
+3. After updating the code, run `docker compose up -d --build` as usual. Without `BACKEND_MEMORY_LIMIT`, `docker compose` refuses to start.
+
+Environments that run the backend directly, without `deploy/`, need no `.env` changes.
+
+### Limits on parsing documents
+
+Chat attachments, previews, and the file tools may spend at most 60 seconds and 1 GiB on one file, and admin uploads 600 seconds and 2 GiB; past that the file is reported as one that could not be processed. Documents already in the knowledge base are not affected and need no new upload or index rebuild. See [resource limits](configuration_en.md#resource-limits) for every limit.
+
+### Rolling back to 11.1.0
+
+Switch back to the 11.1.0 code. The extra `BACKEND_MEMORY_LIMIT` in `deploy/.env` is ignored, and the database needs no attention.
 
 ## Upgrading from 11.0.2 to 11.1.0
 

@@ -1,6 +1,6 @@
 import csv
 import itertools
-from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 import openpyxl
 from openpyxl.utils import get_column_letter
 from .models import StructuredRecord
@@ -13,14 +13,16 @@ class _ColumnNames:
         self.fallback_name = fallback_name
         self.names: List[str] = []
         self.seen: Set[str] = set()
+        self.next_suffix: Dict[str, int] = {}
         for index, name in enumerate(header):
             self._add(name or fallback_name(index))
     def _add(self, name: str) -> None:
         candidate = name
-        suffix = 2
+        suffix = self.next_suffix.get(name, 2)
         while candidate in self.seen:
             candidate = f"{name}_{suffix}"
             suffix += 1
+        self.next_suffix[name] = suffix
         self.seen.add(candidate)
         self.names.append(candidate)
     def name(self, index: int) -> str:

@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [12.0.0](#1200---2026-12-22) | 2026-12-22 | Documents are parsed in separate processes that are killed past a time or memory limit; deployments that use `deploy/` must add `BACKEND_MEMORY_LIMIT` to `deploy/.env` |
 | [11.1.0](#1110---2026-12-21) | 2026-12-21 | The security log covers knowledge-base, API tool and MCP changes; passwords reject common ones instead of requiring upper- and lowercase letters and a digit; the token revocation list is stored in the database and survives restarts |
 | [11.0.2](#1102---2026-12-16) | 2026-12-16 | Attachments can be added to a chat when AskMiao is opened over HTTP; the intro video is replaced by an 88-second cut with its own watch page, chapters and transcript |
 | [11.0.1](#1101---2026-12-05) | 2026-12-05 | Reading a web page no longer yields only breadcrumbs or contact details, and HTML comments no longer leave 「-->」 behind; a PDF that cannot be read and HTTP errors from the site are each explained |
@@ -57,6 +58,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 > [!TIP]
 > When upgrading across major versions, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. What needs manual work in each:
 >
+> - [11.1.0 → 12.0.0](docs/upgrading_en.md#upgrading-from-1110-to-1200): with `deploy/`, `deploy/.env` must gain `BACKEND_MEMORY_LIMIT` (the memory limit of the backend container), or `docker compose` refuses to start.
 > - [10.0.1 → 11.0.0](docs/upgrading_en.md#upgrading-from-1001-to-1100): `.env` and the database need no changes; clients that call `POST /api/chat/send` themselves must change: closing the connection no longer stops the answer (call the stop API instead), streams gain the `stopped` terminal event, a dropped model connection with no answer text sends `error`, and a message sent while the conversation is generating gets `409`.
 > - [9.1.1 → 10.0.0](docs/upgrading_en.md#upgrading-from-911-to-1000): `.env` gains 7 required settings (the no-data floor `RERANK_BEST_RELEVANCE_THRESHOLD` and 6 retrieval settings), and the backend does not start without them; deployments that left out `CHUNK_SIZE` and `CHUNK_OVERLAP` need one index rebuild after adding the template values.
 > - [8.14.3 → 9.0.0](docs/upgrading_en.md#upgrading-from-8143-to-900): with `ENABLE_WEB_SEARCH=true`, `.env` must set `WEB_SEARCH_ENDPOINT`; with `deploy/`, `deploy/.env` also needs `SEARXNG_SECRET`; `OLLAMA_API_KEY` and the other web settings are removed.
@@ -69,6 +71,16 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [12.0.0] - 2026-12-22
+
+> [!IMPORTANT]
+> With `deploy/`, add `BACKEND_MEMORY_LIMIT` to `deploy/.env` before upgrading, or `docker compose` refuses to start; see the [upgrade guide](docs/upgrading_en.md#upgrading-from-1110-to-1200) for the steps. The database schema and the API format do not change.
+
+### Security
+
+- **Documents are now parsed in separate processes that are killed past a time or memory limit**: this covers chat attachments, knowledge-base uploads, file previews, and the file tools. A chat attachment gets at most 60 seconds and 1 GiB, and an admin upload 600 seconds and 2 GiB. Past a limit only that file goes unread, and the backend keeps running. See [resource limits](docs/configuration_en.md#resource-limits) for every limit.
+- **The backend container now has a memory limit**: `deploy/docker-compose.yml` adds the required variable `BACKEND_MEMORY_LIMIT`. Before upgrading an existing deployment, add it to `deploy/.env`, for example `BACKEND_MEMORY_LIMIT=6g`; without it `docker compose` refuses to start. See the [deployment guide](docs/deployment_en.md#2-generate-deployenv) for how to size it.
 
 ## [11.1.0] - 2026-12-21
 

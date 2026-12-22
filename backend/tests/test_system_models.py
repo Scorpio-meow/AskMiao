@@ -15,6 +15,7 @@ from app.models import SystemModel, User
 from app.models.database import Base, get_db, upgrade_schema
 from app import prompts
 from app.services import system_models
+from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS
 from app.services.pdf_service import PDFService
 OLLAMA = {"name": "公司 Ollama", "provider": "ollama", "api_base": "http://localhost:11434", "models": ["qwen3:8b", "gemma3:12b"]}
 OPENAI = {
@@ -191,8 +192,8 @@ def scanned_pdf(tmp_path, pages):
 def test_pdf_ocr_uses_the_given_model_and_skips_scanned_pages_without_one(tmp_path):
     pdf = scanned_pdf(tmp_path, 2)
     calls = []
-    text = PDFService.extract_text_robust(pdf, max_ocr_pages=None, ocr=lambda png: calls.append(png[:4]) or "辨識出的文字")
+    text = PDFService.extract_text_robust(pdf, ADMIN_UPLOAD_EXTRACTION_LIMITS, lambda png: calls.append(png[:4]) or "辨識出的文字")
     assert calls == [b"\x89PNG", b"\x89PNG"]
     assert "第 1 頁 (OCR 辨識)" in text and "辨識出的文字" in text
     with pytest.raises(ValueError, match="OCR 未設定或辨識失敗"):
-        PDFService.extract_text_robust(pdf, max_ocr_pages=None, ocr=None)
+        PDFService.extract_text_robust(pdf, ADMIN_UPLOAD_EXTRACTION_LIMITS, None)

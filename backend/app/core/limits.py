@@ -31,6 +31,14 @@ MAX_ATTACHMENT_OOXML_UNCOMPRESSED_BYTES = 64 * MIB
 MAX_ATTACHMENT_OOXML_XML_BYTES = 8 * MIB
 MAX_ATTACHMENT_STRUCTURED_PARSE_CHARS = 2_000_000
 MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS = 2
+MAX_ATTACHMENT_PARSE_SECONDS = 60
+MAX_ATTACHMENT_PARSE_MEMORY_BYTES = 1024 * MIB
+MAX_ATTACHMENT_PARSE_RESULT_BYTES = 64 * MIB
+MAX_UPLOAD_PARSE_SECONDS = 600
+MAX_UPLOAD_PARSE_MEMORY_BYTES = 2048 * MIB
+MAX_UPLOAD_PARSE_RESULT_BYTES = 512 * MIB
+MAX_IDLE_PARSE_WORKER_BYTES = 384 * MIB
+PARSE_WATCH_INTERVAL_SECONDS = 0.1
 @dataclass(frozen=True)
 class ExtractionLimits:
     max_ocr_pages: Optional[int]
@@ -38,12 +46,18 @@ class ExtractionLimits:
     max_ooxml_members: int
     max_ooxml_xml_bytes: int
     max_structured_parse_chars: Optional[int]
+    max_parse_seconds: int
+    max_parse_memory_bytes: int
+    max_parse_result_bytes: int
 ADMIN_UPLOAD_EXTRACTION_LIMITS = ExtractionLimits(
     max_ocr_pages=None,
     max_ooxml_uncompressed_bytes=MAX_OOXML_UNCOMPRESSED_BYTES,
     max_ooxml_members=MAX_OOXML_MEMBERS,
     max_ooxml_xml_bytes=MAX_OOXML_UNCOMPRESSED_BYTES,
     max_structured_parse_chars=None,
+    max_parse_seconds=MAX_UPLOAD_PARSE_SECONDS,
+    max_parse_memory_bytes=MAX_UPLOAD_PARSE_MEMORY_BYTES,
+    max_parse_result_bytes=MAX_UPLOAD_PARSE_RESULT_BYTES,
 )
 CHAT_ATTACHMENT_EXTRACTION_LIMITS = ExtractionLimits(
     max_ocr_pages=MAX_PDF_OCR_PAGES,
@@ -51,6 +65,9 @@ CHAT_ATTACHMENT_EXTRACTION_LIMITS = ExtractionLimits(
     max_ooxml_members=MAX_OOXML_MEMBERS,
     max_ooxml_xml_bytes=MAX_ATTACHMENT_OOXML_XML_BYTES,
     max_structured_parse_chars=MAX_ATTACHMENT_STRUCTURED_PARSE_CHARS,
+    max_parse_seconds=MAX_ATTACHMENT_PARSE_SECONDS,
+    max_parse_memory_bytes=MAX_ATTACHMENT_PARSE_MEMORY_BYTES,
+    max_parse_result_bytes=MAX_ATTACHMENT_PARSE_RESULT_BYTES,
 )
 MAX_TOOL_RESULT_CHARS = 20_000
 WEB_SEARCH_TIMEOUT_SECONDS = 15.0

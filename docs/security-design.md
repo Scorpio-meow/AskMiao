@@ -42,7 +42,7 @@
 | 權杖外洩後持續換發 | 變更密碼時更新 `users.tokens_valid_after`，先前簽發的存取與重新整理權杖一律無效 | `core/jwt_auth.py`、`crud/crud_user.py` |
 | 密碼猜測 | 依登入識別與來源位址分別計數，達門檻後暫停登入並回傳 `429` | `core/login_throttle.py` |
 | 任何人都能註冊並使用知識庫與工具 | `ALLOW_REGISTRATION=false` 時註冊回傳 `403`，帳號由管理員建立 | `api/auth.py`、`backend/scripts/create_user.py` |
-| 資源耗盡 | 請求本文、附件與附件解析量、工具結果、串流數與密碼雜湊數都有上限 | `core/limits.py`、`core/body_limit.py` |
+| 資源耗盡 | 請求本文、附件與附件解析量、工具結果、串流數與密碼雜湊數都有上限；文件在獨立行程中解析，超過時間或記憶體上限就強制結束 | `core/limits.py`、`core/body_limit.py`、`services/parse_sandbox.py` |
 | 內部資訊外洩 | 對外只回錯誤代碼，日誌雙層遮蔽並限制欄位長度 | `core/error_response.py`、`core/security_logging.py` |
 | SQL 注入進一步執行系統指令 | compose 的 PostgreSQL 以非超級使用者連線，不能以 `COPY ... TO PROGRAM` 執行指令或讀取伺服器檔案 | `backend/init-app-role.sh` |
 | 注入的 HTML 執行腳本 | 建置時把 CSP 寫入 `index.html`，只允許建置產物與內嵌腳本雜湊 | `frontend/vite.config.js` |

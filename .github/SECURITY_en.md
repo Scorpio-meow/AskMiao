@@ -8,8 +8,8 @@ Only the latest major version receives security fixes. If you run an older versi
 
 | Version | Security fixes |
 |---|---|
-| 11.x | ✅ |
-| 10.x and earlier | ❌ |
+| 12.x | ✅ |
+| 11.x and earlier | ❌ |
 
 ## Reporting a vulnerability
 

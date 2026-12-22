@@ -27,6 +27,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     restart: unless-stopped
+    mem_limit: ${BACKEND_MEMORY_LIMIT:?BACKEND_MEMORY_LIMIT is required}
     env_file: .env
     environment:
       TZ: Asia/Taipei
