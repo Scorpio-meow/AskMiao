@@ -6,7 +6,7 @@
 
 **會自己查證、答案附出處的企業知識庫對話系統**
 
-以混合檢索（FAISS + BM25 + Cross-Encoder）與 Agentic RAG 自主研究回答問題，<br>答案中的每個論點都能追溯到文件段落或網頁；知識庫查不到時照實說。
+自己查公司文件與網路來回答，答案附出處，點開就能核對原文；<br>知識庫查不到時照實說。
 
 [繁體中文](README.md) | [English](README_en.md)
 
@@ -35,7 +35,7 @@
 https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 > [!TIP]
-> 從舊版升級前請先閱讀 [升級指南](docs/upgrading.md)，需要手動處理的變更都列在裡面；要部署到一台主機給團隊使用，見 [部署指南](docs/deployment.md)。
+> 從舊版升級前先讀 [升級指南](docs/upgrading.md)；要部署到主機給團隊使用，見 [部署指南](docs/deployment.md)。
 
 ## 目錄
 
@@ -57,41 +57,43 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 | | 能力 | 說明 |
 |---|---|---|
-| 1 | **答案可追溯** | 答案以 `[n]` 標註出處，來源標籤只列實際引用的文件段落或網頁，點開即可核對原文 |
-| 2 | **查不到就照實說** | 重排機率低於門檻的片段一律濾除，全部未通過時明確回報「知識庫中查無相關資料」，不硬湊答案 |
-| 3 | **自主研究** | ReAct Agent 自行決定查知識庫、精確統計記錄、上網搜尋或深入閱讀網頁，研究歷程即時顯示 |
-| 4 | **混合檢索** | 向量與 BM25 每次必跑，以 RRF 依名次融合，再由 Cross-Encoder 重排；片段以資料庫 chunk_id 為準 |
-| 5 | **六家模型供應商** | Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini 都能呼叫工具與串流 |
-| 6 | **外部工具與 MCP** | 貼上 OpenAPI 規格即可匯入 API 工具，也能接入 MCP 伺服器（含 OAuth 授權）；只限管理員管理，有副作用的呼叫先經使用者核准 |
-| 7 | **Agent Skills** | 直接上傳技能資料夾（可一次安裝整個技能集合）、zip 或 `SKILL.md`，模型依問題自行載入技能的說明與參考檔 |
-| 8 | **防護完整** | RSA JWT、Argon2 密碼雜湊與登入失敗節流、逐跳 SSRF 驗證並固定連線 IP、工具憑證加密存放、工具輸出信任邊界、資源上限、對外只回錯誤代碼 |
+| 1 | **答案可追溯** | 以 `[n]` 標註出處，只列實際引用的段落或網頁，點開就能核對原文 |
+| 2 | **查不到就照實說** | 濾除相關性不足的片段；全部未通過時回報「知識庫中查無相關資料」 |
+| 3 | **自主研究** | Agent 自行決定查知識庫、統計記錄、上網搜尋或讀網頁，過程即時顯示 |
+| 4 | **混合檢索** | 向量與 BM25 兩軌都跑，以 RRF 融合，再由 Cross-Encoder 重排 |
+| 5 | **六家模型供應商** | Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini，都支援工具呼叫與串流 |
+| 6 | **外部工具與 MCP** | 匯入 OpenAPI 規格或接入 MCP 伺服器（含 OAuth 授權）；由管理員管理，有副作用的呼叫先經使用者核准 |
+| 7 | **Agent Skills** | 上傳技能資料夾、zip 或 `SKILL.md`，模型依問題自行載入 |
+| 8 | **安全防護** | 登入失敗節流、SSRF 逐跳驗證、工具憑證加密、工具輸出信任邊界與資源上限 |
 
 ## 功能特色
 
 ### Agentic RAG 自主研究
 
-- **ReAct 研究迴圈**：`ResearchAgent` 以原生工具呼叫（Native Tool Calling）多輪蒐集資料；模型不再呼叫工具時，該次內容就是最終答案。一次提問最多呼叫模型 12 輪，用完時以已取得的資料回答。
+- **研究迴圈**：模型以原生工具呼叫多輪蒐集資料，不再呼叫工具時就是最終答案。每次提問最多呼叫模型 12 輪，用完時以已有的資料回答。
 - **四個內建工具**：
 
   | 工具 | 用途 |
   |---|---|
   | `search_knowledge_base` | 檢索知識庫片段，可用 `target_document` 限定文件 |
-  | `filter_and_count_records` | 依日期、作者、關鍵字精確統計結構化記錄（例如某月的貼文總數） |
-  | `web_search` | 以自架的 SearXNG 聯網搜尋，並自動讀取前幾筆結果的網頁，附上與搜尋字串最相關的段落；使用者可以用輸入框旁的「上網」開關關掉聯網工具 |
-  | `web_fetch` | 閱讀網頁，給了想找的內容時只回傳最相關的段落；只能讀取使用者訊息或本次工具結果中原樣出現過的網址 |
+  | `filter_and_count_records` | 依日期、作者、關鍵字精確統計結構化記錄，例如某月的貼文總數 |
+  | `web_search` | 以自架的 SearXNG 搜尋，並附上前幾筆網頁中最相關的段落；輸入框旁的「上網」開關可關掉聯網工具 |
+  | `web_fetch` | 讀取網頁；網址必須原樣出現在使用者訊息或本次工具結果中 |
 
-- **研究歷程**：每一步的工具、參數、結果摘要與耗時以 SSE 即時推送，前端以可摺疊的時間軸呈現。
-- **多模態提問**：對話可附圖片與檔案（每則最多 5 個、單檔 15 MiB、合計 20 MiB），圖片以 `image_url` 交給視覺模型，文字類附件抽取內容併入提問。
-- **對話檔案**：研究助理可以在對話中建立 Word、Excel、PowerPoint、PDF、Markdown、CSV 等檔案與網頁；修改上傳的文件時另存新版本，原檔不變。檔案在該則回答下方或標題列的「對話檔案」清單中預覽與下載，網頁在隔離的 iframe 中顯示，其中的腳本要按「執行腳本」才會執行；研究助理要刪除檔案時先經發問者核准。每位使用者的對話、附件與檔案合計最多 200 MiB。
-- **代理模式**：聊天頁可以切換「查證」與「代理」。代理模式參考 Claude Code、Codex，先列計畫、逐步執行並讀回檔案核對，需要時停下來提問，每一步附一句進度說明，也能把獨立的查證工作交給子代理平行進行，介面即時顯示計畫清單與完成數；最多呼叫模型 30 輪，用完時回報進度。
-- **預覽**：對話檔案與知識庫文件不必下載就能預覽（PDF 逐頁轉圖，Word、Excel、PowerPoint 轉成網頁）；回答引用的網頁先以預覽卡顯示標題、網站與摘要；回答內文的 `[n]` 也能按，開啟同一張預覽卡。
-- **對話前文**：每次提問從資料庫帶入最近 `CONVERSATION_HISTORY_MESSAGES` 則訊息，後端重啟不會遺失上下文。
+- **研究歷程**：每一步的工具、參數、結果摘要與耗時即時顯示在可摺疊的時間軸。
+- **附件**：每則訊息最多 5 個，單檔 15 MiB、合計 20 MiB。圖片交給視覺模型，文件抽取文字後併入提問。
+- **對話檔案**：研究助理能建立 Word、Excel、PowerPoint、PDF、Markdown、CSV 與網頁。修改上傳的文件時另存新版本，原檔不變；刪除檔案要先經你核准。每人的對話、附件與檔案合計最多 200 MiB。
+- **預覽**：對話檔案與知識庫文件不必下載就能預覽，引用的網頁先顯示預覽卡。網頁檔在隔離的 iframe 中顯示，按「執行腳本」才會執行腳本。
+- **代理模式**：先列計畫，再逐步執行並讀回檔案核對；需要時停下來提問，也能把查證工作交給子代理平行進行。最多呼叫模型 30 輪，用完時回報進度。
+- **對話前文**：每次提問從資料庫帶入最近 `CONVERSATION_HISTORY_MESSAGES` 則訊息，後端重啟也不會遺失。
+
+設計細節見 [研究 Agent 與工具](docs/agent.md)。
 
 ### 可追溯的答案
 
-- 每次提問建立一張引用編號表：知識庫片段以 chunk_id、網頁以網址為鍵，第一次出現時配號，模型以 `[n]` 標註出處。
-- 來源標籤只列答案實際引用的條目，依第一次引用的順序排列，例如「[2] 員工手冊.pdf（段落 3）」；沒有引用就不顯示來源。
-- 工具結果一律包在每次提問 id 不同的 `<untrusted_tool_result>` 標記內，模型只把它當資料看，文件或網頁中夾帶的指令不會被執行。
+- 知識庫片段以 chunk_id、網頁以網址為鍵，第一次出現時配號，模型以 `[n]` 引用。
+- 來源標籤只列答案實際引用的條目，依第一次引用的順序排列，例如「[2] 員工手冊.pdf（段落 3）」；沒有引用就不顯示。
+- 工具結果包在 `<untrusted_tool_result>` 標記內，標記的 id 每次提問都不同，要求模型只當資料看，不照著文件或網頁夾帶的指令做。
 
 ### 混合檢索引擎
 
@@ -109,81 +111,79 @@ flowchart LR
     T -->|全部未通過| N["回報查無相關資料"]
 ```
 
-- **兩軌必跑**：只有單一軌道找到的片段也能進入重排候選，專有名詞與代碼查詢不再被淹沒。
-- **相關性門檻看重排機率**：精確比對到網址、貼文 ID、日期的片段不受門檻限制，並排在最前面。
-- **以資料庫為準**：片段存放在 `rag_chunks` 資料表，FAISS（`IndexIDMap2`）與 BM25 都以 chunk_id 對應；後端啟動時自動校正兩份索引，刪除文件只移除該文件的向量。
-- **可量測**：`scripts/evaluate_retrieval.py` 以問答集評估檢索品質並比較相關性門檻，`scripts/evaluate_answers.py` 用真實模型評估最後的回答，`scripts/evaluate_agent.py` 評估代理模式的多步任務、多輪對話與長期指示，見 [維運腳本](docs/architecture.md#維運腳本)。
+- **兩軌都跑**：只有一軌找到的片段也能進入重排，專有名詞與代碼不會被淹沒。
+- **門檻看重排機率**：精確比對到網址、貼文 ID、日期的片段不受門檻限制，排在最前面。
+- **以資料庫為準**：片段存在 `rag_chunks` 資料表，後端啟動時自動校正 FAISS 與 BM25 索引。
+- **可量測**：檢索、回答與代理模式各有評估腳本，見 [維運腳本](docs/architecture.md#維運腳本)。
+
+設計細節見 [文件處理與檢索](docs/retrieval.md)。
 
 ### 多供應商 LLM
 
-- 統一呼叫層支援 **Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude（官方 SDK）、Google Gemini**，依連線的供應商與模型名稱路由，六家都支援工具呼叫與串流。
-- 前端可切換模型與六檔推理程度：`無 (None)`、`輕度 (Low)`、`標準 (Medium)`、`深度 (High)`、`極致 (X-High)`、`最大 (Max)`；推理程度會依各供應商的支援範圍對應後傳給模型（OpenAI、Microsoft Foundry、Claude、Gemini、Ollama、vLLM），不支援的檔位在介面上停用。
-- 每個帳號在「個人資料」設定自己的 API 連線（位址、金鑰、模型），管理員可建立共用連線並指定哪些帳號能用；`.env` 不設定任何模型商，詳見 [設定參考：API 連線](docs/configuration.md#api-連線)。
-- 文件摘要與掃描 PDF 的 OCR 由管理員在「管理後台 → 系統模型」各指定一條共用連線、模型與思考程度，見 [設定參考：系統模型](docs/configuration.md#系統模型)。
+- **連線**：每個帳號在「個人資料」設定自己的 API 連線，管理員可建立共用連線並指定能用的帳號；`.env` 不設定模型商。見 [API 連線](docs/configuration.md#api-連線)。
+- **推理程度**：六檔可選，`無 (None)`、`輕度 (Low)`、`標準 (Medium)`、`深度 (High)`、`極致 (X-High)`、`最大 (Max)`。各檔依供應商的支援範圍對應，不支援的在介面上停用。
+- **系統模型**：文件摘要與掃描 PDF 的 OCR 由管理員各指定一個模型，見 [系統模型](docs/configuration.md#系統模型)。
 
 ### 知識庫與文件處理
 
-- 支援 32 種副檔名：`.txt`、`.md`、`.markdown`、`.pdf`、`.docx`、`.pptx`、`.xlsx`、`.csv`、`.json`、`.jsonl`、`.yaml`、`.yml`、`.xml`、`.html`、`.htm`、`.log`、`.py`、`.js`、`.ts`、`.tsx`、`.jsx`、`.java`、`.cpp`、`.c`、`.sql`、`.sh`、`.ini`、`.env`、`.png`、`.jpg`、`.jpeg`、`.webp`。
-- **圖片**：PNG、JPEG、WebP 交給管理員指定的 OCR 系統模型辨識成文字後入庫，手機照片先依 EXIF 轉正，超過 25 MP 先縮小；未指定 OCR 模型時圖片無法上傳。
-- **PDF 強化擷取**：PyMuPDF 擷取文字，並修正內嵌字型缺少 Unicode 對應造成的錯字；空白或亂碼頁交給管理員指定的 OCR 系統模型辨識（未指定時不做 OCR），最後以 pypdf 備援，細節見 [文字擷取](docs/retrieval.md#文字擷取)。
-- **智慧切塊**：JSON、JSONL、YAML、CSV、XLSX 解析成結構化記錄逐筆成為片段（保留巢狀欄位，過長的記錄分段並重複標頭），以「Q：」開頭的 Q&A 文件一問一答成一個片段（超過切塊長度的再切開），其餘依中文標點遞迴切塊。
-- **AI 大綱與摘要**：上傳時以管理員指定的摘要系統模型生成文件摘要，可重新生成或手動修訂；未指定系統模型或呼叫失敗時改用規則摘要。摘要也會組成知識庫目錄，幫助 Agent 判斷該查哪份文件。
+- **格式**：32 種副檔名，包括 PDF、Word、Excel、PowerPoint、Markdown、CSV、JSON、網頁、程式碼與圖片，完整清單見 [文件 API](docs/api/documents.md)。
+- **PDF**：PyMuPDF 擷取文字並修正缺少 Unicode 對應的字型，空白或亂碼頁交給 OCR，最後以 pypdf 備援。
+- **圖片**：以 OCR 系統模型辨識成文字後入庫；未指定 OCR 模型時無法上傳。
+- **切塊**：JSON、CSV、Excel 等結構化資料逐筆成為片段，「Q：」開頭的問答文件一問一答成一個片段，其餘依中文標點切塊。
+- **摘要**：上傳時自動生成，可重新生成或手動修訂；未指定摘要模型或呼叫失敗時改用規則摘要。摘要也組成知識庫目錄，幫助 Agent 判斷該查哪份文件。
 
 ### 外部工具與 MCP
 
-- **自訂 API 工具**：以表單建立，或匯入 Swagger 2.0、OpenAPI 3.0～3.2 規格（可先套用 Overlay 1.0～1.2，外部 `$ref` 會一併載入）批次建立；Arazzo 1.0／1.1 的工作流程匯入成可串接多個 API 呼叫的工具。參數依 OpenAPI 的 `style`／`explode` 序列化，請求本文依宣告的媒體型別送出，支援 Bearer、API Key（Header / Query / Cookie）、Basic 與 OAuth2 client credentials，可即時測試。呼叫時只接受 `parameters_schema` 宣告的參數，工具網址中固定的查詢參數不能被覆寫。
-- **MCP 用戶端**：支援 `stdio` 與 HTTP 傳輸（以 2026-07-28 協定為主，相容只支援交握的舊版伺服器），遠端伺服器可用 OAuth 授權；自動探索工具並以 `mcp_<伺服器>_<工具>` 名稱加入 Agent 工具集；內建時間與檔案系統兩個範本（檔案系統範本只開放專屬沙箱目錄 `backend/mcp_filesystem_sandbox`）。
-- **動態載入**：啟用中的工具在每次組裝工具定義時從資料庫載入，變更後不需重啟。
-- **呼叫前核准**：有副作用的工具由發問者在對話中核准後才執行，見下方 [工具呼叫核准](#工具呼叫核准)。
-- **只限管理員**：工具由所有使用者的 Agent 共用，`/api/api-tools`、`/api/mcp`、`/api/skills` 與「AI 工具」頁只開放管理員（MCP 的 OAuth 回呼與 client metadata 兩個端點除外）；`stdio` 子行程拿不到後端的金鑰，在空的暫存目錄執行（[ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation.md)）。
-- **憑證加密存放**：自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密後寫入資料庫；管理 API 只回傳 `••••••••`，編輯時保持遮蔽字樣即沿用原值。自訂 API 工具改到其他主機，或 OAuth2 的權杖網址改變時，原本的憑證不會沿用，要重新輸入。
+- **自訂 API 工具**：用表單建立，或匯入 Swagger 2.0、OpenAPI 3.0～3.2 規格批次建立，可先套用 Overlay；也能把 Arazzo 工作流程匯入成串接多個 API 呼叫的工具。認證支援 Bearer、API Key、Basic 與 OAuth2 client credentials。
+- **MCP**：支援 `stdio` 與 HTTP 傳輸，遠端伺服器可用 OAuth 授權；工具自動探索，以 `mcp_<伺服器>_<工具>` 命名。內建時間與檔案系統兩個範本。
+- **只限管理員**：工具由所有使用者的 Agent 共用，只有管理員能新增與修改；變更後不需重啟。
+- **憑證**：以 `TOOL_SECRETS_KEY` 加密後寫入資料庫，管理 API 只回傳 `••••••••`。工具改到其他主機或更換 OAuth2 權杖網址時，憑證要重新輸入。
+
+用法見 [API 工具](docs/api/api-tools.md) 與 [MCP](docs/api/mcp.md)。
 
 ### Agent Skills
 
-支援 [Agent Skills](https://agentskills.io/specification) 規格的技能，詳見 [API 參考：Agent Skills](docs/api/skills.md)。
+支援 [Agent Skills](https://agentskills.io/specification) 規格，詳見 [API 參考：Agent Skills](docs/api/skills.md)。
 
-- **上傳**：「AI 工具 → 上傳技能」可以直接選資料夾、技能目錄的 `.zip`，或只有指示的單一 `SKILL.md`。資料夾中每個含 `SKILL.md` 的目錄各安裝成一個技能，所以能一次裝完 `~/.agents/skills` 這類技能集合；不合規或同名的技能略過並列出原因。
-- **漸進載入**：有啟用的技能時，Agent 多出 `activate_skill` 與 `read_skill_resource` 兩個工具。工具說明只列技能名稱與描述，模型啟用技能後才讀到 `SKILL.md` 內文與檔案清單，需要時再逐一讀取參考檔。
-- **指定技能**：訊息以 `/技能名稱` 開頭時先載入該技能；在輸入框打 `/` 會列出可用的技能。
-- **腳本**：預設不執行。管理員為技能開啟「允許執行技能內的腳本」後，Agent 可以用 `run_skill_script` 執行技能內的腳本，每次都要發問者核准（例外見下方 [工具呼叫核准](#工具呼叫核准) 的表格）；腳本以後端的系統帳號執行，**不是沙箱**，只對信任的技能開啟。更新技能時，腳本或資源檔有變動就會關閉這項設定，由管理員檢查後重新開啟。
-- **使用範圍**：每個技能可以開放給所有人，或只給指定的帳號。
+- **上傳**：在「AI 工具 → 上傳技能」選資料夾、`.zip` 或單一 `SKILL.md`；`~/.agents/skills` 這類技能集合可以一次裝完，不合規或同名的會略過並列出原因。
+- **載入**：模型先看到技能名稱與描述，啟用後才讀 `SKILL.md`，需要時再讀參考檔。訊息以 `/技能名稱` 開頭可直接指定技能。
+- **腳本**：預設不執行。管理員開啟後，每次執行仍要發問者核准，例外見 [工具呼叫核准](#工具呼叫核准)。腳本以後端的系統帳號執行，**不是沙箱**，只對信任的技能開啟；技能的腳本或資源檔更新後，這項設定會自動關閉。
+- **使用範圍**：開放給所有人，或只給指定的帳號。
 
 ### 工具呼叫核准
 
-Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄或呼叫會寫入的 API。標記為「需要核准」的工具被呼叫時，Agent 先暫停，回答中出現確認卡片，列出工具、實際送出的位置與每一個參數；發問者核准才執行，拒絕或 300 秒未回應時不執行。流程與串流事件見 [研究 Agent 與工具：工具呼叫核准](docs/agent.md#工具呼叫核准)。
+Agent 不會自己替你送出申請、刪除紀錄或呼叫會寫入的 API。遇到需要核准的工具時，Agent 先暫停，在回答中顯示確認卡片，列出工具、實際送出的位置與每個參數；拒絕或 300 秒未回應就不執行。
 
-| 工具類型 | 預設 | 說明 |
+| 工具類型 | 需要核准 | 說明 |
 |---|---|---|
-| 內建工具（`search_knowledge_base` 等 4 個） | 不需要 | 只讀取資料，由網址來源與 SSRF 規則把關；下一列的情況例外 |
-| 內建的 `web_fetch`，要開啟只在內文中出現的網址 | 這次提問讀過內部資料後需要 | 防止惡意內容用網址把內部資料帶出去；你自己輸入的網址與搜尋結果不詢問，技能的 `allowed-tools` 不能免除 |
-| 自訂 API 工具，方法為 `GET`、`HEAD`、`OPTIONS` | 不需要 | 管理員仍可為個別工具勾選「AI 呼叫前需使用者在對話中確認」 |
-| 自訂 API 工具，其他方法 | 需要 | 沒有設定值的既有工具在後端啟動時依 HTTP 方法自動補上 |
-| MCP 伺服器 | 需要 | 以伺服器為單位設定，卡片顯示「伺服器 → 工具」。關閉核准後，重新探索時若有新增或變更的工具、資源或提示詞，會恢復成需要核准 |
-| 技能腳本 `run_skill_script` | 需要 | 管理員為技能開啟「技能列出的工具免核准」，且它的 `allowed-tools` 列出 `run_skill_script` 時，同一次提問內不再詢問 |
-| 刪除對話檔案 `delete_conversation_file` | 一律需要 | 技能的 `allowed-tools` 也不能免除；使用者自己在介面上刪除不需要核准 |
+| 內建工具 | 否 | 只讀取資料；`web_fetch` 的例外見下一列 |
+| `web_fetch` 開啟只在內文中出現的網址 | 讀過內部資料後需要 | 防止惡意內容用網址帶出內部資料；你輸入的網址與搜尋結果不詢問 |
+| 自訂 API 工具：`GET`、`HEAD`、`OPTIONS` | 否 | 管理員可為個別工具改成需要 |
+| 自訂 API 工具：其他方法 | 是 | 管理員可為個別工具調整 |
+| MCP 伺服器 | 是 | 以伺服器為單位設定；關閉後若探索到新增或變更的項目，會恢復成需要 |
+| 技能腳本 `run_skill_script` | 是 | 管理員可讓技能 `allowed-tools` 列出的工具免核准 |
+| 刪除對話檔案 `delete_conversation_file` | 一律需要 | 無法免除；自己在介面上刪除則不需要 |
 
-- 確認卡片可以選「這次提問都允許」，同一次回答中再呼叫同一個工具（技能腳本則是同一支腳本，MCP 資源與提示詞則是同一項，內文中的網址則是同一個網站）就不再詢問；刪除對話檔案每次都要核准。
-- 技能的 `allowed-tools` 列出的 API 工具或 MCP 工具有新增或變更時，「技能列出的工具免核准」會自動關閉，由管理員確認後重新開啟。
-- 待核准項目綁定發問者，其他帳號以同一個 `approval_id` 回覆會得到 `404`。
-- 不是由使用者在對話中發起的 Agent 呼叫沒有人能核准，這類工具一律不執行。
-- 設計背景與取捨見 [ADR-0006](docs/adr/0006-tool-call-approval.md)；[介紹網站](https://scorpio-meow.github.io/AskMiao/#approval) 有可操作的示範。
+- 選「這次提問都允許」後，同一次回答不再詢問同一個工具、腳本、MCP 項目或網站；刪除對話檔案除外。
+- 只有發問者能核准。不是由使用者發起的 Agent 呼叫沒有人能核准，一律不執行。
+
+流程見 [工具呼叫核准](docs/agent.md#工具呼叫核准)，設計取捨見 [ADR-0006](docs/adr/0006-tool-call-approval.md)，[介紹網站](https://scorpio-meow.github.io/AskMiao/#approval) 有可操作的示範。
 
 ### 安全設計
 
-- **認證**：RSA 簽署的 JWT 存取權杖、只能使用一次的重新整理權杖、Argon2 密碼雜湊與登入失敗節流；登出會結束整個工作階段，每次請求都以資料庫中的帳號狀態為準。
-- **出站請求**：網頁讀取、自訂 API 工具與 MCP HTTP 傳輸的每一次連線都逐跳驗證 SSRF，並固定連到驗證過的 IP。
-- **工具**：憑證以 `TOOL_SECRETS_KEY` 加密存放；工具結果包在不可信資料標記內，文件或網頁夾帶的指令不會被執行。
-- **對外**：未預期的錯誤只回傳錯誤代碼，日誌遮蔽密碼與權杖，每個入口都有資源上限。
+- **認證**：RSA 簽署的 JWT、只能用一次的重新整理權杖、Argon2 密碼雜湊與登入失敗節流；登出會結束整個工作階段。
+- **出站請求**：網頁讀取、自訂 API 工具與 MCP HTTP 的每次連線都逐跳驗證 SSRF，並固定連到驗證過的 IP。
+- **對外**：未預期的錯誤只回傳錯誤代碼，日誌遮蔽密碼與權杖，每個入口都有 [資源上限](docs/configuration.md#資源上限)。
 
-防護總覽與威脅對照見 [認證與安全設計](docs/security-design.md)，各項上限見 [設定參考：資源上限](docs/configuration.md#資源上限)。
+威脅對照與限制見 [認證與安全設計](docs/security-design.md)。
 
 ### 前端體驗
 
-- 串流中可停止回答、失敗可重新傳送；注音與倉頡等輸入法按 Enter 選字不會誤送。
-- 淺色、深色與跟隨系統三種外觀，第一次繪製前套用，不會閃白。
-- 鍵盤與螢幕報讀軟體可完整操作，文字對比達 WCAG AA；手機版面單列頂欄、聊天頁固定一個視窗高度。
-- 刪除前一律確認，網路離線與恢復時提示，非管理員進入管理頁時顯示「沒有權限」頁面；在一個分頁登出或變更密碼時，同一個瀏覽器的其他分頁也回到登入頁。
-- 回答中的 Markdown 圖片顯示為點擊後才在新分頁開啟的連結，不會自動向外部主機載入；外部連結在新分頁開啟並標示實際主機。
+- 可以停止回答，失敗時可重新傳送；用注音、倉頡等輸入法選字時按 Enter 不會誤送。
+- 淺色、深色與跟隨系統三種外觀，載入時不會閃白。
+- 鍵盤與螢幕報讀軟體可完整操作，文字對比達 WCAG AA，支援手機版面。
+- 刪除前先確認，網路離線與恢復時會提示；在一個分頁登出或變更密碼，其他分頁也回到登入頁。
+- 回答中的圖片只顯示為連結，不會自動向外部主機載入；外部連結標示實際主機。
 
 ## 畫面預覽
 
@@ -268,7 +268,7 @@ flowchart TB
     ToolAPI --> DB
 ```
 
-各模組的設計見 [系統架構](docs/architecture.md)；檢索、研究 Agent 與安全另有專文：[文件處理與檢索](docs/retrieval.md)、[研究 Agent 與工具](docs/agent.md)、[認證與安全設計](docs/security-design.md)。
+模組設計見 [系統架構](docs/architecture.md)。
 
 ## 快速開始
 
@@ -278,7 +278,7 @@ flowchart TB
 |---|---|---|
 | Python | 3.12 以上 | 後端 |
 | Bun | 1.x | 前端套件管理、開發伺服器與建置 |
-| 資料庫 | SQLite（Python 內建）或 PostgreSQL | 預設可零依賴使用 SQLite |
+| 資料庫 | SQLite 或 PostgreSQL | SQLite 不必另外安裝 |
 | 模型 | 首次啟動下載約 1.2 GB | 嵌入模型 `BAAI/bge-small-zh-v1.5` 與重排模型 `BAAI/bge-reranker-base` |
 | LLM | 擇一 | 本機的 Ollama 或 vLLM，或 OpenAI、Microsoft Foundry、Anthropic、Gemini 的 API 金鑰 |
 
@@ -308,30 +308,28 @@ cp .env.example .env
 
 啟動前先編輯 `backend/.env`：
 
-1. **資料庫**：範本的 `DATABASE_URL` 指向 PostgreSQL；零依賴啟動請改為 `DATABASE_URL=sqlite:///./chatbot.db`。
-2. **金鑰**：`TOOL_SECRETS_KEY` 要換成每個部署自行產生的 Fernet 金鑰（範本值不是有效的金鑰，沒換掉時後端拒絕啟動）：
+1. **資料庫**：範本指向 PostgreSQL；改用 SQLite 時設 `DATABASE_URL=sqlite:///./chatbot.db`。
+2. **金鑰**：把 `TOOL_SECRETS_KEY` 換成自行產生的 Fernet 金鑰，沒換掉時後端拒絕啟動：
 
    ```bash
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
 
-   JWT 一律以 `backend/keys/` 的 RSA 金鑰簽署，不需要另設簽署金鑰。
-3. **模型**：`.env` 不需要設定模型商。模型的位址與金鑰在後端啟動後到介面上設定成 API 連線，見步驟 5。
-4. **聯網**：`web_search` 查詢自架的 SearXNG，範本的 `WEB_SEARCH_ENDPOINT` 指向本機的 `http://127.0.0.1:18888/search`，啟動方式見 [設定參考：SearXNG](docs/configuration.md#searxng)。不需要上網時改設 `ENABLE_WEB_SEARCH=false`。
+3. **聯網**：`web_search` 需要自架的 SearXNG，範本的 `WEB_SEARCH_ENDPOINT` 指向 `http://127.0.0.1:18888/search`，啟動方式見 [設定參考：SearXNG](docs/configuration.md#searxng)。不需要上網時設 `ENABLE_WEB_SEARCH=false`。
 
-其餘必填設定範本都已提供，在本機開發時可保持範本值：`HOST=127.0.0.1` 只接受本機連線、`RELOAD=false`、`COOKIE_SECURE=false`（以 HTTPS 提供服務時必須改為 `true`）、`ENABLE_API_DOCS=false`、`ALLOW_REGISTRATION=false`（第一位管理員見步驟 4）、`EMAIL_ENABLED=false`（不寄信驗證電子郵件），以及登入失敗節流的四個門檻，各項說明見 [設定](#設定)。接著啟動後端：
+模型商不在 `.env` 設定，啟動後到介面上建立連線（步驟 5）。其餘必填設定在本機開發時可沿用範本值；以 HTTPS 提供服務時，`COOKIE_SECURE` 必須改為 `true`。各項說明見 [必填設定](docs/configuration.md#必填設定)。
 
 ```bash
 python main.py
 ```
 
-首次啟動會自動建立資料表、產生 JWT 用的 RSA 金鑰（`backend/keys/`，後端帳號需能寫入；金鑰無法載入時後端拒絕啟動），並下載嵌入與重排模型。啟動完成後：
+首次啟動會建立資料表、產生 JWT 用的 RSA 金鑰（`backend/keys/`，後端帳號需能寫入）並下載模型。完成後：
 
 - API：`http://localhost:8001`
-- 互動式 API 文件（Swagger UI）：`http://localhost:8001/docs`，只在 `ENABLE_API_DOCS=true` 時提供（範本為 `false`，對外服務時請保持關閉）
+- Swagger UI：`http://localhost:8001/docs`，只在 `ENABLE_API_DOCS=true` 時提供；對外服務時請保持關閉。
 
 > [!NOTE]
-> `init_db.py` 是替舊版 PostgreSQL 資料庫補欄位與索引的相容腳本，全新安裝不需要執行；SQLite 也不支援其中的 `ADD COLUMN IF NOT EXISTS` 語法。
+> `init_db.py` 只用來替舊版 PostgreSQL 資料庫補欄位與索引，全新安裝或使用 SQLite 時不要執行。
 
 ### 3. 啟動前端
 
@@ -343,28 +341,30 @@ bun install
 bun run dev
 ```
 
-`bun install` 只依版本庫中的 `bun.lock` 安裝（`frontend/bunfig.toml` 設定 `frozenLockfile = true`），`bun.lock` 與 `package.json` 不一致時直接失敗。
+以瀏覽器開啟 `http://localhost:3000`。前端呼叫的 `/api` 由開發伺服器代理到 `http://127.0.0.1:8001`，不需要設定 CORS。若複製了 `frontend/.env.example`（`PORT=3001`、直接呼叫後端），改開 `http://localhost:3001`。
 
-以瀏覽器開啟 `http://localhost:3000`。沒有 `frontend/.env` 時，前端呼叫相對路徑 `/api`，由 Vite 開發伺服器代理到 `http://127.0.0.1:8001`，不需要設定 CORS。若複製了 `frontend/.env.example`（`PORT=3001`、直接呼叫後端），改開 `http://localhost:3001`。
+`bun install` 只依 `bun.lock` 安裝，和 `package.json` 不一致時直接失敗。
 
 > [!NOTE]
-> Vite 開發與預覽伺服器只監聽 `localhost`，區網內的其他裝置連不上。需要讓其他裝置使用時，請以 `bun run build` 建置，再由正式的網頁伺服器提供 `frontend/build/` 並反向代理 `/api`。
+> 開發伺服器只監聽 `localhost`。要讓其他裝置使用，請以 `bun run build` 建置，由網頁伺服器提供 `frontend/build/` 並反向代理 `/api`。
 
 ### 4. 建立第一位管理員
 
-「知識庫」、「AI 工具」與「管理後台」只限管理員，而系統不會預先建立管理員帳號。範本的 `ALLOW_REGISTRATION=false` 不開放自行註冊（登入頁不顯示註冊入口，`POST /api/auth/register` 回傳 `403`），帳號由管理員以 `scripts/create_user.py` 建立：
+「知識庫」、「AI 工具」與「管理後台」只限管理員，系統不會預先建立帳號。範本不開放自行註冊（`ALLOW_REGISTRATION=false`），以腳本建立帳號：
 
-1. 在 `backend/`（已啟用虛擬環境）執行下列指令，依提示輸入兩次密碼。使用者名稱 3 至 50 字，只能包含中文、英文字母、數字、底線與連字號，和電子郵件一樣不分大小寫都不可重複，登入時要輸入原本的大小寫；密碼至少 8 個字元，不能是常見密碼。
+1. 在 `backend/`（已啟用虛擬環境）執行，並依提示輸入兩次密碼：
 
    ```bash
    python scripts/create_user.py --username admin --email admin@example.com --admin
    ```
 
-2. 在前端以這組帳號登入，導覽列就會出現管理功能。其他帳號同樣以這個腳本建立（不加 `--admin` 即為一般使用者），也可以在「管理後台」把既有使用者設為管理員。
+2. 以這組帳號登入，導覽列就會出現管理功能。建立一般使用者時不加 `--admin`；既有使用者可在「管理後台」設為管理員。
 
-密碼以互動方式輸入，不會留在殼層歷史與行程清單中。腳本套用與註冊相同的規則，並透過後端的設定與資料庫連線執行，SQLite 與 PostgreSQL 都適用；請在 `backend/` 執行，`sqlite:///./chatbot.db` 這類相對路徑才會指向後端使用的資料庫。
+- **使用者名稱**：3 至 50 字，只能包含中文、英文字母、數字、底線與連字號。和電子郵件一樣，不分大小寫都不可重複；登入時要輸入原本的大小寫。
+- **密碼**：至少 8 個字元，不能是常見密碼。互動輸入，不會留在殼層歷史。
+- **執行目錄**：一定要在 `backend/` 執行，`sqlite:///./chatbot.db` 這類相對路徑才會指向後端使用的資料庫。
 
-`ALLOW_REGISTRATION=true` 時，也可以先在前端「註冊」頁建立帳號，再在 `backend/` 執行下列指令把它設為管理員（把 `your_username` 換成剛註冊的使用者名稱），登出後重新登入：
+`ALLOW_REGISTRATION=true` 時，也可以先在「註冊」頁建立帳號，再於 `backend/` 執行下列指令設為管理員（換掉 `your_username`），然後重新登入：
 
 ```bash
 python -c "from sqlalchemy import text; from app.models.database import engine; conn = engine.connect(); conn.execute(text('UPDATE users SET is_admin = :flag WHERE username = :name'), {'flag': True, 'name': 'your_username'}); conn.commit()"
@@ -372,13 +372,13 @@ python -c "from sqlalchemy import text; from app.models.database import engine; 
 
 ### 5. 上傳文件並開始提問
 
-1. 以管理員進入「管理後台 → 共用 API 連線」建立連線並指定可使用的帳號（各帳號也可以在「個人資料 → 我的 API 連線」自行建立）。要讓上傳時用模型產生摘要、辨識掃描 PDF，再到「管理後台 → 系統模型」各指定一個模型。
-2. 進入「知識庫」，上傳文件（單次最多 10 個檔案，單檔上限由 `MAX_FILE_SIZE_MB` 決定）。系統會擷取文字、生成摘要並建立索引。
-3. 回到「聊天」，選擇連線的模型與推理程度後提問。答案中的 `[n]` 可對應下方的來源標籤。
+1. **建立連線**：在「管理後台 → 共用 API 連線」建立連線並指定可使用的帳號，或由各帳號在「個人資料 → 我的 API 連線」自行建立。要用模型產生摘要、辨識掃描 PDF，再到「管理後台 → 系統模型」各指定一個模型。
+2. **上傳文件**：在「知識庫」上傳，單次最多 10 個檔案，單檔上限由 `MAX_FILE_SIZE_MB` 決定。
+3. **提問**：在「聊天」選擇模型與推理程度後提問。
 
 ### 使用 PostgreSQL（選用）
 
-`backend/docker-compose.yml` 提供 PostgreSQL 17。資料庫的 volume 第一次初始化時依序執行 `init.sql`（建立資料表）與 `init-app-role.sh`（建立後端連線用的非超級使用者，並把資料表交給它擁有）。先在 `backend/.env` 設定下列三項（缺少任一項時 compose 拒絕啟動），兩組密碼請用不同的隨機字串，並讓 `DATABASE_URL` 使用應用程式帳號：
+`backend/docker-compose.yml` 提供 PostgreSQL 17，第一次啟動時建立資料表與後端專用的非超級使用者帳號。先在 `backend/.env` 設定下列各項，兩組密碼用不同的隨機字串：
 
 ```dotenv
 POSTGRES_PASSWORD=<超級使用者 postgres 的密碼>
@@ -394,53 +394,55 @@ cd backend
 docker compose up -d
 ```
 
-容器只在本機回送位址 `127.0.0.1:7690` 開放，區網與公網都連不到。`POSTGRES_PASSWORD` 只供 compose 與資料庫管理使用，後端不讀取；後端以非超級使用者連線，即使出現 SQL 注入也無法執行系統指令或讀取伺服器檔案。密碼含 `@`、`:`、`/` 等字元時，`DATABASE_URL` 中需改寫成百分比編碼。
+- 容器只在本機的 `127.0.0.1:7690` 開放，其他裝置連不到。
+- 密碼含 `@`、`:`、`/` 等字元時，`DATABASE_URL` 中要改寫成百分比編碼。
+- 後端不使用 `POSTGRES_PASSWORD`，它只供 compose 與資料庫管理。
 
 ### 以 Docker Compose 部署
 
-要部署到一台主機（例如 VM）給團隊使用時，`deploy/` 提供 PostgreSQL、後端、nginx 與 SearXNG 四個容器的 Docker Compose 設定，步驟見 **[部署指南](docs/deployment.md)**。
+`deploy/` 提供 PostgreSQL、後端、nginx 與 SearXNG 四個容器的設定，適合部署到一台主機給團隊使用，步驟見 **[部署指南](docs/deployment.md)**。
 
 ## 設定
 
-後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 28 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
+後端設定集中在 `backend/.env`，範本已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。28 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)。
 
-每個設定的預設值、範本值與作用，以及供應商路由、資源上限與前端環境變數，見 **[設定參考](docs/configuration.md)**。
+所有設定的預設值與作用見 **[設定參考](docs/configuration.md)**。
 
 ## 疑難排解
 
-後端啟動失敗、登入被暫停、前端連不上後端、每題都查無資料、工具一直要求核准等常見狀況與處理方式，整理在 **[疑難排解](docs/troubleshooting.md)**。以 Docker Compose 部署時的問題見 [部署指南](docs/deployment.md)。
+後端啟動失敗、登入被暫停、前端連不上後端、每題都查無資料或工具一直要求核准時，見 **[疑難排解](docs/troubleshooting.md)**；以 Docker Compose 部署時的問題見 [部署指南](docs/deployment.md)。
 
 ## 文件導覽
 
 | 文件 | 內容 |
 |---|---|
-| [部署指南](docs/deployment.md) | 以 Docker Compose 部署到主機、HTTPS、備份與更新 |
-| [設定參考](docs/configuration.md) | 每個環境變數的預設值與作用、供應商路由、資源上限、門檻校準、前端設定 |
-| [升級指南](docs/upgrading.md) | 8.0.0 以後各版的升級步驟、回退方式與常見問題；更早的版本見 [舊版升級指南](docs/upgrading-legacy.md) |
-| [疑難排解](docs/troubleshooting.md) | 啟動、登入、前端與工具的常見錯誤與處理方式 |
-| [API 參考](docs/api.md) | 通用約定、端點總覽與錯誤代碼；各路徑的請求與回應格式分列在 [`docs/api/`](docs/api/) |
-| [系統架構](docs/architecture.md) | 分層架構、專案結構、啟動流程、資料模型、前端架構、部署與維運 |
-| [文件處理與檢索](docs/retrieval.md) | 文字擷取、切塊、片段儲存與索引一致性、混合檢索與重排 |
-| [研究 Agent 與工具](docs/agent.md) | 研究迴圈、提示詞、代理模式、工具呼叫核准、對話檔案、LLM 呼叫層、自訂 API 工具與 MCP |
-| [認證與安全設計](docs/security-design.md) | 認證與授權、威脅對照、SSRF 防護、工具輸出信任邊界、錯誤代碼與日誌遮蔽 |
-| [架構決策紀錄（ADR）](docs/adr/README.md) | 重大設計的背景、取捨與後續修訂 |
+| [部署指南](docs/deployment.md) | Docker Compose 部署、HTTPS、備份與更新 |
+| [設定參考](docs/configuration.md) | 環境變數、供應商路由、資源上限、門檻校準 |
+| [升級指南](docs/upgrading.md) | 8.0.0 以後各版的升級與回退步驟；更早的版本見 [舊版升級指南](docs/upgrading-legacy.md) |
+| [疑難排解](docs/troubleshooting.md) | 常見錯誤與處理方式 |
+| [API 參考](docs/api.md) | 通用約定、端點總覽與錯誤代碼；各路徑的格式在 [`docs/api/`](docs/api/) |
+| [系統架構](docs/architecture.md) | 分層、專案結構、啟動流程、資料模型、前端與維運 |
+| [文件處理與檢索](docs/retrieval.md) | 文字擷取、切塊、索引一致性、混合檢索與重排 |
+| [研究 Agent 與工具](docs/agent.md) | 研究迴圈、提示詞、代理模式、核准、對話檔案、LLM 呼叫層與外部工具 |
+| [認證與安全設計](docs/security-design.md) | 認證授權、威脅對照、SSRF 防護、信任邊界與日誌遮蔽 |
+| [架構決策紀錄（ADR）](docs/adr/README.md) | 重大設計的背景與取捨 |
 | [llms.txt](llms.txt) | 給 AI Agent 讀的檔案地圖、系統約束與驗證方式 |
-| [版本變更紀錄](CHANGELOG.md) | 每個版本的新增、變更、移除與修正 |
-| [介紹網站](https://scorpio-meow.github.io/AskMiao/) | 以互動示範說明引用、檢索門檻、工具呼叫核准與出站防護 |
+| [版本變更紀錄](CHANGELOG.md) | 每個版本的變更 |
+| [介紹網站](https://scorpio-meow.github.io/AskMiao/) | 引用、檢索門檻、核准與出站防護的互動示範 |
 
 ## 版本資訊
 
 - **目前版本**：2026.12.2（2026-12-25），變更內容見 [CHANGELOG](CHANGELOG.md)。
-- **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版。月份不補零，序號每月從 0 開始。版本號不表示相容與否：不相容的變更（例如新增必填設定、改變 API 權限或索引格式）寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
-- **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__`（OpenAPI 文件與 MCP 交握都引用它）、前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
+- **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版；月份不補零，序號每月從 0 開始。版本號不表示相容與否，不相容的變更寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
+- **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__` 與前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 
 ## 貢獻指南
 
-歡迎透過 Issue 與 Pull Request 參與改進。分支與 Commit 訊息、測試與檢查指令、相依套件、文件雙語與介紹頁同步的規則見 [貢獻指南](.github/CONTRIBUTING.md)，參與前請先閱讀 [行為準則](.github/CODE_OF_CONDUCT.md)。
+歡迎開 Issue 與 Pull Request。參與前請先讀 [貢獻指南](.github/CONTRIBUTING.md) 與 [行為準則](.github/CODE_OF_CONDUCT.md)。
 
-- **回報問題**：錯誤、功能建議、文件問題與無障礙問題各有 [Issue 範本](https://github.com/Scorpio-meow/AskMiao/issues/new/choose)。
+- **回報問題**：使用 [Issue 範本](https://github.com/Scorpio-meow/AskMiao/issues/new/choose)。
 - **安全漏洞**：請依 [安全政策](.github/SECURITY.md) 私下通報，不要開公開的 Issue。
-- **無障礙**：目前的做法、支援環境與已知限制見 [無障礙聲明](.github/ACCESSIBILITY.md)。
+- **無障礙**：做法與已知限制見 [無障礙聲明](.github/ACCESSIBILITY.md)。
 
 ## 授權條款
 

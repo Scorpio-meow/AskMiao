@@ -10,117 +10,233 @@ This file is for AI agents: read "System constraints" before changing code, and 
 
 ### Retrieval and the research agent
 
-- [backend/app/rag/contextual_rag.py](backend/app/rag/contextual_rag.py): the HybridContextualRAG facade; adding or deleting chunks, clearing and rebuilding indexes, and startup reconciliation all go through it
+- [backend/app/rag/contextual_rag.py](backend/app/rag/contextual_rag.py): the `HybridContextualRAG` facade; entry point for adding and deleting chunks, clearing and rebuilding indexes, and startup reconciliation
 - [backend/app/rag/indices/chunk_store.py](backend/app/rag/indices/chunk_store.py): reads and writes `rag_chunks`, the single source of truth for chunks
-- [backend/app/rag/indices/vector_store.py](backend/app/rag/indices/vector_store.py): FAISS `IndexIDMap2` (ids are chunk_ids) and the `.legacy.bak` / `.mismatch.bak` renames of old indexes
+- [backend/app/rag/indices/vector_store.py](backend/app/rag/indices/vector_store.py): FAISS `IndexIDMap2` (ids are chunk_ids); old indexes are renamed `.legacy.bak` / `.mismatch.bak`
 - [backend/app/rag/indices/bm25_store.py](backend/app/rag/indices/bm25_store.py): Whoosh BM25 (`doc_id` is the chunk_id) and the tokenizer signature
 - [backend/app/rag/tokenizers.py](backend/app/rag/tokenizers.py): jieba tokenization and `TOKENIZER_RULES_VERSION`
 - [backend/app/rag/dates.py](backend/app/rag/dates.py): date spellings (Gregorian, slashes, ROC years) and matching that never touches another digit, shared by `filter_and_count_records` and exact matching
-- [backend/app/services/sections.py](backend/app/services/sections.py): section heading detection and chunk section paths; `search_text()` in `rag/types.py` builds the search text used by vectors, BM25, and the reranker
+- [backend/app/services/sections.py](backend/app/services/sections.py): section heading detection and chunk section paths; `search_text()` in `rag/types.py` builds the search text for vectors, BM25, and the reranker
 - [backend/app/rag/retrievers/hybrid.py](backend/app/rag/retrievers/hybrid.py): RRF fusion, exact matches, reranking, and the relevance threshold
-- [backend/app/rag/research_session.py](backend/app/rag/research_session.py): per-question citation numbers, `web_fetch` URL provenance, web tools disabled after reading internal data, approvals not asked about again within the question, untrusted-data wrapping
-- [backend/app/prompts.py](backend/app/prompts.py): every piece of text sent to the model: the system prompt, tool and parameter descriptions, tool result and attachment wrapping, and the prompts for document summaries, OCR, and connection tests
+- [backend/app/rag/research_session.py](backend/app/rag/research_session.py): the state of one question: citation numbers, `web_fetch` URL provenance, web tools disabled after reading internal data, approvals not asked again, untrusted-data wrapping
+- [backend/app/prompts.py](backend/app/prompts.py): all text sent to the model: the system prompt, tool and parameter descriptions, tool result and attachment wrapping, and the prompts for document summaries, OCR, and connection tests
 - [backend/app/rag/agent.py](backend/app/rag/agent.py): the ResearchAgent's system prompt assembly, tool loop, and streaming events
 - [backend/app/rag/agent_mode.py](backend/app/rag/agent_mode.py): agent mode's plan (`update_plan`), questions, and subagents (`delegate_research`)
-- [backend/app/rag/tools.py](backend/app/rag/tools.py): built-in tools plus registration and execution of custom API / MCP tools, `approval_requirement()`
+- [backend/app/rag/tools.py](backend/app/rag/tools.py): registration and execution of built-in tools and custom API / MCP tools, `approval_requirement()`
 - [backend/app/core/tool_names.py](backend/app/core/tool_names.py): the names of the built-in tools and `is_reserved_tool_name()`; custom API tools may not use these names or start with `mcp_`
 - [backend/app/rag/web_pages.py](backend/app/rag/web_pages.py): reading web pages (SSRF, content type), cutting passages, and picking relevant ones with BM25, shared by `web_search` and `web_fetch`
 - [backend/app/rag/tool_approval.py](backend/app/rag/tool_approval.py): `ToolApprovalBroker`, in-chat approval for tools with side effects and for URLs found in content (ADR-0006)
-- [backend/app/rag/file_tools.py](backend/app/rag/file_tools.py): definitions and execution of the conversation file tools (list, read, create, edit saved as a new version, delete); offered only when there is a conversation id, and deletion always needs approval
-- [backend/app/services/file_preview.py](backend/app/services/file_preview.py): previews of conversation files and knowledge-base documents (PDFs rendered page by page as images; Word, Excel, and PowerPoint converted to structured JSON); web page files open with a short-lived token under a `sandbox` CSP, without running scripts unless the user asks for it (`allow-scripts`)
-- [backend/app/services/conversation_files.py](backend/app/services/conversation_files.py) and [backend/app/services/file_builders.py](backend/app/services/file_builders.py): conversation file storage, permissions, versions, and the 200 MiB per-user storage (`storage_used()` adds up messages, answers, research traces, attachments, and files; `storage_lock`), plus producing, editing, and reading md, txt, csv, json, docx, xlsx, pptx, and pdf files; `extraction_slots` and `ocr_slots` limit how many files are processed at once
+- [backend/app/rag/file_tools.py](backend/app/rag/file_tools.py): the conversation file tools (list, read, create, edit saved as a new version, delete); offered only when there is a conversation id, and deletion always needs approval
+- [backend/app/services/file_preview.py](backend/app/services/file_preview.py): previews of conversation files and knowledge-base documents (PDF pages as images, Office files as structured JSON, web page files shown in isolation); see [File and web page preview](docs/agent_en.md#file-and-web-page-preview)
+- [backend/app/services/conversation_files.py](backend/app/services/conversation_files.py): conversation file storage, permissions, versions, and the 200 MiB per-user storage (`storage_used()`, `storage_lock`)
+- [backend/app/services/file_builders.py](backend/app/services/file_builders.py): producing, editing, and reading md, txt, csv, json, docx, xlsx, pptx, and pdf files; `extraction_slots` and `ocr_slots` limit how many files are processed at once
+- [backend/app/services/chat_generations.py](backend/app/services/chat_generations.py): answers in progress: event log, reattaching to the stream, and stopping
 - [backend/app/rag/evaluator.py](backend/app/rag/evaluator.py) and [backend/scripts/evaluate_retrieval.py](backend/scripts/evaluate_retrieval.py): retrieval evaluation and relevance-threshold calibration
-- [backend/app/rag/answer_evaluator.py](backend/app/rag/answer_evaluator.py) and [backend/scripts/evaluate_answers.py](backend/scripts/evaluate_answers.py): answer evaluation that runs the full research loop with a real model (answer facts, citations, judge model); the question set is `backend/eval/answer_golden.jsonl`
-- [backend/app/rag/agent_evaluator.py](backend/app/rag/agent_evaluator.py) and [backend/scripts/evaluate_agent.py](backend/scripts/evaluate_agent.py): agent mode evaluation (multi-step tasks with files, subagents, follow-up questions, multi-turn conversations, long-term instructions); the question set is `backend/eval/agent_golden.jsonl`
+- [backend/app/rag/answer_evaluator.py](backend/app/rag/answer_evaluator.py) and [backend/scripts/evaluate_answers.py](backend/scripts/evaluate_answers.py): answer evaluation that runs the full research loop with a real model; the question set is `backend/eval/answer_golden.jsonl`
+- [backend/app/rag/agent_evaluator.py](backend/app/rag/agent_evaluator.py) and [backend/scripts/evaluate_agent.py](backend/scripts/evaluate_agent.py): agent mode evaluation; the question set is `backend/eval/agent_golden.jsonl`
 - [backend/config/domain_profile.json](backend/config/domain_profile.json): domain words, record date fields, and summary fallback rules, strictly validated by `app/core/domain_profile.py`
 
 ### Core and services
 
 - [backend/app/core/config.py](backend/app/core/config.py): every environment variable, the required settings, and their validation
 - [backend/app/core/llm_client.py](backend/app/core/llm_client.py): the calling layer and routing for six providers (Microsoft Foundry, OpenAI, Claude, Gemini, Ollama, vLLM); every call carries the `LlmEndpoint` of one API connection, and `.env` configures no provider
-- [backend/app/core/jwt_auth.py](backend/app/core/jwt_auth.py): RSA JWT (PyJWT; decoding accepts RS256 only), `resolve_token_user` (maps tokens to database accounts; tokens issued before `users.tokens_valid_after`, or whose `epoch` differs from it, are invalid), Argon2 passwords, revocation checks, `get_current_admin_user`
-- [backend/app/core/token_revocation.py](backend/app/core/token_revocation.py): the revocation list (the `revoked_tokens` table) and sessions (the token's `sid`); signing out ends the whole session, and so does a refresh token that shows up again more than 30 seconds after it was used
-- [backend/app/core/login_throttle.py](backend/app/core/login_throttle.py): login failure throttling, counted per account and source address, per account, and per source address, returning `429` with `Retry-After` while paused (in process memory); the limits on registrations, email changes, and letters are here too
-- [backend/app/core/email_links.py](backend/app/core/email_links.py) and [backend/app/services/mailer.py](backend/app/services/mailer.py): the optional email service (`EMAIL_ENABLED=true`). The first signs and checks the tokens in letter links (RS256, with an `aud` that login tokens do not have, so neither works as the other); the second holds the letter texts, the waiting queue, and SMTP delivery; links are built only from `PUBLIC_URL`
-- [backend/app/core/tool_secrets.py](backend/app/core/tool_secrets.py): tool credentials encrypted at rest with `TOOL_SECRETS_KEY` (Fernet), masking in admin API responses, and `merge_masked()` on update
-- [backend/app/core/ssrf_protection.py](backend/app/core/ssrf_protection.py): `validate_url_ssrf`, `SSRFSafeTransport` (per-hop validation with IP pinning), `send_following_redirects` (manual redirect following), `safe_fetch_text`, `DnsPool` (separate DNS thread pools for user-supplied URLs, personal LLM connections, and admin-configured endpoints)
-- [backend/app/core/limits.py](backend/app/core/limits.py): resource limit constants and `ExtractionLimits` (one parsing budget for admin uploads, one for chat attachments); [backend/app/core/body_limit.py](backend/app/core/body_limit.py): request body limit middleware (the four large upload paths check the login before reading the body, and limit the upload time and the memory held by chat attachments)
+- [backend/app/core/jwt_auth.py](backend/app/core/jwt_auth.py): RSA JWT (PyJWT; decoding accepts RS256 only), `resolve_token_user` (maps tokens to database accounts), Argon2 passwords, revocation checks, `get_current_admin_user`
+- [backend/app/core/token_revocation.py](backend/app/core/token_revocation.py): the revocation list (the `revoked_tokens` table) and sessions (the token's `sid`); rules in [Token model](docs/api/auth_en.md#token-model)
+- [backend/app/core/login_throttle.py](backend/app/core/login_throttle.py): login failure throttling, plus the limits on registrations, email changes, and letters (in process memory); rules in [Login throttling](docs/configuration_en.md#login-throttling)
+- [backend/app/core/email_links.py](backend/app/core/email_links.py): for the optional email service (`EMAIL_ENABLED=true`), signs and checks the tokens in letter links (RS256, with an `aud` different from login tokens, so neither works as the other)
+- [backend/app/services/mailer.py](backend/app/services/mailer.py): letter texts, the waiting queue, and SMTP delivery; links are built only from `PUBLIC_URL`
+- [backend/app/core/tool_secrets.py](backend/app/core/tool_secrets.py): tool credentials encrypted with `TOOL_SECRETS_KEY` (Fernet), masking in admin API responses, and `merge_masked()` on update
+- [backend/app/core/ssrf_protection.py](backend/app/core/ssrf_protection.py): `validate_url_ssrf`, `SSRFSafeTransport` (per-hop validation with IP pinning), `send_following_redirects` (manual redirect following), `safe_fetch_text`, `DnsPool` (a separate DNS thread pool for each of three kinds of URL)
+- [backend/app/core/limits.py](backend/app/core/limits.py): resource limit constants and `ExtractionLimits` (one parsing budget for admin uploads, one for chat attachments)
+- [backend/app/core/body_limit.py](backend/app/core/body_limit.py): request body limit middleware; rules in [Large request bodies](docs/api_en.md#large-request-bodies)
 - [backend/app/core/html_text.py](backend/app/core/html_text.py): linear-time HTML text extraction
 - [backend/app/core/error_response.py](backend/app/core/error_response.py): client-facing error codes and `SafeClientError`
-- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): two-layer log redaction, control character escapes, and stack trace prefixes; security events go to `security.log` and admin operations to `security-admin.log`
+- [backend/app/core/security_logging.py](backend/app/core/security_logging.py): two-layer log redaction, control character escapes, and stack trace prefixes; security events go to `security.log`, admin operations to `security-admin.log`
 - [backend/app/services/external_tool_definitions.py](backend/app/services/external_tool_definitions.py): definitions of custom API and MCP tools as the model sees them; unusual option values are shown under an alias and restored before approval and execution
 - [backend/app/core/untrusted_text.py](backend/app/core/untrusted_text.py): prepares tool results, attachments, and the knowledge-base catalog before they reach the model (hidden characters, forged markers, model role tokens)
 - [backend/app/core/personal_llm_transport.py](backend/app/core/personal_llm_transport.py): size and time limits for replies on non-admins' personal LLM connections
 - [backend/app/services/mcp_service.py](backend/app/services/mcp_service.py): MCP stdio / HTTP clients, `build_stdio_env`, `INHERITED_ENV_VARS`, built-in presets, and subprocess tree termination
-- [backend/app/models/database.py](backend/app/models/database.py): the engine and `upgrade_schema()` (adds and backfills columns on existing tables, creates case-insensitive unique indexes on user names and emails, then encrypts plaintext tool credentials)
-- [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0 and OpenAPI 3.0–3.2 parsing and tool name generation; `openapi_documents.py` (loading, external `$ref`, YAML aliases rejected), `openapi_schema.py` (schema normalization), `openapi_overlay.py` (Overlays), `jsonpath.py` (RFC 9535), `arazzo.py` (Arazzo workflow import and execution), `api_tool_request.py` (style-aware parameter and body serialization), `linear_regex.py` (linear-time regular expressions for JSONPath and Arazzo conditions), `spec_budget.py` (budgets for expanding and evaluating specs); specs are parsed in a separate process
+- [backend/app/models/database.py](backend/app/models/database.py): the engine and `upgrade_schema()` (adds and backfills columns on existing tables, creates case-insensitive unique indexes, encrypts plaintext tool credentials); see [Data model](docs/architecture_en.md#data-model)
+- [backend/app/services/openapi_parser.py](backend/app/services/openapi_parser.py): Swagger 2.0 and OpenAPI 3.0–3.2 parsing and tool name generation; specs are parsed in a separate process. Modules in the same directory:
+  - `openapi_documents.py`: loading, external `$ref`, YAML aliases rejected
+  - `openapi_schema.py`: schema normalization
+  - `openapi_overlay.py`: Overlays
+  - `jsonpath.py`: RFC 9535 JSONPath
+  - `arazzo.py`: Arazzo workflow import and execution
+  - `api_tool_request.py`: style-aware parameter and body serialization
+  - `linear_regex.py`: linear-time regular expressions for JSONPath and Arazzo conditions
+  - `spec_budget.py`: budgets for expanding and evaluating specs
 - [backend/app/core/safe_yaml.py](backend/app/core/safe_yaml.py): the YAML loader shared by specs, `SKILL.md`, and uploaded documents; rejects aliases by default
 - [backend/app/services/document_processor.py](backend/app/services/document_processor.py) and [backend/app/services/pdf_service.py](backend/app/services/pdf_service.py): text extraction, PDF OCR, AI summaries
 - [backend/app/core/landlock.py](backend/app/core/landlock.py) and [backend/app/core/seccomp.py](backend/app/core/seccomp.py): restrict the files and processes a document parsing process can reach with Linux Landlock, and keep it off the network with seccomp
-- [backend/app/services/parse_sandbox.py](backend/app/services/parse_sandbox.py): documents are parsed, previewed, and edited through `run_isolated()` in separate processes that are killed past a time or memory limit; a process that has handled a file is kept only for the same user in `request_context`, and ends right away when there is none
-- [backend/app/api/skills.py](backend/app/api/skills.py) and [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills upload (zip, `SKILL.md`, or a folder in which every directory containing a `SKILL.md` becomes one skill), path checks, installation, and `run_skill_script` (runs scripts on the host as the backend account; not a sandbox)
+- [backend/app/services/parse_sandbox.py](backend/app/services/parse_sandbox.py): `run_isolated()` parses, previews, and edits documents in separate processes, killed past a time or memory limit; a process that has handled a file is kept only for the same user in `request_context`, and ends after use when there is none
+- [backend/app/api/skills.py](backend/app/api/skills.py) and [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills upload (zip, `SKILL.md`, or a folder), path checks, installation, and `run_skill_script` (runs scripts on the host as the backend account; not a sandbox); see [docs/api/skills_en.md](docs/api/skills_en.md)
 - [backend/app/api/llm_connections.py](backend/app/api/llm_connections.py) and [backend/app/services/llm_connections.py](backend/app/services/llm_connections.py): each account's API connections and admins' shared connections; keys are encrypted with `TOOL_SECRETS_KEY`, and non-admin connection addresses are SSRF-validated and pinned
 - [backend/app/services/mcp_oauth.py](backend/app/services/mcp_oauth.py): OAuth for remote MCP servers (metadata discovery, PKCE, dynamic registration, and Client ID Metadata Documents); for a client_id entered by an admin, `client_issuer` confirms the authorization server
-- [backend/app/services/system_models.py](backend/app/services/system_models.py): system models for document summaries and PDF OCR (a shared connection and model chosen by an admin, stored in the `system_models` table); `page_ocr()` lets document threads call the model through the main event loop
-- [backend/app/api/](backend/app/api/): routers; `documents`, `api_tools`, `mcp`, `skills`, and `admin` require an admin (exceptions in system constraint 8)
-- [backend/app/api/auth.py](backend/app/api/auth.py): login (failure throttling), registration (`403` when `ALLOW_REGISTRATION=false`), `GET /api/auth/registration` (no login required, returns `{"enabled": bool, "email_verification": bool}`), registration with email turned on (`/register/email` sends the letter, `/register/complete` creates the account), email change (needs the current password; with email turned on, `/me/email/confirm` confirms it), password change (clears the refresh token cookie), logout (signature check only, so expired tokens can sign out too)
+- [backend/app/services/system_models.py](backend/app/services/system_models.py): system models for document summaries and PDF OCR (stored in the `system_models` table); `page_ocr()` lets document threads call the model through the main event loop
+- [backend/app/api/](backend/app/api/): routers; system constraint 8 lists which need an admin
+- [backend/app/api/auth.py](backend/app/api/auth.py): login, registration, email verification and change, password change, and logout; endpoints and rules in [docs/api/auth_en.md](docs/api/auth_en.md)
 - [backend/app/api/api_tools.py](backend/app/api/api_tools.py): custom API tool admin endpoints and `execute_http_api_tool()` (accepts only parameters declared in `parameters_schema`; fixed query parameters in the tool URL cannot be overridden)
 - [backend/scripts/create_user.py](backend/scripts/create_user.py): creates accounts, including the first admin; `--username` and `--email` are required, `--admin` creates an admin, and the password is entered interactively; run it in `backend/`
-- [backend/scripts/send_test_email.py](backend/scripts/send_test_email.py): sends a test letter to the given address with the current settings, to check the email settings; run it in `backend/`
-- [backend/requirements.in](backend/requirements.in): the backend's direct dependencies; `requirements.txt` is generated from it with `uv pip compile`, pinning versions and hashes
+- [backend/scripts/send_test_email.py](backend/scripts/send_test_email.py): sends a test letter to the given address with the current settings; run it in `backend/`
+- [backend/requirements.in](backend/requirements.in): the backend's direct dependencies; `requirements.txt` is generated from it, see system constraint 20
 - [backend/docker-compose.yml](backend/docker-compose.yml) and [backend/init-app-role.sh](backend/init-app-role.sh): optional PostgreSQL 17; needs `POSTGRES_PASSWORD`, `POSTGRES_APP_USER`, and `POSTGRES_APP_PASSWORD`, and the backend connects as a non-superuser
 - [backend/app/__init__.py](backend/app/__init__.py): the backend version `__version__`
-- [deploy/](deploy/): Docker Compose deployment (PostgreSQL, backend, nginx frontend, SearXNG); `gen-env.sh` writes `deploy/.env`, `nginx.conf` configures the frontend and the `/api/` reverse proxy, `nginx-front-proxy.sh` uses `FRONT_PROXY_IP` to decide which proxy in front may supply the address headers, and `searxng/settings.yml` configures SearXNG; steps in [docs/deployment_en.md](docs/deployment_en.md)
+- [deploy/](deploy/): Docker Compose deployment (PostgreSQL, backend, nginx frontend, SearXNG); steps in [docs/deployment_en.md](docs/deployment_en.md):
+  - `gen-env.sh`: writes `deploy/.env`
+  - `nginx.conf`: the frontend and the `/api/` reverse proxy
+  - `nginx-front-proxy.sh`: uses `FRONT_PROXY_IP` to decide which proxy in front may supply the address headers
+  - `searxng/settings.yml`: SearXNG settings
 
 ### Frontend
 
 - [frontend/src/App.jsx](frontend/src/App.jsx): routes and the `PrivateRoute` / `AdminRoute` guards
-- [frontend/src/hooks/useChat.ts](frontend/src/hooks/useChat.ts): sending messages, streaming, stop, and retry
+- [frontend/src/hooks/useChat.ts](frontend/src/hooks/useChat.ts): sending, stopping, and resending messages on the chat page
+- [frontend/src/services/chatSession.ts](frontend/src/services/chatSession.ts): the state of the answer in progress, handling every SSE event; switching conversations or pages does not interrupt the stream
 - [frontend/src/services/sse.ts](frontend/src/services/sse.ts): the SSE parser (with Vitest tests)
-- [frontend/src/services/api.ts](frontend/src/services/api.ts): Axios, token refresh (shared by axios and the chat send `fetch`, with one refresh request at a time), and the per-module APIs
+- [frontend/src/services/api.ts](frontend/src/services/api.ts): Axios, the per-module APIs, and token refresh (shared by axios and the chat send `fetch`, one refresh request at a time)
 - [frontend/src/utils/serverDate.ts](frontend/src/utils/serverDate.ts): `parseServerDate()`; the backend returns UTC times without a time zone, so every displayed time goes through it
-- [frontend/src/pages/Chat/](frontend/src/pages/Chat/): the chat page, research trace (`ResearchTraceBlock`), citations (`SourceBadges`), the tool approval card (`ToolApprovalCard`), the conversation file cards and list (`ConversationFileCard`, `ConversationFilesPopover`), `remarkGfmSafe` (remark-gfm with a scan-cost limit on the autolink transform), and `markdownBackground` (parses long or densely marked-up Markdown in a Web Worker)
-- [frontend/vite.config.js](frontend/vite.config.js): dev and preview servers on `localhost` only, anti-framing headers, `/__open-in-editor` for loopback only; `bun run build` writes a CSP `<meta>` into `index.html` (inline scripts listed by hash, `connect-src` from `VITE_API_BASE`/`VITE_API_URL`)
+- [frontend/src/pages/Chat/](frontend/src/pages/Chat/): the chat page:
+  - `ResearchTraceBlock`: the research trace
+  - `SourceBadges`: citations
+  - `ToolApprovalCard`: the tool approval card
+  - `ConversationFileCard`, `ConversationFilesPopover`: conversation file cards and list
+  - `remarkGfmSafe`, `markdownBackground`: Markdown parsing, see system constraint 21
+- [frontend/vite.config.js](frontend/vite.config.js): dev and preview servers on `localhost` only, anti-framing headers, `/__open-in-editor` for loopback only; `bun run build` writes a CSP `<meta>` into `index.html`, see [Build-time CSP](docs/configuration_en.md#build-time-csp)
 - [frontend/bun.lock](frontend/bun.lock): the pinned frontend dependencies; `frontend/bunfig.toml` sets `frozenLockfile = true`
 - [frontend/src/pages/AiTools/](frontend/src/pages/AiTools/): custom API tools, OpenAPI import, MCP servers, and Agent Skills management; `index.jsx` holds the tool lists, each dialog is its own component (mounted only while open), and `forms.js` converts between form fields and API data
 - [frontend/src/components/ui/](frontend/src/components/ui/): the component library built on the native `<dialog>` and ARIA
-- [frontend/src/components/FilePreviewPanel.tsx](frontend/src/components/FilePreviewPanel.tsx): the file preview side panel (to the right of the conversation on the chat page, docked to the right edge on the knowledge base page, resizable by dragging), which lays out the backend's preview JSON with React components and puts web page files in a `sandbox` iframe that gets `allow-scripts` only after the user presses 「執行腳本」 (edge to edge, with a desktop layout switch and a source tab)
+- [frontend/src/components/FilePreviewPanel.tsx](frontend/src/components/FilePreviewPanel.tsx): the file preview side panel, which lays out the backend's preview JSON with React components; web page files go into a `sandbox` iframe that gets `allow-scripts` only after the user presses 「執行腳本」 (Run scripts)
 
 ### Intro site and releases
 
 - [site/](site/): the static GitHub Pages site; the interactive demos in `site/main.js` reproduce backend rules in the browser
-- [.github/workflows/](.github/workflows/): `ci.yml` runs the backend tests, frontend checks and build, and the two Docker images; `release.yml` runs CI after a `vX.Y.Z` tag is pushed and creates a GitHub Release if it passes; `deploy-pages.yml` deploys `site/`
-- [.github/scripts/](.github/scripts/): `release_notes.py` takes a release's entries from both changelogs as the release notes, and `stamp_site.py` stamps version information onto the intro site when it is deployed
+- [.github/workflows/](.github/workflows/):
+  - `ci.yml`: backend tests, frontend checks and build, and the two Docker images
+  - `release.yml`: runs CI after a `vX.Y.Z` tag is pushed and creates a GitHub Release only if it passes
+  - `deploy-pages.yml`: deploys `site/`
+- [.github/scripts/](.github/scripts/):
+  - `release_notes.py`: takes a release's entries from both changelogs as the release notes
+  - `stamp_site.py`: stamps version information onto the intro site when it is deployed
 
 ## System constraints
 
-1. **chunk_id is the only key for chunks**: `rag_chunks`, FAISS, and BM25 are always matched by chunk_id. Add and delete chunks through the `HybridContextualRAG` methods, which update all three under `vector_store.lock`; embeddings are computed outside the lock, so keep slow work out of it; searches and writes run in worker threads via `asyncio.to_thread`.
+1. **chunk_id is the only key for chunks**: `rag_chunks`, FAISS, and BM25 are all matched by chunk_id.
+   - Add and delete chunks through the `HybridContextualRAG` methods, which update all three under `vector_store.lock`.
+   - Embeddings are computed outside the lock; do no slow work while holding it.
+   - Searches and writes run in worker threads via `asyncio.to_thread`.
 2. **Bump `TOKENIZER_RULES_VERSION` when tokenization rules change**: a signature mismatch triggers an automatic BM25 rebuild, and read-only evaluation refuses to run.
-3. **New settings have no hard-coded defaults**: add new settings as required, put example values in `backend/.env.example`, and update `docs/configuration.md` (both languages), and the environment variable list under "Verification".
-4. **Tool results are untrusted data**: wrap them with `ResearchSession.wrap_tool_output()` before they reach the model; when adding a built-in tool, decide in `ResearchSession.record_tool_output()` whether it gets citation numbers and counts as a URL source.
-5. **Three limits on web tools**: `web_fetch` goes through `ResearchSession.refuse_tool_call()` (URL provenance, at most `MAX_LINKED_PAGE_FETCHES` reads of URLs found only in page or document text, `BLOCK_WEB_TOOLS_AFTER_KB`), once internal data has been read `link_approval()` asks the user before a URL found only in such text is opened, then `is_web_fetch_domain_allowed()` and SSRF validation. `BLOCK_WEB_TOOLS_AFTER_KB` looks at all internal data: the knowledge base, custom APIs, MCP, skill scripts, conversation files, and attachments; `record_tool_output()` treats every tool it does not list separately as having read internal data. Result pages that `web_search` reads on its own also pass `is_web_fetch_domain_allowed()` and SSRF validation, and URLs in their passages become readable sources.
-6. **Validate outbound requests and pin the IP**: requests driven by user input go through `httpx.AsyncClient(transport=SSRFSafeTransport(<DnsPool>), follow_redirects=False)` with redirects followed by `send_following_redirects()` (redirect response bodies are never read), or through `safe_fetch_text()`; user-supplied URLs use `DnsPool.USER_URL`, non-admins' personal LLM connections use `DnsPool.PERSONAL_LLM`, and admin-configured endpoints use `DnsPool.CONFIGURED_ENDPOINT`. Calling only `validate_url_ssrf()` and then connecting separately can be bypassed by DNS rebinding. SSRF rejection reasons go to the log only, and clients get an error code from `format_ssrf_rejection()`.
-7. **Only error codes leave the server**: unexpected exceptions become codes through `log_and_get_error_id()` or `build_error_payload()`, for REST, SSE, and tool results alike; validation errors that only describe the user's input are returned verbatim as `SafeClientError`.
-8. **Admin endpoints depend on `get_current_admin_user`**: every endpoint of `/api/documents`, `/api/admin`, `/api/api-tools`, `/api/mcp`, and `/api/skills`, reads included; the only exceptions are `GET /api/skills/enabled` (sign-in required) and the MCP OAuth endpoints `GET /api/mcp/oauth/callback` and `GET /api/mcp/oauth/client-metadata.json` (public, on `oauth_callback_router`); `backend/tests/test_tool_admin_permissions.py` enumerates the tool routes to check this. Identity and permissions always come from the database account returned by `resolve_token_user()`, never from the token's `is_admin` or `role` claims.
-9. **MCP subprocess environments come from `build_stdio_env()`**: only `INHERITED_ENV_VARS` plus the server's `env_vars`; each subprocess runs in a fresh empty temporary directory and in its own process group, and closing it terminates the whole tree.
+3. **New settings have no hard-coded defaults**: add new settings as required, put example values in `backend/.env.example`, and update `docs/configuration.md` (both languages) and the environment variable list under "Verification".
+4. **Tool results are untrusted data**: wrap them with `ResearchSession.wrap_tool_output()` before they reach the model. When adding a built-in tool, decide in `ResearchSession.record_tool_output()` whether it gets citation numbers and counts as a URL source.
+5. **Three limits on web tools**:
+   - `web_fetch` first goes through `ResearchSession.refuse_tool_call()`: URL provenance, at most `MAX_LINKED_PAGE_FETCHES` reads of URLs found only in content, and `BLOCK_WEB_TOOLS_AFTER_KB`.
+   - Once internal data has been read, `link_approval()` asks the user before a URL found only in content is opened.
+   - Then come `is_web_fetch_domain_allowed()` and SSRF validation. Result pages that `web_search` reads on its own pass these two as well, and URLs in their passages become readable sources.
+   - `BLOCK_WEB_TOOLS_AFTER_KB` looks at all internal data: the knowledge base, custom APIs, MCP, skill scripts, conversation files, and attachments. `record_tool_output()` treats every tool it does not list separately as having read internal data.
+6. **Validate outbound requests and pin the IP**: for external requests driven by user input.
+   - Send them through `httpx.AsyncClient(transport=SSRFSafeTransport(<DnsPool>), follow_redirects=False)` and follow redirects with `send_following_redirects()` (which never reads redirect response bodies), or use `safe_fetch_text()`.
+   - `<DnsPool>`: `DnsPool.USER_URL` for user-supplied URLs, `DnsPool.PERSONAL_LLM` for non-admins' personal LLM connections, `DnsPool.CONFIGURED_ENDPOINT` for admin-configured endpoints.
+   - Calling only `validate_url_ssrf()` and then connecting separately can be bypassed by DNS rebinding.
+   - SSRF rejection reasons go to the log only; clients get an error code from `format_ssrf_rejection()`.
+7. **Only error codes leave the server**: unexpected exceptions become codes through `log_and_get_error_id()` or `build_error_payload()`, for REST, SSE, and tool results alike. Validation errors that only describe the user's input are returned verbatim as `SafeClientError`.
+8. **Admin endpoints depend on `get_current_admin_user`**: every endpoint of `/api/documents`, `/api/admin`, `/api/api-tools`, `/api/mcp`, and `/api/skills`, reads included.
+   - The only exceptions are `GET /api/skills/enabled` (sign-in required) and the MCP OAuth endpoints `GET /api/mcp/oauth/callback` and `GET /api/mcp/oauth/client-metadata.json` (public, on `oauth_callback_router`).
+   - `backend/tests/test_tool_admin_permissions.py` enumerates the tool routes to check this.
+   - Identity and permissions both come from the database account returned by `resolve_token_user()`, never from the token's `is_admin` or `role` claims.
+9. **MCP subprocess environments come from `build_stdio_env()`**: only `INHERITED_ENV_VARS` plus the server's `env_vars`. Each subprocess runs in a fresh empty temporary directory and in its own process group, and closing it terminates the whole tree.
 10. **Sources list cited entries only**: `sources_detail` comes from `ResearchSession.renumber_citations()`, driven by the `[n]` markers in the answer, which are renumbered from 1 in order of first use.
-11. **SSE event contract**: `start` → `step_start` / (`approval_required` / `approval_resolved` when approval is needed; `question` / `question_resolved` when agent mode asks the user, and `plan` when it updates its plan) / `step_end` / (`file` when a conversation file tool succeeds) → `token` (`answer_reset` when a draft is discarded, or carrying the whole new answer when citations are renumbered) → `sources` → `done`, with `error` on exceptions; see [docs/api/chat_en.md](docs/api/chat_en.md#post-apichatsend) for each event's fields. The backend `app/api/chat.py` and the frontend `useChat.ts` and `sse.ts` follow it, so change event names or fields in all three places.
-12. **Keep the intro site in sync**: when changing `rag/research_session.py`, `rag/retrievers/hybrid.py`, `WEB_FETCH_ALLOWED_DOMAINS` in `rag/tools.py` and `core/config.py`, `core/ssrf_protection.py`, `INHERITED_ENV_VARS` in `services/mcp_service.py`, the approval rules and timeout in `rag/tool_approval.py` and `rag/agent.py`, the limits in `core/limits.py`, login throttling in `core/login_throttle.py` and `api/auth.py`, the `tokens_valid_after` check in `core/jwt_auth.py`, or the masking rules in `core/tool_secrets.py`, update `site/index.html` and `site/main.js` too (the same list as in `.github/CONTRIBUTING_en.md`).
-13. **Bilingual documentation**: README, CHANGELOG, `docs/`, the ADRs, and the community files in `.github/` (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `ACCESSIBILITY`) all have `_en` versions; update both and record changes under `[Unreleased]` in `CHANGELOG.md`.
-14. **Bump versions together**: `__version__` in `backend/app/__init__.py`, `version` in `frontend/package.json`, and `CHANGELOG.md`, in the form year.month.number (such as `2026.12.0`; no leading zero in the month, and the number starts at 0 each month); new required settings or changes to API permissions or the index format are breaking and must be stated at the top of that release's changelog entry and in the upgrade guide.
+11. **SSE event contract**: see [docs/api/chat_en.md](docs/api/chat_en.md#post-apichatsend) for each event's fields.
+    - Order: `start` → `step_start` / `step_end` for each tool call → `token` → `sources` → `done`. An exception ends the stream with `error`, and a stopped answer ends it with `stopped`.
+    - Between `step_start` and `step_end`: `approval_required` / `approval_resolved` when approval is needed; in agent mode, `question` / `question_resolved` when it asks the user and `plan` when it updates its plan.
+    - After `step_end`: `file` when a conversation file tool succeeds.
+    - After `token`: `answer_reset` when a draft is discarded, or carrying the whole new answer when citations are renumbered.
+    - Change event names or fields together in the backend's `app/rag/agent.py` and `app/api/chat.py` and the frontend's `services/api.ts` (event types), `services/chatSession.ts` (event handling), and `services/sse.ts` (parsing).
+12. **Keep the intro site in sync**: when changing these rules in `backend/app/`, update `site/index.html` and `site/main.js` too (the same list as in [`.github/CONTRIBUTING_en.md`](.github/CONTRIBUTING_en.md#documentation-and-the-intro-site)):
+    - `rag/research_session.py`, `rag/retrievers/hybrid.py`, `core/ssrf_protection.py`
+    - `WEB_FETCH_ALLOWED_DOMAINS` in `rag/tools.py` and `core/config.py`
+    - `INHERITED_ENV_VARS` in `services/mcp_service.py`
+    - The approval rules and timeout in `rag/tool_approval.py` and `rag/agent.py`
+    - The limits in `core/limits.py`
+    - Login throttling in `core/login_throttle.py` and `api/auth.py`
+    - The `tokens_valid_after` check in `core/jwt_auth.py`
+    - The masking rules in `core/tool_secrets.py`
+13. **Bilingual documentation**: README, CHANGELOG, `docs/`, the ADRs, and the community files in `.github/` (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `ACCESSIBILITY`) all have `_en` versions; update both together. Record changes under `[Unreleased]` in `CHANGELOG.md`.
+14. **Bump versions together**: `__version__` in `backend/app/__init__.py`, `version` in `frontend/package.json`, and `CHANGELOG.md`.
+    - The form is year.month.number (such as `2026.12.0`), with no leading zero in the month and the number starting at 0 each month.
+    - New required settings or changes to API permissions or the index format are breaking, and must be stated at the top of that release's changelog entry and in the upgrade guide.
 15. **Taiwan Mandarin wording**: user-visible text uses Taiwan Traditional Chinese terms, such as 使用者名稱, 電子郵件, 權杖, and 字元.
-16. **Tools with side effects need approval first**: a new kind of tool that calls out must offer a `requires_approval` flag reported by `ResearchToolRegistry.approval_requirement()`, and must not run without an approver (`approval_user_id` is `None`). When adding a built-in tool, add its name to `core/tool_names.py`; when a tool's method, URL, workflow, or definition changes, call `agent_skills.revoke_tool_preapprovals()` so that skills listing it lose their approval waiver. When a table gains a column, add the column and its backfill SQL to `COLUMN_UPGRADES` in `database.py`; columns that need a value filled in on every start go into `ROW_BACKFILLS`.
-17. **Resource limits live in `app/core/limits.py`**: add or adjust limits there and update the "Resource limits" section of `docs/configuration.md` (both languages); do not scatter magic numbers across modules. Document text extraction always takes an `ExtractionLimits`: `ADMIN_UPLOAD_EXTRACTION_LIMITS` for admin uploads and `CHAT_ATTACHMENT_EXTRACTION_LIMITS` for chat attachments. Parsing, previewing, and editing files, and parsing API specs, run in separate processes through `parse_sandbox.run_isolated()`; chat attachments, the conversation file tools, and file previews are also queued per user with `file_builders.extraction_slots.run()`.
-18. **Tool credentials are always encrypted at rest**: `custom_api_tools.headers` and `auth_config` and `mcp_servers.env_vars`, `headers`, `oauth_config`, and `oauth_tokens` are written with `tool_secrets.encrypt_json()` and read with `decrypt_json()`; admin API responses go through `mask()`, and updates go through `merge_masked()` so masked fields keep their stored value, except that they must not be kept when a custom API tool's host or OAuth2 token URL changes. When adding a column that holds credentials, add it to `ENCRYPTED_TOOL_SECRET_COLUMNS` in `database.py` as well.
-19. **Token validity follows `users.tokens_valid_after`**: always change passwords through `crud_user.update_user_password()`, which sets the column to the current time so every earlier token becomes invalid (tokens record the value at issue time as `epoch`), and always create accounts through `crud_user.create_user()`, which sets it to the creation time; `upgrade_schema()` backfills accounts whose value is NULL on every start.
-20. **Pinned dependencies**: to add or upgrade a backend package, edit `backend/requirements.in` and run `uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt` in `backend/`; never edit `requirements.txt` by hand. Update and commit the frontend's `package.json` and `bun.lock` together (`frozenLockfile = true`).
-21. **Markdown always goes through `remarkGfmSafe`**: render Markdown such as model answers with `frontend/src/pages/Chat/remarkGfmSafe.ts`, never with `remark-gfm` directly; the latter's autolink transform takes time quadratic in length on a long run of dots, hyphens, or underscores, or on repeated `www.`. After upgrading remark-gfm, run `remarkGfmSafe.test.tsx`, which compares the output for ordinary content and checks the time taken on adversarial input. Display Markdown with `MarkdownContent`: content that `isQuickToParse()` expects to take longer is parsed in the background by `markdownBackground.ts` for at most 10 seconds, and shown as plain text if that does not finish.
+16. **Tools with side effects need approval first**:
+    - A new kind of tool that calls out must offer a `requires_approval` flag reported by `ResearchToolRegistry.approval_requirement()`, and must not run without an approver (`approval_user_id` is `None`).
+    - When adding a built-in tool, add its name to `core/tool_names.py`.
+    - When a tool's method, URL, workflow, or definition changes, call `agent_skills.revoke_tool_preapprovals()` so that skills listing it lose their approval waiver.
+    - When a table gains a column, add the column and its backfill SQL to `COLUMN_UPGRADES` in `database.py`; columns that need a value filled in on every start go into `ROW_BACKFILLS`.
+17. **Resource limits live in `app/core/limits.py`**:
+    - Add or adjust limits there and update the "Resource limits" section of `docs/configuration.md` (both languages); do not scatter magic numbers across modules.
+    - Document text extraction always takes an `ExtractionLimits`: `ADMIN_UPLOAD_EXTRACTION_LIMITS` for admin uploads, `CHAT_ATTACHMENT_EXTRACTION_LIMITS` for chat attachments.
+    - Parsing, previewing, and editing files, and parsing API specs, run in separate processes through `parse_sandbox.run_isolated()`. Chat attachments, the conversation file tools, and file previews are also queued per user with `file_builders.extraction_slots.run()`.
+18. **Tool credentials are always encrypted at rest**:
+    - `custom_api_tools.headers` and `auth_config` and `mcp_servers.env_vars`, `headers`, `oauth_config`, and `oauth_tokens` are written with `tool_secrets.encrypt_json()` and read with `decrypt_json()`.
+    - Admin API responses go through `mask()`, and updates go through `merge_masked()`, which keeps the stored value of masked fields; they must not be kept when a custom API tool's host or OAuth2 token URL changes.
+    - When adding a column that holds credentials, add it to `ENCRYPTED_TOOL_SECRET_COLUMNS` in `database.py` as well.
+19. **Token validity follows `users.tokens_valid_after`**: a token issued before it, or whose `epoch` (the value recorded at issue time) differs from it, is invalid.
+    - Always change passwords through `crud_user.update_user_password()`, which sets the column to the current time so every earlier token becomes invalid.
+    - Always create accounts through `crud_user.create_user()`, which sets it to the creation time.
+    - `upgrade_schema()` fills in accounts whose value is NULL on every start.
+20. **Pinned dependencies**:
+    - To add or upgrade a backend package, edit `backend/requirements.in` and run `uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt` in `backend/`; never edit `requirements.txt` by hand.
+    - Update and commit the frontend's `package.json` and `bun.lock` together (`frozenLockfile = true`).
+21. **Markdown always goes through `remarkGfmSafe`**: render Markdown such as model answers with `frontend/src/pages/Chat/remarkGfmSafe.ts`, never with `remark-gfm` directly.
+    - The autolink transform in `remark-gfm` takes time quadratic in length on a long run of dots, hyphens, or underscores, or on repeated `www.`.
+    - After upgrading remark-gfm, run `remarkGfmSafe.test.tsx`, which compares the output for ordinary content and checks the time taken on adversarial input.
+    - Display Markdown with `MarkdownContent`: content that `isQuickToParse()` expects to take longer is parsed in the background by `markdownBackground.ts` in a Web Worker for at most 10 seconds, and shown as plain text if that does not finish.
 
 ## Verification
 
-- **Backend tests**: run `python -m pytest` in `backend/`. The repository has no `backend/.env`, so pass the required settings as environment variables: `ENABLE_WEB_SEARCH=true`, `WEB_SEARCH_ENDPOINT=http://127.0.0.1:18888/search` (the tests never connect to it), `CONVERSATION_HISTORY_MESSAGES=6`, `DATABASE_URL` (a throwaway SQLite database; on Windows use the `sqlite:///C:/...` form; the tests empty tables such as `agent_skills`, so never point it at a development or production database), `LOG_DIR=logs`, `SKILLS_DIR=data/skills`, `RRF_K=60`, `RERANK_RELEVANCE_THRESHOLD=0.2`, `RERANK_BEST_RELEVANCE_THRESHOLD=0.2`, `WEB_FETCH_ALLOWED_DOMAINS=*`, `BLOCK_WEB_TOOLS_AFTER_KB=true`, `DOMAIN_PROFILE_PATH=config/domain_profile.json`, `ALLOW_REGISTRATION=false`, `EMAIL_ENABLED=false`, `LOGIN_MAX_FAILURES_PER_ACCOUNT=5`, `LOGIN_MAX_FAILURES_PER_ADDRESS=20`, `LOGIN_FAILURE_WINDOW_SECONDS=900`, `LOGIN_LOCKOUT_SECONDS=900`, `HOST=127.0.0.1`, `RELOAD=false`, `COOKIE_SECURE=false`, `ENABLE_API_DOCS=false`, and a valid Fernet key as `TOOL_SECRETS_KEY` (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Importing `jwt_auth.py` loads the RSA keys from `backend/keys/` (generating them when missing), so that directory must be writable. Delete SQLite test databases created by an older schema first, or they lack the new columns. Some tests load the real embedding and reranker models; on Windows accounts with non-ASCII user directories add `--basetemp=<ASCII path>`, or FAISS fails to write its files.
-- **Frontend checks**: in `frontend/`, run `bun run test --run` (Vitest), `bun run lint` (JS / JSX only), and `bun x tsc --noEmit`.
-- **Retrieval quality**: `python scripts/evaluate_retrieval.py --golden <golden set> --k 1 3 5 --relevance-thresholds 0.1 0.2 0.3` (read-only, safe to run alongside the backend); when changing retrieval code, run the built-in benchmark with `--corpus eval/corpus --golden eval/corpus_golden.jsonl` and compare chunk-level nDCG and candidate recall before and after; when changing prompts or the research loop, compare the pass rate of the final answers with `python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl …`; when changing agent mode, also compare task completion and agent behavior with `python scripts/evaluate_agent.py --corpus eval/corpus --golden eval/agent_golden.jsonl --mode agent …`.
+**Backend tests**: run `python -m pytest` in `backend/`. The repository has no `backend/.env`, so pass the required settings as environment variables:
+
+```bash
+ENABLE_WEB_SEARCH=true
+WEB_SEARCH_ENDPOINT=http://127.0.0.1:18888/search
+CONVERSATION_HISTORY_MESSAGES=6
+LOG_DIR=logs
+SKILLS_DIR=data/skills
+TOP_K=30
+RRF_K=60
+RERANK_TOP_K=20
+FINAL_K=8
+RERANK_WEIGHT=0.85
+CHUNK_SIZE=300
+CHUNK_OVERLAP=100
+RERANK_RELEVANCE_THRESHOLD=0.2
+RERANK_BEST_RELEVANCE_THRESHOLD=0.2
+WEB_FETCH_ALLOWED_DOMAINS=*
+BLOCK_WEB_TOOLS_AFTER_KB=true
+DOMAIN_PROFILE_PATH=config/domain_profile.json
+ALLOW_REGISTRATION=false
+EMAIL_ENABLED=false
+LOGIN_MAX_FAILURES_PER_ACCOUNT=5
+LOGIN_MAX_FAILURES_PER_ADDRESS=20
+LOGIN_FAILURE_WINDOW_SECONDS=900
+LOGIN_LOCKOUT_SECONDS=900
+HOST=127.0.0.1
+RELOAD=false
+COOKIE_SECURE=false
+ENABLE_API_DOCS=false
+```
+
+- Also set `DATABASE_URL`: a throwaway SQLite database; on Windows use the `sqlite:///C:/...` form. The tests empty tables such as `agent_skills`, so never point it at a development or production database. Delete SQLite test databases created by an older schema first, or they lack the new columns.
+- Also set `TOOL_SECRETS_KEY`: a valid Fernet key, generated with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- Nothing needs to run at `WEB_SEARCH_ENDPOINT`; the tests never connect to it.
+- `backend/keys/` must be writable: importing `jwt_auth.py` loads the RSA keys in it, generating them when missing.
+- Some tests load the real embedding and reranker models. On Windows accounts with non-ASCII user directories add `--basetemp=<ASCII path>`, or FAISS fails to write its files.
+
+**Frontend checks**: in `frontend/`, run `bun run test --run` (Vitest), `bun run lint` (JS / JSX only), and `bun x tsc --noEmit`.
+
+**Answer quality**: run in `backend/`, depending on what you changed:
+
+- **Retrieval code**: `python scripts/evaluate_retrieval.py --golden <golden set> --k 1 3 5 --relevance-thresholds 0.1 0.2 0.3` (read-only, safe to run alongside the backend). Run the built-in benchmark with `--corpus eval/corpus --golden eval/corpus_golden.jsonl` and compare chunk-level nDCG and candidate recall before and after.
+- **Prompts or the research loop**: compare the pass rate of the final answers with `python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl …`.
+- **Agent mode**: also compare task completion and agent behavior with `python scripts/evaluate_agent.py --corpus eval/corpus --golden eval/agent_golden.jsonl --mode agent …`.
 
 ## Documentation
 

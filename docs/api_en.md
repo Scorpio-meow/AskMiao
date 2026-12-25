@@ -2,7 +2,9 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> REST and SSE streaming endpoints of the AskMiao **2026.12.2** backend, written against the actual routers in `backend/app/api/`. With `ENABLE_API_DOCS=true` the backend also serves interactive docs at `http://localhost:8001/docs` (Swagger UI) and `http://localhost:8001/redoc`, and the OpenAPI document at `/openapi.json`. These three paths need no sign-in and list every endpoint and parameter, so keep `ENABLE_API_DOCS=false` (the template value) for public deployments; all three then return `404`.
+> REST and SSE streaming endpoints of the AskMiao **2026.12.2** backend, written against the actual routers in `backend/app/api/`. API messages are in Traditional Chinese; the English glosses are for reference only.
+>
+> With `ENABLE_API_DOCS=true` the backend also serves interactive docs at `http://localhost:8001/docs` (Swagger UI) and `http://localhost:8001/redoc`, and the OpenAPI document at `/openapi.json`. These three paths need no sign-in and list every endpoint and parameter, so keep `ENABLE_API_DOCS=false` (the template value) for public deployments; all three then return `404`.
 
 ## Contents
 
@@ -34,24 +36,25 @@
 | Content types | `multipart/form-data` for uploads, `text/event-stream` for chat streaming, the file's own type for conversation file downloads, `application/json` for everything else |
 | Timestamps | ISO 8601 in UTC without a timezone suffix (for example `2026-09-25T02:30:00`) |
 | Rate limit | `RATE_LIMIT_PER_MINUTE` requests per client IP per 60 seconds (default 300); beyond that the API returns `429`. The client IP is the direct peer unless `FORWARDED_ALLOW_IPS` names a proxy whose `X-Forwarded-For` is trusted |
-| Request body limit | 1 MiB for general requests; `POST /api/chat/send` allows more for signed-in accounts, and `POST /api/documents/upload`, `POST /api/skills/upload`, and `POST /api/skills/upload-folder` allow more for admins. Larger bodies get `413` `{"detail": "請求內容超過大小上限"}`; see [Large request bodies](#large-request-bodies) |
+| Request body limit | 1 MiB for general requests; sending a message and the three upload endpoints allow more, see [Large request bodies](#large-request-bodies). Larger bodies get `413` `{"detail": "請求內容超過大小上限"}` |
 
 ### Permission levels
 
 | Level | Requirement | Otherwise |
 |---|---|---|
 | Public | No token needed | — |
-| Signed in | A valid, unrevoked access token whose session is still active and whose account still exists and is active, issued after the account's current `tokens_valid_after` | `401` |
+| Signed in | A valid, unrevoked access token whose session is still active and whose account still exists and is active, issued no earlier than the account's current `tokens_valid_after` | `401` |
 | Admin | The account's `is_admin` is `true` in the database | `403` (`{"detail": "需要管理員權限"}`, "admin permission required") |
 
 > [!NOTE]
-> Every request loads the account named by the token's `sub` from the database: once an account is deleted or deactivated, its issued access tokens stop working immediately, and `is_admin` and the role also come from the database, so admin changes apply on the next request. Tokens issued before the account's `tokens_valid_after` get `401`: it equals the creation time when the account is created (so an old token cannot map to a new account that reuses a deleted account's id) and is set to the current time on a password change (see [Token model](api/auth_en.md#token-model)).
-
-API messages are in Traditional Chinese; the English glosses in this document are for reference only.
+> Every request loads the account named by the token's `sub` from the database, and `is_admin` and the role also come from the database:
+>
+> - Once an account is deleted or deactivated, its issued access tokens stop working immediately. Admin changes apply on the next request.
+> - `tokens_valid_after` equals the creation time when the account is created, so an old token cannot map to a new account that reuses a deleted account's id. A password change sets it to the current time; see [Token model](api/auth_en.md#token-model).
 
 ### Large request bodies
 
-`POST /api/chat/send`, `POST /api/documents/upload`, `POST /api/skills/upload`, and `POST /api/skills/upload-folder` accept bodies larger than 1 MiB; the limit of each path is in [configuration reference: resource limits](configuration_en.md#resource-limits). Before it reads the body of these four paths, the backend looks up the access token's account and its current permissions in the database; when the check fails, it responds without reading the body.
+`POST /api/chat/send`, `POST /api/documents/upload`, `POST /api/skills/upload`, and `POST /api/skills/upload-folder` accept bodies larger than 1 MiB; the limit of each path is in [configuration reference: resource limits](configuration_en.md#resource-limits). The backend first looks up the access token's account and its current permissions in the database and reads the body only when the check passes; otherwise it responds right away.
 
 | Status | When |
 |---|---|
@@ -60,7 +63,13 @@ API messages are in Traditional Chinese; the English glosses in this document ar
 | `403` | `需要管理員權限`: the account is not currently an admin (the three upload endpoints) |
 | `408` | `上傳時間過長，請檢查網路後再試` ("the upload took too long; check your network and try again"): the body did not arrive in time. The limit is 60 seconds plus 1 second per 32 KiB of `Content-Length`; without `Content-Length` it is calculated from the path's limit |
 | `413` | `請求內容超過大小上限` ("the request body exceeds the size limit"): the body is over its limit, more data arrives than `Content-Length` states, or `Content-Length` is not a valid number (applies to every path) |
-| `429` | `同時傳送的大型內容過多，請稍後再試` ("too much large content is being sent at once; try again later") with `Retry-After: 5` (`POST /api/chat/send` only): the message bodies being processed may total at most 64 MiB per account and 512 MiB for the whole site (messages estimated at 1 MiB or less are exempt from the site-wide limit), and are released when the response ends. The size is estimated as the byte count plus 128 bytes for each `,`, `[`, and `{`; a single message estimated at more than 64 MiB gets `413` |
+| `429` | `同時傳送的大型內容過多，請稍後再試` ("too much large content is being sent at once; try again later") with `Retry-After: 5`: the message bodies being processed are over the totals below (`POST /api/chat/send` only) |
+
+The message bodies being processed may total at most 64 MiB per account and 512 MiB for the whole site, and are released when the response ends:
+
+- The size is estimated as the byte count plus 128 bytes for each `,`, `[`, and `{`.
+- Messages estimated at 1 MiB or less are exempt from the site-wide limit.
+- A single message estimated at more than 64 MiB gets `413`.
 
 ### Endpoint overview
 
@@ -79,6 +88,9 @@ API messages are in Traditional Chinese; the English glosses in this document ar
 | POST | `/api/auth/logout` | Access token (signature only) | Sign out and revoke tokens |
 | POST | `/api/auth/validate-token` | Signed in | Check that the access token is valid |
 | POST | `/api/chat/send` | Signed in | Send a message; the reply streams over SSE |
+| GET | `/api/chat/generations` | Signed in | Answers being generated for you |
+| GET | `/api/chat/conversations/{conversation_id}/generation` | Signed in (owner only) | Attach to an answer being generated (SSE stream) |
+| POST | `/api/chat/conversations/{conversation_id}/generation/stop` | Signed in (owner only) | Stop an answer being generated |
 | GET | `/api/chat/models` | Signed in | The caller's API connections and models |
 | GET | `/api/chat/tools` | Signed in | Tool definitions currently available to the agent |
 | POST | `/api/chat/approvals/{approval_id}` | Signed in (asking user only) | Approve or deny a pending tool call |
@@ -172,12 +184,11 @@ API messages are in Traditional Chinese; the English glosses in this document ar
 | GET | `/` | Public | Liveness message |
 | GET | `/health` | Public | Health check |
 
-> [!NOTE]
-> `GET /api/external-tags`, which needed no sign-in, and the demo WebSocket `/api/chat/ws/{user_id}` have been removed (the frontend used neither): use `GET /api/chat/models` for model lists and the [SSE stream of `POST /api/chat/send`](api/chat_en.md#post-apichatsend) for chat.
-
 ### Removed endpoints
 
-`GET /api/tags` has been removed: it only returned the system model list configured in `.env`, and `.env` no longer configures any provider. See [`GET /api/chat/models`](api/chat_en.md#get-apichatmodels) for the models an account can use and [System models](api/admin_en.md#system-models) for the models used by document summaries and PDF OCR.
+- **`GET /api/tags`**: it only returned the system model list configured in `.env`, and `.env` no longer configures any provider. See [`GET /api/chat/models`](api/chat_en.md#get-apichatmodels) for the models an account can use and [System models](api/admin_en.md#system-models) for the models used by document summaries and PDF OCR.
+- **`GET /api/external-tags`** (no sign-in, not used by the frontend): use `GET /api/chat/models` for model lists.
+- **WebSocket `/api/chat/ws/{user_id}`** (a demo, not used by the frontend): use the [SSE stream of `POST /api/chat/send`](api/chat_en.md#post-apichatsend) for chat.
 
 ## Health checks
 
@@ -187,8 +198,6 @@ API messages are in Traditional Chinese; the English glosses in this document ar
 | GET | `/health` | `{"status": "healthy", "security_log": "ok"}` |
 
 `security_log` is `failing` while the security log cannot be written; the status code stays `200` and `status` stays `healthy`.
-
-The interactive docs `/docs` and `/redoc` and the OpenAPI document `/openapi.json` are served only with `ENABLE_API_DOCS=true` (no sign-in needed); with `false` all three return `404`.
 
 ## Error handling
 
@@ -202,7 +211,7 @@ Most error responses are JSON with the message in the `detail` field:
 
 The exception is the rate limit's `429`: it is the plain text `Rate limit exceeded. Please try again later.` and has no `detail`.
 
-For field validation failures (`422`), `detail` is an array of errors, each with only `type`, `loc`, and `msg` and without the submitted content; at most 20 are listed and `msg` is at most 500 characters (when sending a chat message, the frontend shows each item's `msg`, for example an oversized attachment):
+For field validation failures (`422`), `detail` is an array of at most 20 errors. Each has only `type`, `loc`, and `msg` (at most 500 characters), without the submitted content. When sending a chat message fails, the frontend shows each item's `msg`, for example for an oversized attachment:
 
 ```json
 {"detail": [{"type": "missing", "loc": ["body", "content"], "msg": "Field required"}]}
@@ -210,53 +219,87 @@ For field validation failures (`422`), `detail` is an array of errors, each with
 
 ### Error codes
 
-Unexpected server exceptions **never** return exception messages or stack traces (CWE-209 / CWE-497). Depending on how the endpoint handles them, the client gets one of three responses:
+Unexpected server exceptions **never** return exception messages or stack traces (CWE-209 / CWE-497); the full exception goes to the server log only. Depending on the endpoint, the client gets one of three responses:
 
-1. **With an error code**: most endpoints catch the exception and generate a random 12-character error code, and the full exception goes to the server log under that code. These error responses have no separate `error_id` field; the code is embedded in the `detail` string, and the status depends on the endpoint (for example `500` for [`POST /api/api-tools/parse-spec`](api/api-tools_en.md#post-apiapi-toolsparse-spec) and `400` for [`POST /api/mcp/servers/{server_id}/discover`](api/mcp_en.md#post-apimcpserversserver_iddiscover)):
+1. **With an error code**: most endpoints return a random 12-character error code that you can look up in the log. The code is embedded in the `detail` string, with no separate `error_id` field. The status depends on the endpoint, for example `500` for [`POST /api/api-tools/parse-spec`](api/api-tools_en.md#post-apiapi-toolsparse-spec) and `400` for [`POST /api/mcp/servers/{server_id}/discover`](api/mcp_en.md#post-apimcpserversserver_iddiscover):
 
    ```json
    {"detail": "伺服器內部錯誤，請聯絡系統管理員並提供錯誤代碼（錯誤代碼：9f2c71a4b8de）"}
    ```
 
-2. **A fixed message without a code**: some `500`s return only a fixed message, such as `註冊失敗: 內部錯誤，請聯絡系統管理員` from registration, `索引重建失敗: 內部錯誤，請聯絡系統管理員` from [`POST /api/documents/rebuild-index`](api/documents_en.md#post-apidocumentsrebuild-index), and `重建失敗: 內部錯誤，請聯絡系統管理員` from `POST /api/admin/vector-store/reindex` ("registration / index rebuild / rebuild failed: internal error, contact the administrator"); the full exception is still logged, but there is no code to look it up by.
-3. **`UnhandledErrorMiddleware`**: an exception the endpoint does not catch is logged here and answered with `500`, carrying `detail` (with the error code), `error_id`, and `request_id` (for example when removing a deleted document from the indexes fails in [`DELETE /api/documents/{document_id}`](api/documents_en.md#delete-apidocumentsdocument_id)).
+2. **A fixed message without a code**: some `500`s return only a fixed message, and the log has no code to look it up by, for example:
+   - Registration: `註冊失敗: 內部錯誤，請聯絡系統管理員` ("registration failed: internal error, contact the administrator")
+   - [`POST /api/documents/rebuild-index`](api/documents_en.md#post-apidocumentsrebuild-index): `索引重建失敗: 內部錯誤，請聯絡系統管理員` ("index rebuild failed: …")
+   - `POST /api/admin/vector-store/reindex`: `重建失敗: 內部錯誤，請聯絡系統管理員` ("rebuild failed: …")
+3. **`UnhandledErrorMiddleware`**: an exception the endpoint does not catch returns `500` with `detail` (including the error code), `error_id`, and `request_id`, for example when [`DELETE /api/documents/{document_id}`](api/documents_en.md#delete-apidocumentsdocument_id) fails to remove the document from the indexes.
 
-The `error_id` field appears only in the third kind of response above, the chat stream's `error` event (see [`POST /api/chat/send`](api/chat_en.md#post-apichatsend)), the `partial` response of [`GET /api/chat/tools`](api/chat_en.md#get-apichattools), and tool results (the `result` of [`POST /api/api-tools/{tool_id}/test`](api/api-tools_en.md#post-apiapi-toolstool_idtest) and [`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp_en.md#post-apimcpserversserver_idtoolstool_nametest), and the tool results the agent receives), with the same value as the code in the message.
+The `error_id` field has the same value as the code in the message and appears only in:
 
-Responses carry an `X-Request-ID` header, and the chat stream's `error` event and the tool list's `partial` response also include the same `request_id`. The rate limit's `429` and CORS preflight responses have no `X-Request-ID`: middleware further out produces them, so they never pass through the one that adds the header. Once the error code leads you to a log line, search for the request ID in that line's brackets to see the request's access entry and its model and tool calls (see [Architecture: logging](architecture_en.md#logging-and-request-tracing)).
+- The third kind of response above
+- The chat stream's `error` event (see [`POST /api/chat/send`](api/chat_en.md#post-apichatsend))
+- The `partial` response of [`GET /api/chat/tools`](api/chat_en.md#get-apichattools)
+- Tool results: the `result` of [`POST /api/api-tools/{tool_id}/test`](api/api-tools_en.md#post-apiapi-toolstool_idtest) and [`POST /api/mcp/servers/{server_id}/tools/{tool_name}/test`](api/mcp_en.md#post-apimcpserversserver_idtoolstool_nametest), and the tool results the agent receives
 
-Validation errors that only describe the user's own input (such as an invalid OpenAPI spec) return an actionable message instead. SSRF rejection reasons can contain intranet IPs resolved on the server or redirect targets, so `parse-spec`, custom API tools, and `web_fetch` only report "SSRF 防護拒絕連線" (connection rejected by the SSRF guard) with an error code, and the full reason goes to the server log.
+Responses carry an `X-Request-ID` header, and the chat stream's `error` event and the tool list's `partial` response also include the same `request_id`. The rate limit's `429` and CORS preflight responses come from middleware further out and lack this header. Once the error code leads you to a log line, search for the request ID in that line's brackets to see the request's access entry and its model and tool calls (see [Architecture: logging](architecture_en.md#logging-and-request-tracing)).
+
+Validation errors that only describe the user's own input (such as an invalid OpenAPI spec) return an actionable message. SSRF rejection reasons can contain intranet IPs resolved on the server or redirect targets, so `parse-spec`, custom API tools, and `web_fetch` only report "SSRF 防護拒絕連線" (connection rejected by the SSRF guard) with an error code, and the full reason goes to the server log only.
 
 ### Common status codes
 
 | Status | Meaning |
 |---|---|
-| `400` | Bad request content: duplicate names, spec parsing failures (including YAML aliases) or specs over a limit, URLs rejected by SSRF validation, password rules not met, unsupported model, 20 personal API connections already in place, or `••••••••` sent back when updating a tool or MCP server although there is no stored value or the tool's target host changed |
-| `401` | Missing or invalid access token (`Not authenticated`, `認證權杖無效：驗證失敗` "token verification failed", `權杖已被撤銷` "token revoked", or `需要有效的登入` for large requests; a deleted or deactivated account, or a token issued before a password change, also gets `認證權杖無效：驗證失敗`, and an ended session gets `權杖已被撤銷`) or a failed sign-in |
+| `400` | Bad request content: duplicate names, spec parsing failures (including YAML aliases) or specs over a limit, URLs rejected by SSRF validation, password rules not met, unsupported model, or 20 personal API connections already in place |
+| `400` | `••••••••` sent back when updating a tool or MCP server although there is no stored value or the tool's target host changed |
+| `401` | `Not authenticated`: no access token |
+| `401` | `認證權杖無效：驗證失敗` ("token verification failed"): an invalid access token, a deleted or deactivated account, or a token issued before a password change |
+| `401` | `權杖已被撤銷` ("token revoked"): a revoked token or an ended session |
+| `401` | `需要有效的登入` ("a valid sign-in is required"): a large request with no access token or an invalid one |
+| `401` | `使用者名稱或密碼錯誤` ("wrong username or password"): failed sign-in |
 | `403` | Insufficient permission (`需要管理員權限`), a registration request with `ALLOW_REGISTRATION=false` (`目前不開放註冊，請聯絡管理員建立帳號`), or an invalid preview link for a web page file |
 | `404` | The resource (conversation, document, tool, MCP server, user, pending tool call) does not exist, or `/docs`, `/redoc`, and `/openapi.json` with `ENABLE_API_DOCS=false` |
 | `408` | The body of a large request did not arrive in time (see [Large request bodies](#large-request-bodies)) |
 | `409` | Conflict with the current state: the conversation is generating an answer, the message to retry already has a follow-up, a skill with the same name exists, the skill is being updated, the index is being rebuilt or backfilled, or the MCP server's settings changed while the request was processed |
 | `413` | The request body exceeds its limit, or the user's storage is full (`儲存空間已達上限，請刪除部分對話或對話檔案後再試`, "storage is full; delete some conversations or conversation files and try again") |
 | `422` | Field validation failed (including length, count, and size limits) |
-| `429` | Rate limit exceeded (the response is the plain text `Rate limit exceeded. Please try again later.` with `Retry-After: 60`); logins paused after too many wrong passwords (`登入失敗次數過多，請稍後再試`, with `Retry-After` set to the remaining seconds; this applies during the pause even with the right password) or password and email changes paused for the same reason (`密碼錯誤次數過多，請稍後再試`); too many registrations or email changes (`嘗試次數過多，請稍後再試`); too many large messages at once; the same user already has 2 answers being generated, the same answer is already being followed in 10 tabs, too many files are waiting to be processed for a preview, or 2 API connection tests or model queries are already running |
-| `500` | Unexpected exception: an error code in `detail`, or a fixed message (see "Error codes") |
+| `429` | Rate limit exceeded: the plain text `Rate limit exceeded. Please try again later.` with `Retry-After: 60` |
+| `429` | `登入失敗次數過多，請稍後再試`: logins are paused after too many wrong passwords, with `Retry-After` set to the remaining seconds; this applies during the pause even with the right password |
+| `429` | `密碼錯誤次數過多，請稍後再試`: password and email changes are paused for the same reason |
+| `429` | `嘗試次數過多，請稍後再試`: too many registrations or email changes |
+| `429` | Too much at once: too many large messages being sent, 2 answers already being generated for the same user, the same answer already followed in 10 tabs, too many files waiting to be processed for a preview, or 2 API connection tests or model queries already running |
+| `500` | Unexpected exception: an error code in `detail`, or a fixed message (see [Error codes](#error-codes)) |
 | `503` | `POST /api/auth/refresh` cannot issue new tokens right now (`伺服器暫時無法更新登入狀態，請稍後再試`, "the server cannot refresh the sign-in right now; try again later"); the sign-in state is unchanged and the request can be retried |
 
-Custom API tool results (from the [`POST /api/api-tools/{tool_id}/test`](api/api-tools_en.md#post-apiapi-toolstool_idtest) test endpoint and the agent's tool results) carry their own `status_code` field: once the request is sent, it is the upstream status; when the backend stops the call itself, `error` is included and the status is `400` (invalid parameters), `403` (SSRF rejection), `500` (unexpected exception), `502` (upstream response over 1 MiB, or no OAuth2 access token could be obtained), or `504` (the tool's overall deadline passed). These are not HTTP statuses of the API itself; the test endpoint still returns `200`.
+Custom API tool results (from [`POST /api/api-tools/{tool_id}/test`](api/api-tools_en.md#post-apiapi-toolstool_idtest) and the agent's tool results) carry their own `status_code` field. It is not an HTTP status of the API itself; the test endpoint still returns `200`. Once the request is sent, it is the upstream status; when the backend stops the call itself, `error` is included and the status is:
+
+- `400`: invalid parameters
+- `403`: SSRF rejection
+- `500`: unexpected exception
+- `502`: upstream response over 1 MiB, or no OAuth2 access token could be obtained
+- `504`: the tool's overall deadline passed
 
 ### Security response headers
 
-Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: geolocation=(), microphone=(), camera=()`, and `Cache-Control: no-store` (unless the endpoint sets its own), and there is no `Server` header.
+Responses carry these headers, and no `Server` header:
 
-The middleware runs from outside in as SecurityHeaders → CORS → RateLimit → AccessLog (adds `X-Request-ID`) → UnhandledError → BodyLimit, so every response carries the headers above, including the rate limit's `429`, a `413` for an oversized body, CORS preflight (`OPTIONS`) responses, and the `500` for an uncaught exception.
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY` (left out when the response's CSP contains `frame-ancestors`, currently only the [isolated preview of web page files](api/chat_en.md#get-apichatfilesfile_idview))
+- `X-XSS-Protection: 1; mode=block`
+- `Referrer-Policy: strict-origin-when-cross-origin` (unless the endpoint sets its own)
+- `Permissions-Policy: geolocation=(), microphone=(), camera=()`
+- `Cache-Control: no-store` (unless the endpoint sets its own)
+
+The middleware runs from outside in as SecurityHeaders → CORS → RateLimit → AccessLog (adds `X-Request-ID`) → UnhandledError → BodyLimit, so the rate limit's `429`, a `413` for an oversized body, CORS preflight (`OPTIONS`) responses, and the `500` for an uncaught exception carry the security headers too.
 
 ## Known limitations
 
-The current state, worth knowing when integrating:
-
-- `expires_in` in token responses is always `1800`, regardless of `ACCESS_TOKEN_EXPIRE_MINUTES`.
-- Rate limit counters, login throttling counts and pauses, registration, email change, and letter counts, letters waiting to be sent, per-user concurrent streams, and pending tool approvals live in one backend process's memory; they are not shared across processes or hosts and are cleared on restart (which also lifts any login pause). Rate limiting tracks at most 10,000 source IPs and evicts the least recently active first; login throttling also has a limit on tracked records, and when it is full only expired records are removed, counts and pauses still in effect are kept, and new identifiers or addresses are not recorded (see [login throttling](api/auth_en.md#post-apiauthlogin)).
-- Rate limiting, login throttling, and registration counts all work per source IP: without `FORWARDED_ALLOW_IPS`, every user who connects through the Vite dev proxy or a reverse proxy shares one source IP, so they share the rate limit and the registration allowance, and their failed logins add up toward the per-address threshold; once it is reached, every login through that proxy is paused.
-- Conversations, attachments, and conversation files are never purged automatically: once a user's messages, answers, research steps, attachments, and conversation files total 200 MiB, they must delete conversations or conversation files before they can send questions again or have the research assistant create files.
-- Attachments sent with 8.3.0 or earlier are still stored as base64 in their messages; they display and carry into the history as usual, but they are not in the conversation file list and the research assistant cannot edit them.
+- **`expires_in`**: always `1800` in token responses, regardless of `ACCESS_TOKEN_EXPIRE_MINUTES`.
+- **State kept in memory**: the following lives in one backend process's memory, is not shared across processes or hosts, and is cleared on restart (which also lifts any login pause):
+  - Rate limit counters: at most 10,000 source IPs are tracked, and the least recently active are evicted first.
+  - Login throttling counts and pauses: tracked records are limited too; see [login throttling](api/auth_en.md#post-apiauthlogin) for what happens when the limit is reached.
+  - Registration, email change, and letter counts, and letters waiting to be sent.
+  - Per-user concurrent streams and pending tool approvals.
+- **One source IP behind a proxy**: rate limiting, login throttling, and registration counts all work per source IP. Without `FORWARDED_ALLOW_IPS`, every user who connects through the Vite dev proxy or a reverse proxy shares one source IP:
+  - They share the rate limit and the registration allowance.
+  - Their failed logins add up toward the per-address threshold; once it is reached, every login through that proxy is paused.
+- **No automatic cleanup of stored data**: once a user's messages, answers, research steps, attachments, and conversation files total 200 MiB, they must delete conversations or conversation files before they can send questions again or have the research assistant create files.
+- **Attachments sent with 8.3.0 or earlier**: still stored as base64 in their messages; they display and carry into the history as usual, but they are not in the conversation file list and the research assistant cannot edit them.

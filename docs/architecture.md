@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **2026.12.2** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> AskMiao **2026.12.2** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構、部署與維運。子系統的細節見 [文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)，設計取捨見 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -15,7 +15,13 @@
 
 ## 系統總覽
 
-AskMiao 採前後端分離架構。前端以 React 19、TypeScript 7 與 Vite 8 建構（Bun 管理套件）；後端以 FastAPI 提供 REST API 與 SSE 串流，SQLAlchemy 連接 SQLite 或 PostgreSQL。向量索引（FAISS）與關鍵字索引（Whoosh BM25）存在本機檔案，片段的權威資料與權杖撤銷名單存在資料庫；速率限制與登入失敗計數、同時串流數、待核准的工具呼叫與統計快取都在後端行程的記憶體中，沒有 Redis 等外部依賴。
+AskMiao 採前後端分離架構：
+
+- **前端**：React 19、TypeScript 7 與 Vite 8，以 Bun 管理套件。
+- **後端**：FastAPI 提供 REST API 與 SSE 串流，SQLAlchemy 連接 SQLite 或 PostgreSQL。
+- **資料庫**：片段的權威資料與權杖撤銷名單。
+- **本機檔案**：向量索引（FAISS）與關鍵字索引（Whoosh BM25）。
+- **後端行程的記憶體**：速率限制與登入失敗計數、同時串流數、待核准的工具呼叫與統計快取，沒有 Redis 等外部依賴。
 
 ```mermaid
 flowchart TB
@@ -151,6 +157,8 @@ AskMiao/
 │   │   │   ├── web_pages.py            # 網頁讀取與相關段落
 │   │   │   ├── tool_approval.py        # 有副作用工具的對話內核准
 │   │   │   ├── pipeline.py             # 切塊與 Agent 串流管線
+│   │   │   ├── types.py                # 片段的型別與檢索文字（檔名、章節與內容）
+│   │   │   ├── dates.py                # 比對同一天的西元與民國年寫法
 │   │   │   ├── tokenizers.py           # jieba 斷詞與斷詞簽章
 │   │   │   ├── evaluator.py            # 檢索評估（hit@k、MRR、反例拒絕率）
 │   │   │   ├── answer_evaluator.py     # 答案層級評估
@@ -159,9 +167,11 @@ AskMiao/
 │   │   │   └── retrievers/hybrid.py    # RRF 融合、精確比對、重排與相關性門檻
 │   │   ├── services/
 │   │   │   ├── chat_service.py         # 對話與訊息的儲存
+│   │   │   ├── chat_generations.py     # 正在產生的回答：事件紀錄、接回串流與停止
 │   │   │   ├── agent_instructions.py   # 組織與個人的長期指示
 │   │   │   ├── document_processor.py   # 文件擷取與 AI 摘要（PDF 擷取在 pdf_service.py）
 │   │   │   ├── parse_sandbox.py        # 在限時、限記憶體、限制檔案存取的獨立行程中解析文件與 OpenAPI 規格，處理過檔案的行程不給其他使用者用
+│   │   │   ├── sections.py             # Markdown 標題與法規編、章、節、條的章節路徑
 │   │   │   ├── structured_data/        # JSON、YAML、CSV、XLSX 解析成結構化記錄
 │   │   │   ├── image_files.py          # 圖片格式與尺寸檢查、轉 PNG（OCR 與預覽共用）
 │   │   │   ├── document_removal.py     # 刪除文件的資料列、上傳檔、片段與向量
@@ -225,10 +235,10 @@ AskMiao/
 │   ├── upgrading.md、upgrading-legacy.md  # 升級指南（8.0.0 以後、更早的版本）
 │   └── adr/                            # 架構決策紀錄
 ├── .github/
-│   ├── workflows/ci.yml                # 後端測試、前端檢查與建置、Docker 映像建置
+│   ├── workflows/ci.yml                # 後端測試、前端檢查與建置、Docker 映像建置與容器檢查
 │   ├── workflows/release.yml           # 推送 vX.Y.Z 標籤後先跑 CI，通過才建立 GitHub Release
 │   ├── workflows/deploy-pages.yml      # 把 site/ 部署到 GitHub Pages
-│   ├── scripts/                        # release_notes.py（從 CHANGELOG 取發行說明）、stamp_site.py（介紹頁蓋上版本資訊，影片觀看頁產生影片結構化資料）
+│   ├── scripts/                        # release_notes.py（從 CHANGELOG 取發行說明）、stamp_site.py（介紹頁蓋上版本資訊，影片觀看頁產生影片結構化資料）、check_containers.sh 與 check_parsing.py（CI 檢查容器權限與解析隔離）
 │   └── ISSUE_TEMPLATE/ 等              # Issue 範本、PR 範本、貢獻指南、安全政策、行為準則、無障礙聲明
 ├── llms.txt                            # 給 AI Agent 的專案導覽
 ├── CHANGELOG.md                        # 版本變更紀錄
@@ -268,9 +278,9 @@ sequenceDiagram
     Life->>RAG: 開始接受連線後，在背景補建未完成索引的文件（index_unprocessed_documents，PDF 可能呼叫 OCR 系統模型）
 ```
 
-補建在背景進行，後端不等它完成就開始提供服務，這些文件在補建完成前查不到。同一份文件連續 3 次（`MAX_STARTUP_INDEX_ATTEMPTS`）在補建時遇到服務中斷，之後啟動就不再自動重試，可以用「重建索引」再試一次。
+後端不等背景補建完成就開始提供服務，補建中的文件在完成前查不到。補建時服務連續中斷 3 次（`MAX_STARTUP_INDEX_ATTEMPTS`）的文件不再自動重試，處理方式見 [文件處理與檢索：啟動時校正](retrieval.md#啟動時校正)。
 
-關閉時，進行中的請求最多再等 5 秒（`SHUTDOWN_GRACE_SECONDS`），接著取消背景的補建、停止正在產生的回答與上傳檔監看，並寫出還沒寫出的安全事件彙總。
+關閉時，進行中的請求最多再等 5 秒（`SHUTDOWN_GRACE_SECONDS`），接著取消背景補建、停止正在產生的回答與上傳檔監看，並寫出尚未寫出的安全事件彙總。
 
 啟動失敗的常見原因：
 
@@ -428,17 +438,54 @@ erDiagram
     }
 ```
 
-- **`rag_chunks` 是片段的權威來源**：`id` 就是 chunk_id，FAISS 與 BM25 都以它為鍵。`chunk_metadata` 保存 `source`、`document_id`、`chunk_index`、`original_filename`、`content_type`，Q&A 片段另有 `question`，結構化記錄另有 `record_index`、`part`、`part_count`，以及視來源而定的 `label`、`links`、`group`、`sheet`、`row`（見 [文件處理與檢索：結構化資料](retrieval.md#結構化資料)）。
-- **`messages.context_used`**：助理訊息存 `sources`、`sources_detail`、`research_trace` 與 `files`（這次回答建立、修改、刪除的對話檔案）；使用者訊息存 `attachments`。圖片附件保留 base64 的 `data_url`；其他附件的原始檔存成對話檔案，這裡只留 `file_id`，不再存 base64。附件抽出的文字最多 50,000 字元存入該附件的 `content`，供之後的提問帶入前文。`/api/chat` 的回應只提供解析後的欄位，`context_used` 一律為 `null`。
-- **`conversation_files`**：對話中的檔案，包括使用者上傳的文件類附件（`origin=user`）與研究助理建立或修改的檔案（`origin=assistant`），內容存在 `data` 欄位，只在下載或讀取時載入。修改一律另存新版本：`parent_id` 指向修改來源，`root_id` 指向同一系列的第一版，`version` 依系列遞增。每位使用者所有訊息的內容與 `context_used`（提問、回答、研究歷程與附件）加上對話檔案，合計上限 200 MiB。刪除對話（含管理員刪除對話或使用者）時一併刪除，見 [對話檔案](agent.md#對話檔案)。
+- **`rag_chunks` 是片段的權威來源**：`id` 就是 chunk_id，FAISS 與 BM25 都以它為鍵。
+- **`rag_chunks.chunk_metadata`**：
+  - 所有片段都有 `source`、`document_id`、`chunk_index`、`original_filename`、`content_type`；章節標題底下的片段另有 `section`，逐頁切塊的 PDF 另有 `page`，Q&A 片段另有 `question`。
+  - 結構化記錄另有 `record_index`、`part`、`part_count`，以及視來源而定的 `label`、`links`、`group`、`sheet`、`row`，見 [文件處理與檢索：結構化資料](retrieval.md#結構化資料)。
+- **`messages.context_used`**：`/api/chat` 的回應只提供解析後的欄位，`context_used` 固定為 `null`。
+  - 助理訊息存 `sources`、`sources_detail`、`research_trace`、`plan`、`files`（這次回答建立、修改、刪除的對話檔案）、`truncated`、`incomplete` 與 `error_id`。
+  - 使用者訊息存 `attachments`。圖片附件保留 base64 的 `data_url`；其他附件的原始檔存成對話檔案，這裡只留 `file_id`。附件抽出的文字最多 50,000 字元存入該附件的 `content`，供之後的提問帶入前文。
+- **`conversation_files`**：對話中的檔案。使用者上傳的文件類附件為 `origin=user`，研究助理建立或修改的檔案為 `origin=assistant`。
+  - 內容存在 `data` 欄位，只在下載或讀取時載入。
+  - 修改時另存新版本：`parent_id` 指向修改來源，`root_id` 指向同一系列的第一版，`version` 依系列遞增。
+  - 刪除對話（含管理員刪除對話或使用者）時一併刪除，格式與單檔上限見 [對話檔案](agent.md#對話檔案)。
+  - 每位使用者的訊息（含 `context_used`）與對話檔案合計上限 200 MiB，見 [串流與儲存](agent.md#串流與儲存)。
 - **`requires_approval`**：自訂 API 工具與 MCP 伺服器的呼叫前核准旗標，見 [研究 Agent 與工具：外部工具與 MCP](agent.md#外部工具與-mcp)。
-- **`users.tokens_valid_after`**：簽發時間早於此時刻的存取與重新整理權杖一律無效。建立帳號時等於 `created_at`（帳號刪除後 id 被重用時，舊權杖不會對應到新帳號），變更密碼或管理員重設密碼時更新為當下；權杖以 `epoch` 記下簽發時的值，和目前的值不同時也無效，見 [認證與安全設計：認證與授權](security-design.md#認證與授權)。
-- **工具憑證欄位**：`custom_api_tools` 的 `headers`、`auth_config` 與 `mcp_servers` 的 `env_vars`、`headers`、`oauth_config`、`oauth_tokens` 以 `TOOL_SECRETS_KEY`（Fernet）加密後存放，內容以 `fernet:` 開頭，見 [研究 Agent 與工具：外部工具與 MCP](agent.md#外部工具與-mcp)；LLM API 連線的金鑰（`llm_connections.api_key`）也以同一把金鑰加密。
-- **LLM API 連線與系統模型**：`llm_connections.owner_id` 有值時是該使用者的個人連線，空值時是管理員建立的共用連線（`allowed_user_ids` 限定可使用的帳號，空值為所有人）；`system_models` 為文件摘要（`document_summary`）與 PDF OCR（`pdf_ocr`）各指定一條共用連線中的模型與思考程度。
+- **`users.tokens_valid_after`**：簽發時間早於此時刻的存取與重新整理權杖無效。建立帳號時等於 `created_at`，變更密碼或管理員重設密碼時更新為當下。權杖中 `epoch` 的比對見 [認證與安全設計：認證與授權](security-design.md#認證與授權)。
+- **工具憑證欄位**：`custom_api_tools` 的 `headers`、`auth_config` 與 `mcp_servers` 的 `env_vars`、`headers`、`oauth_config`、`oauth_tokens` 以 `TOOL_SECRETS_KEY`（Fernet）加密存放，內容以 `fernet:` 開頭；LLM API 連線的金鑰（`llm_connections.api_key`）用同一把金鑰加密。
+- **`llm_connections`**：`owner_id` 有值時是該使用者的個人連線，空值時是管理員建立的共用連線。`allowed_user_ids` 限定可使用共用連線的帳號，空值為所有人。
+- **`system_models`**：為文件摘要（`document_summary`）與 PDF OCR（`pdf_ocr`）各指定一條共用連線中的模型與思考程度。
 - **`agent_skills`**：只存技能的中繼資料與設定，檔案在 `SKILLS_DIR`，資料庫沒有副本。
-- **資料庫以外的檔案**：`backend/data/`（`faiss_index.bin`、`index_metadata.json`、`bm25_index/`、`uploads/`、`jieba_cache/`，以及設定 `RERANKER_OPENVINO_DEVICE` 時重排模型的編譯快取 `openvino_cache/`）、`SKILLS_DIR`（Agent Skills 的檔案，範本值 `data/skills`）、`backend/keys/`（JWT 金鑰對）、`backend/mcp_filesystem_sandbox/`（檔案系統 MCP 範本的根目錄）與 `backend/logs/`（日誌，位置由 `LOG_DIR` 決定）。
 
-資料表在後端啟動時以 SQLAlchemy `create_all` 建立，接著由 `upgrade_schema()` 為既有資料表補上後來新增的欄位並回填（目前為兩個 `requires_approval`：API 工具依方法回填，`GET`、`HEAD`、`OPTIONS` 以外為 `true`；MCP 伺服器一律為 `true`；`custom_api_tools.body_content_type`，以 `application/json` 回填；`custom_api_tools` 的 `param_styles`、`workflow_definition`，`mcp_servers` 的 `discovered_resources`、`discovered_prompts`、`protocol_version`、`oauth_config`、`oauth_tokens` 與 `agent_skills` 的 `allow_scripts`、`allowed_user_ids`、`preapprove_tools`；`system_models.reasoning_effort`，以 `none` 回填；`users.tokens_valid_after`，以 `created_at` 回填；`users.email_verified_at` 與 `revoked_tokens.revoked_at`，留空；以及 `documents.index_attempts`，以 `0` 回填）。`users.tokens_valid_after` 與兩個 `requires_approval` 為空的資料列，例如回退到舊版期間建立的，每次啟動都會依相同規則補值。`upgrade_schema()` 也在每次啟動時建立不分大小寫的唯一索引 `uq_users_username_lower` 與 `uq_users_email_lower`（已有只差大小寫的帳號時略過，並在警告中列出帳號 id，改名後重新啟動即可建立），刪除擁有者帳號已不存在的個人 LLM API 連線，再把仍以明文存放的工具憑證改為加密（無法解析為 JSON 的值會清空並記下警告）。新建立的 SQLite 資料庫中，`users`、`conversations`、`messages`、`conversation_files`、`documents`、`rag_chunks`、`llm_connections` 與 `agent_instructions` 使用 `AUTOINCREMENT`，刪除後的 id 不會被新資料重用。`backend/init.sql` 是 PostgreSQL 容器的初始化結構，`backend/init-app-role.sh` 接著建立後端連線用的非超級使用者並把資料表交給它擁有（見 [部署與維運](#部署與維運)）。
+資料庫以外的檔案：
+
+| 位置 | 內容 |
+|---|---|
+| `backend/data/` | `faiss_index.bin`、`index_metadata.json`、`bm25_index/`、`uploads/`、`jieba_cache/`；設定 `RERANKER_OPENVINO_DEVICE` 時另有重排模型的編譯快取 `openvino_cache/` |
+| `SKILLS_DIR` | Agent Skills 的檔案，範本值 `data/skills` |
+| `backend/keys/` | JWT 金鑰對 |
+| `backend/mcp_filesystem_sandbox/` | 檔案系統 MCP 範本的根目錄 |
+| `backend/logs/` | 日誌，位置由 `LOG_DIR` 決定 |
+
+後端每次啟動時以 SQLAlchemy `create_all` 建立資料表，再由 `upgrade_schema()` 依序更新既有的資料庫：
+
+1. **補欄位**：補上後來新增的欄位並回填，見下表。`users.tokens_valid_after` 與兩個 `requires_approval` 為空的資料列（例如回退到舊版期間建立的）每次啟動都依相同規則補值。
+2. **不分大小寫的唯一索引**：建立 `uq_users_username_lower` 與 `uq_users_email_lower`。已有只差大小寫的帳號時略過該欄，並在警告中列出帳號 id，改名後重新啟動即可建立。
+3. **清除連線**：刪除擁有者帳號已不存在的個人 LLM API 連線。
+4. **加密憑證**：把仍以明文存放的工具憑證改為加密；無法解析為 JSON 的值會清空並記下警告。
+
+| 後來新增的欄位 | 回填的值 |
+|---|---|
+| `custom_api_tools.requires_approval` | `GET`、`HEAD`、`OPTIONS` 為 `false`，其他方法為 `true` |
+| `mcp_servers.requires_approval` | `true` |
+| `custom_api_tools.body_content_type` | `application/json` |
+| `agent_skills` 的 `allow_scripts`、`preapprove_tools` | `false` |
+| `system_models.reasoning_effort` | `none` |
+| `users.tokens_valid_after` | 該帳號的 `created_at` |
+| `documents.index_attempts` | `0` |
+| `custom_api_tools` 的 `param_styles`、`workflow_definition`，`mcp_servers` 的 `discovered_resources`、`discovered_prompts`、`protocol_version`、`oauth_config`、`oauth_tokens`，`agent_skills.allowed_user_ids`、`users.email_verified_at`、`revoked_tokens.revoked_at` | 留空 |
+
+新建立的 SQLite 資料庫中，`users`、`conversations`、`messages`、`conversation_files`、`documents`、`rag_chunks`、`llm_connections` 與 `agent_instructions` 使用 `AUTOINCREMENT`，刪除後的 id 不會被新資料重用。
 
 ## 前端架構
 
@@ -454,37 +501,65 @@ erDiagram
 | `/tools` | AI 工具：自訂 API 工具、MCP 伺服器與 Agent Skills | 管理員 |
 | `/admin` | 管理後台：統計、使用者、共用 API 連線與系統模型 | 管理員 |
 
-- **路由守衛**：`PrivateRoute` 未登入時導向登入頁；`AdminRoute` 對非管理員顯示「沒有權限」頁面；`PublicRoute` 讓已登入者離開登入頁；註冊頁與確認電子郵件的頁面自己判斷登入狀態。頁面以 `React.lazy` 延遲載入；頁面發生錯誤時顯示可重新載入的說明（`PageError`），檔案預覽與回答的內容出錯時只取代那一塊（`ErrorBoundary`）。
-- **API 用戶端**（`services/api.ts`）：Axios 實例自動附上存取權杖；權杖剩不到 5 分鐘或已過期時先換發，收到 `401` 時換發後重試一次；換發同一時間只送一個請求（重新整理權杖只能用一次），聊天送出的 `fetch` 也共用同一套換發，收到 `401` 時換發後重送一次；登入、註冊與換發端點本身的 `401` 不會觸發換發。換發收到 `401` 時才登出，`429`、`5xx` 與網路錯誤會保留登入狀態；同一個瀏覽器的其他分頁已經換發時，直接改用新的權杖。請求失敗時主控台只記錄狀態碼與錯誤訊息（`utils/secureLogger.ts`），不記錄帶有密碼、API 金鑰與存取權杖的 axios 錯誤物件。
-- **登入狀態**：登入頁依 `GET /api/auth/registration` 決定是否顯示註冊入口（查詢失敗時視為未開放）；變更密碼成功後清除登入狀態並導回登入頁。任一分頁登出、改用其他帳號或變更密碼時，同一個瀏覽器的其他分頁也清除登入狀態並回到登入頁。換發遭拒而結束登入時，前端同樣呼叫登出端點撤銷工作階段；無法向伺服器確認登出時，在登入頁提示登入憑證可能仍然有效。
-- **信中的連結**（`hooks/useEmailLinkToken.ts`）：註冊與確認電子郵件的權杖放在網址的片段（`#token=…`），頁面讀出後立刻從網址清掉，存在這個分頁的 `sessionStorage`，用完或失效時刪除。確認電子郵件要按下按鈕才會送出，只開啟連結不會生效。
-- **SSE**（`services/sse.ts`、`services/chatSession.ts`、`hooks/useChat.ts`）：以 `fetch` 讀取串流，依規格解析事件（可處理跨讀取切段、CRLF 與多行資料）。進行中的回答狀態放在頁面之外的 `chatSession`，切換對話或換頁時串流不中斷；支援停止產生（呼叫停止 API，不是中斷連線）、原地重新產生，以及重新整理或斷線後接回還在後端產生的回答。送出失敗且回應是 `422` 欄位驗證錯誤時，取出每一項的說明顯示（例如附件過大）。
-- **工具核准卡片**（`pages/Chat/ToolApprovalCard`）：收到 `approval_required` 時在該則回答中顯示工具名稱、實際送出的位置（`target`）與每個參數，不放在需要捲動的區域，三者中的控制字元與格式字元（雙向文字控制、零寬字元、Unicode 標籤字元等）都以 `⟦U+…⟧` 標示；卡片也說明「這次提問都允許」對技能腳本、MCP 資源與 MCP 提示詞只限同一個項目，對內文中的網址只限同一個網站；按下核准或拒絕後呼叫 `POST /api/chat/approvals/{approval_id}`；收到 `approval_resolved` 或停止串流時收起。「AI 工具」頁的自訂 API 工具與 MCP 伺服器表單各有要求使用者確認的核取方塊（「AI 呼叫前需使用者在對話中確認」與「AI 呼叫此伺服器的工具前需使用者在對話中確認」），API 工具依 HTTP 方法預設勾選。
-- **Markdown 渲染**（`pages/Chat/MarkdownContent.tsx`、`markdownTree.ts`、`markdownBackground.ts`）：解析成本高的內容交給 Web Worker（`markdownWorker.ts`）處理，畫面不會停住，解析完成前先顯示純文字或上一次的結果；超過 10 秒、巢狀超過 200 層或結果過大時以純文字顯示。背景解析的程式沒有載入時（例如系統剛更新過），提示使用者重新整理頁面。
-- **管理表單**：使用者、API 連線、MCP 伺服器與自訂 API 工具的編輯只送出改過的欄位（`utils/changedFields.js`），兩位管理員同時改不同的欄位不會互相蓋掉。儲存共用連線、技能與使用者的使用名單前先讀取目前的名單，和開啟時不同就不儲存，請管理員重新開啟（`services/accessUpdates.ts`）。
+- **路由守衛**：`PrivateRoute` 未登入時導向登入頁；`AdminRoute` 對非管理員顯示「沒有權限」頁面；`PublicRoute` 讓已登入者離開登入頁；註冊頁與確認電子郵件的頁面自行判斷登入狀態。
+- **頁面載入與錯誤**：頁面以 `React.lazy` 延遲載入。頁面發生錯誤時顯示可重新載入的說明（`PageError`）；檔案預覽與回答的內容出錯時只取代那一塊（`ErrorBoundary`）。
+- **API 用戶端**（`services/api.ts`）：Axios 實例自動附上存取權杖，聊天送出的 `fetch` 共用同一套換發。
+  - 權杖剩不到 5 分鐘或已過期時先換發；收到 `401` 時換發後重試一次。登入、註冊與換發端點本身的 `401` 不觸發換發。
+  - 同一時間只送一個換發請求，因為重新整理權杖只能用一次；同一個瀏覽器的其他分頁已經換發時，直接改用新的權杖。
+  - 換發收到 `401` 時才登出，`429`、`5xx` 與網路錯誤保留登入狀態。
+  - 請求失敗時，主控台只記錄狀態碼與錯誤訊息（`utils/secureLogger.ts`），不記錄帶有密碼、API 金鑰與存取權杖的 axios 錯誤物件。
+- **登入狀態**：
+  - 登入頁依 `GET /api/auth/registration` 決定是否顯示註冊入口，查詢失敗時視為未開放。
+  - 變更密碼成功後清除登入狀態並導回登入頁。任一分頁登出、改用其他帳號或變更密碼時，同一個瀏覽器的其他分頁也清除登入狀態並回到登入頁。
+  - 換發遭拒而結束登入時，前端同樣呼叫登出端點撤銷工作階段；無法向伺服器確認登出時，登入頁提示登入憑證可能仍然有效。
+- **信中的連結**（`hooks/useEmailLinkToken.ts`）：註冊與確認電子郵件的權杖放在網址的片段（`#token=…`）。頁面讀出後立刻從網址清掉，存在這個分頁的 `sessionStorage`，用完或失效時刪除。確認電子郵件要按下按鈕才送出，只開啟連結不會生效。
+- **SSE**（`services/sse.ts`、`services/chatSession.ts`、`hooks/useChat.ts`）：以 `fetch` 讀取串流並依規格解析事件，能處理跨讀取切段、CRLF 與多行資料。
+  - 進行中的回答狀態放在頁面之外的 `chatSession`，切換對話或換頁時串流不中斷。
+  - 支援停止產生（呼叫停止 API，不是中斷連線）、原地重新產生，以及重新整理或斷線後接回還在後端產生的回答，見 [串流與儲存](agent.md#串流與儲存)。
+  - 送出失敗且回應是 `422` 欄位驗證錯誤時，顯示每一項的說明（例如附件過大）。
+- **工具核准卡片**（`pages/Chat/ToolApprovalCard`）：收到 `approval_required` 時在該則回答中顯示，收到 `approval_resolved` 或停止串流時收起。
+  - 工具名稱、實際送出的位置（`target`）與每個參數都不放在需要捲動的區域，其中的控制字元與格式字元（雙向文字控制、零寬字元、Unicode 標籤字元等）以 `⟦U+…⟧` 標示。
+  - 核准流程見 [工具呼叫核准](agent.md#工具呼叫核准)，「這次提問都允許」的範圍見 [核准 API](api/chat.md#post-apichatapprovalsapproval_id)。
+- **核准設定**：「AI 工具」頁的自訂 API 工具表單有「AI 呼叫前需使用者在對話中確認」，依 HTTP 方法預設勾選；MCP 伺服器表單有「AI 呼叫此伺服器的工具前需使用者在對話中確認」。
+- **Markdown 渲染**（`pages/Chat/MarkdownContent.tsx`、`markdownTree.ts`、`markdownBackground.ts`）：
+  - 解析成本高的內容交給 Web Worker（`markdownWorker.ts`），畫面不會停住；完成前先顯示純文字或上一次的結果。
+  - 超過 10 秒、巢狀超過 200 層或結果過大時以純文字顯示。
+  - 背景解析的程式沒有載入時（例如系統剛更新過），提示使用者重新整理頁面。
+- **管理表單**：編輯使用者、API 連線、MCP 伺服器與自訂 API 工具時只送出改過的欄位（`utils/changedFields.js`），兩位管理員同時改不同的欄位不會互相蓋掉。儲存共用連線、技能與使用者的使用名單前先讀取目前的名單，和開啟時不同就不儲存，請管理員重新開啟（`services/accessUpdates.ts`）。
 - **外觀**：`ThemeContext` 提供淺色、深色與跟隨系統，設定存在 `localStorage` 的 `askmiao_theme_mode`；`index.html` 的內嵌腳本在第一次繪製前套用，避免閃白。
 - **元件庫**（`components/ui/`）：Dialog、Menu、Tooltip、Snackbar 等以原生 `<dialog>` 與 ARIA 規範實作，支援鍵盤操作與焦點管理；設計 token 集中在 `styles/tokens.css`。
 - **模型清單**：聊天頁每次載入時呼叫 `GET /api/chat/models` 取得可用的連線與模型，不做快取；`localStorage` 只記住選擇的連線與模型（`askmiao_selected_model`）與思考程度（`askmiao_reasoning_effort`）。
-- **時間**：後端以 UTC 存放時間，回傳的字串不帶時區；前端一律經 `utils/serverDate.ts` 的 `parseServerDate()` 以 UTC 解讀，再依瀏覽器時區顯示。
+- **時間**：後端以 UTC 存放時間，回傳的字串不帶時區；前端經 `utils/serverDate.ts` 的 `parseServerDate()` 以 UTC 解讀，再依瀏覽器時區顯示。
 
 ## 部署與維運
 
-- **單一行程**：速率限制與登入失敗計數、寄信的計數與等待寄出的信、正在產生的回答、對話的佔用與每位使用者的名額、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。以多個 worker 或多台主機部署時，這些狀態不會共享（登入節流在每個行程各自計數），登入失敗計數在重啟後也會清空，還沒寄出的信則會遺失。
-- **對外提供**：後端以 `python main.py` 啟動時監聽 `HOST`（範本為 `127.0.0.1`），只有容器或其他主機上的反向代理需要連入時才改為 `0.0.0.0`；以 HTTPS 提供服務時 `COOKIE_SECURE` 必須為 `true`。Vite 開發與預覽伺服器只監聽 `localhost`。讓其他裝置使用時，請以 `bun run build` 建置，由正式的網頁伺服器提供 `frontend/build/`、送出反框架標頭並反向代理 `/api`；該代理會覆寫 `X-Forwarded-For` 時，可把它的位址設為 `FORWARDED_ALLOW_IPS`，速率限制與依位址的登入節流才會以真實用戶端 IP 計算。以 Docker Compose 部署且前面另有反向代理時，改在 `deploy/.env` 以 `FRONT_PROXY_IP` 指定那個代理的位址。
+- **單一行程**：速率限制與登入失敗計數、寄信的計數與等待寄出的信、正在產生的回答、對話的佔用與每位使用者的名額、待核准的工具呼叫與統計快取都存在後端行程的記憶體中。
+  - 以多個 worker 或多台主機部署時不共享這些狀態，登入節流在每個行程各自計數。
+  - 重啟後登入失敗計數清空，還沒寄出的信遺失。
+- **對外提供**：以 `bun run build` 建置前端，由正式的網頁伺服器提供 `frontend/build/`、送出反框架標頭並反向代理 `/api`；Vite 開發與預覽伺服器只監聽 `localhost`。後端以 `python main.py` 啟動時監聽 `HOST`（範本為 `127.0.0.1`），只有容器或其他主機上的反向代理需要連入時才改為 `0.0.0.0`。以 HTTPS 提供服務時 `COOKIE_SECURE` 必須為 `true`。
+- **反向代理後的用戶端 IP**：以 `FORWARDED_ALLOW_IPS` 指定後端信任的代理，Docker Compose 部署的前面另有代理時改用 `FRONT_PROXY_IP`。設定後，速率限制與依位址的登入節流才以真實用戶端 IP 計算；代理必須覆寫 `X-Forwarded-For`，見 [設定參考：網路存取控制](configuration.md#網路存取控制)。
 - **Docker Compose 部署**：以 `deploy/` 的 Docker Compose 在一台主機上執行 PostgreSQL、後端與 nginx，見 [部署指南](deployment.md)。
-- **PostgreSQL 容器**：`backend/docker-compose.yml` 需要 `POSTGRES_PASSWORD`（超級使用者，只供管理用途）與 `POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD`（後端連線用的非超級使用者，`DATABASE_URL` 使用這組帳號），且只綁定 `127.0.0.1:7690`。資料庫的 volume 第一次初始化時依序執行 `10-init.sql`（`backend/init.sql`）與 `20-app-role.sh`（`backend/init-app-role.sh`）；以舊版初始化的 volume 要執行一次 `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh`（可重複執行）。
-- **資料與備份**：需要備份的是資料庫、`backend/data/`（索引、上傳檔、模型快取）與 `SKILLS_DIR`（技能檔案，資料庫沒有副本；範本值 `data/skills` 在 `backend/data/` 內）；索引可由資料庫重建，上傳原檔則用來重新擷取文字。`backend/keys/` 遺失時會產生新金鑰，所有既有權杖隨之失效；目錄無法寫入或金鑰損毀時後端無法啟動。`TOOL_SECRETS_KEY` 遺失或更換時，資料庫中已加密的工具憑證與 LLM API 連線金鑰無法解密，需要重新輸入。
-- **日誌**：應用程式日誌寫入 `LOG_DIR/app.log`，管理操作的安全事件寫入 `LOG_DIR/security-admin.log`，其他安全事件寫入 `LOG_DIR/security.log`（範本值 `logs` 以 `backend/` 為基準，即 `backend/logs/`），三個檔案各自以 10 MiB × 5 份輪替。安全事件寫不進檔案時，改寫到主控台與 `app.log`，`GET /health` 的 `security_log` 由 `ok` 變成 `failing`。Docker Compose 部署時，每個容器的主控台日誌最多保留 10 MB × 5 份。後端測試的安全事件寫到 pytest 的暫存目錄。錯誤代碼可在日誌中搜尋對應的完整例外，格式與請求 ID 見下一節。
+- **PostgreSQL 容器**：`backend/docker-compose.yml` 只綁定 `127.0.0.1:7690`，後端以非超級使用者連線。必填的 `POSTGRES_*` 設定、初始化順序與既有 volume 要補跑的指令見 [設定參考：PostgreSQL 非超級使用者帳號](configuration.md#postgresql-非超級使用者帳號)。
+- **資料與備份**：
+  - 備份資料庫、`backend/data/`（索引、上傳檔、模型快取）與 `SKILLS_DIR`（技能檔案；範本值 `data/skills` 在 `backend/data/` 內）。索引可由資料庫重建，上傳原檔用來重新擷取文字。
+  - `backend/keys/` 遺失時產生新金鑰，所有既有權杖失效；目錄無法寫入或金鑰損毀時後端無法啟動。
+  - `TOOL_SECRETS_KEY` 遺失或更換時，資料庫中已加密的工具憑證與 LLM API 連線金鑰無法解密，需要重新輸入。
+- **日誌**：應用程式日誌寫入 `LOG_DIR/app.log`，管理操作的安全事件寫入 `LOG_DIR/security-admin.log`，其他安全事件寫入 `LOG_DIR/security.log`，三個檔案各自以 10 MiB × 5 份輪替。範本值 `logs` 以 `backend/` 為基準，即 `backend/logs/`。寫入失敗時的處理見 [設定參考：伺服器與執行環境](configuration.md#伺服器與執行環境)，格式與欄位見下一節。
 
 ### 日誌與請求追蹤
 
-主控台、`app.log`、`security.log` 與 `security-admin.log` 使用同一個格式，一筆一行；訊息中的換行與其他控制字元會換成 `\n` 這類跳脫字元，例外堆疊的每一行以 `    | ` 開頭，都無法偽造出另一行。主控台與 `app.log` 的層級由 `LOG_LEVEL` 決定，安全事件不受影響；輪替見 [設定參考：資源上限](configuration.md#資源上限)。
+主控台、`app.log`、`security.log` 與 `security-admin.log` 使用同一個格式，一筆一行。訊息中的換行與其他控制字元換成 `\n` 這類跳脫字元，例外堆疊的每一行以 `    | ` 開頭，都無法偽造出另一行。主控台與 `app.log` 的層級由 `LOG_LEVEL` 決定，安全事件不受影響；輪替見 [設定參考：資源上限](configuration.md#資源上限)。
 
 ```text
 2026-11-02 03:10:12 - app.access - INFO - [4f9c2a7e1b3d5f60] method=POST path=/api/chat/send status=200 duration_ms=8123 bytes=5120 ip=127.0.0.1 user=1
 ```
 
-方括號中是請求 ID。`AccessLogMiddleware`（純 ASGI，在 CORS 與速率限制之內）替通過這兩層的每個 HTTP 請求產生 16 碼的 ID；CORS 預檢與被速率限制擋下的 `429` 不產生 ID，也不進存取紀錄；請求帶有格式正確的 `X-Request-ID`（英數字開頭，只含英數字與 `.`、`_`、`-`，8 到 64 字）時沿用，方便與反向代理的紀錄對照。對外服務時請讓反向代理覆寫這個標頭（例如 nginx 的 `proxy_set_header X-Request-ID $request_id;`），避免用戶端自行附上的值混進來。這個 ID 會出現在：
+方括號中是請求 ID：
+
+- **產生**：`AccessLogMiddleware`（純 ASGI，在 CORS 與速率限制之內）替通過這兩層的每個 HTTP 請求產生 16 碼的 ID。CORS 預檢與被速率限制擋下的 `429` 沒有 ID，也不進存取紀錄。
+- **沿用**：請求帶有格式正確的 `X-Request-ID`（英數字開頭，只含英數字與 `.`、`_`、`-`，8 到 64 字）時沿用，方便與反向代理的紀錄對照。對外服務時請讓反向代理覆寫這個標頭（例如 nginx 的 `proxy_set_header X-Request-ID $request_id;`），避免用戶端自行附上的值混進來。
+
+這個 ID 出現在：
 
 - 回應的 `X-Request-ID` 標頭（CORS 也允許前端讀取）；
 - 該請求期間的每一行日誌，包括交給執行緒處理的部分（例如文件解析與建立索引）；請求以外的日誌（啟動、定期掃描）顯示 `[-]`；
@@ -494,14 +569,24 @@ erDiagram
 | 日誌 | 記錄器 | 層級 | 欄位 |
 |---|---|---|---|
 | 存取紀錄 | `app.access` | `INFO`；`5xx` 或例外為 `WARNING` | 每個 `/api` 請求結束時一行：`method`、`path`、`query_keys`（只有參數名稱）、`status`、`duration_ms`（串流回應算到最後一個位元組）、`bytes`、`ip`、`user`（權杖對應或剛登入的帳號 id，匿名為 `-`）、`error`（例外類別） |
-| 模型呼叫 | `app.core.llm_client` | 開始、完成、中止為 `INFO`，失敗為 `WARNING` | 開始：`mode`（`chat`／`stream`）、`provider`、`model`、`host`、`messages`、`prompt_chars`、`images`、`tools`、`reasoning`、`timeout_s`。完成：`duration_ms`、`output_chars`、`tool_calls`、`stop_reason`，以及供應商有回傳的用量 `input_tokens`、`output_tokens`、`cached_tokens`、`reasoning_tokens`（Claude 為 `cache_read_tokens`、`cache_creation_tokens`，伺服器端改用其他模型時另記 `served_model`；Ollama 另記 `load_ms`、`prompt_eval_ms`、`eval_ms`、`total_ms`）。串流另記 `first_chunk_ms`、`chunks`。失敗：`error`（例外類別）、`detail`、`timeout_s` |
+| 模型呼叫開始 | `app.core.llm_client` | `INFO` | `mode`（`chat`／`stream`）、`provider`、`model`、`host`、`messages`、`prompt_chars`、`images`、`tools`、`reasoning`、`timeout_s` |
+| 模型呼叫完成 | `app.core.llm_client` | `INFO` | `duration_ms`、`output_chars`、`tool_calls`、`stop_reason`，串流另記 `first_chunk_ms`、`chunks`。供應商有回傳的用量：`input_tokens`、`output_tokens`、`cached_tokens`、`reasoning_tokens`；Claude 為 `cache_read_tokens`、`cache_creation_tokens`，伺服器端改用其他模型時另記 `served_model`；Ollama 另記 `load_ms`、`prompt_eval_ms`、`eval_ms`、`total_ms` |
+| 模型呼叫失敗、中止 | `app.core.llm_client` | 失敗為 `WARNING`，中止為 `INFO` | `duration_ms`，串流另記 `first_chunk_ms`、`chunks`；失敗另記 `error`（例外類別）、`detail`、`timeout_s` |
 | 工具呼叫 | `app.rag.tools` | 成功為 `INFO`，結果含 `error` 或拋出例外為 `WARNING` | `tool`、`kind`（`builtin`、`skill_script`、`mcp`、`api`）、`user`（發問的帳號 id）、`status`（`ok`、`error`、`exception`、`cancelled`）、`duration_ms`、`arg_keys`（只有參數名稱）、`result_chars`、`error` |
 | 未執行的工具呼叫 | `app.rag.agent` | `INFO` | 研究迴圈擋下或沒有執行的呼叫：`tool`、`status`（`refused` 為研究規則拒絕，或參數被模型的輸出上限截斷、`not_approved` 為使用者未核准或逾時、`approval_unavailable` 為沒有可核准的使用者）、`duration_ms`（含等待核准的時間） |
 | 速率限制 | `app.core.security` | `WARNING` | 每個來源 IP 在一個視窗內兩行：第一次被擋時（`ip`、`path`、`limit`、`period_s`）與視窗結束時（`blocked`、各路徑次數，最多 `MAX_RATE_LIMIT_LOGGED_PATHS` 條） |
 
-模型逾時的例外類別可以看出卡在哪一段：`ConnectTimeout` 是連不上，`PoolTimeout` 是等不到連線池名額，`ReadTimeout` 是請求已送出，但連續 `timeout_s` 秒沒收到任何資料（重新生成最終答案時，看 `first_chunk_ms` 是否已有值，可分辨是遲遲沒開始還是中途停住）。Ollama 成功時的 `load_ms`、`prompt_eval_ms`、`eval_ms` 分別是載入模型、讀入提示與產生回答的時間。
+查問題時先以錯誤代碼或時間找到一行（錯誤代碼對應完整的例外），再以方括號中的請求 ID 搜尋同一個請求的所有紀錄。
 
-以上日誌不記錄密碼、API 金鑰、JWT、Cookie、`Authorization` 標頭與查詢參數的值，也不記錄提示、對話或文件內容，只記參數名稱、字數與用量；研究迴圈的 `[Agent Step n] 呼叫工具` 同樣只記參數名稱，檢索器的 `Retrieval` 一行只記查詢字數（`query_chars`）與各階段的片段數。查問題時先以錯誤代碼或時間找到一行，再以方括號中的請求 ID 搜尋同一個請求的所有紀錄。
+模型逾時的例外類別指出卡在哪一段：
+
+- `ConnectTimeout`：連不上。
+- `PoolTimeout`：等不到連線池名額。
+- `ReadTimeout`：請求已送出，但連續 `timeout_s` 秒沒收到任何資料。重新生成最終答案時，看 `first_chunk_ms` 是否已有值，可分辨是遲遲沒開始還是中途停住。
+
+Ollama 成功時的 `load_ms`、`prompt_eval_ms`、`eval_ms` 分別是載入模型、讀入提示與產生回答的時間。
+
+以上日誌不記錄密碼、API 金鑰、JWT、Cookie、`Authorization` 標頭與查詢參數的值，也不記錄提示、對話或文件內容，只記參數名稱、字數與用量。研究迴圈的 `[Agent Step n] 呼叫工具` 只記參數名稱，檢索器的 `Retrieval` 一行只記查詢字數（`query_chars`）與各階段的片段數。
 
 ### 維運腳本
 
@@ -512,7 +597,7 @@ erDiagram
 | `create_user.py` | 建立帳號（含第一位管理員）：`--username`、`--email` 必填，`--admin` 建立管理員，密碼以互動方式輸入；見 [建立第一位管理員](../README.md#4-建立第一位管理員) |
 | `send_test_email.py` | 用目前的設定寄一封測試信到指定的位址，並印出成功或失敗的原因；`EMAIL_ENABLED=false` 時不寄，見 [寄信](configuration.md#寄信) |
 | `evaluate_retrieval.py` | 以問答集評估檢索品質並比較相關性門檻（唯讀，可與後端同時執行；`--corpus` 改在暫存環境以指定文件建立知識庫），見 [校準相關性門檻](configuration.md#校準相關性門檻) |
-| `evaluate_answers.py` | 用指定的模型跑完整的研究迴圈，評估最後的回答（答案事實、引用、有沒有查知識庫、評分模型），每題可重跑多次看穩定度；在暫存環境以 `--corpus` 的文件建立知識庫，見 [評估最後的回答](configuration.md#校準相關性門檻) |
+| `evaluate_answers.py` | 用指定的模型跑完整的研究迴圈，評估最後的回答（答案事實、引用、是否查過知識庫、評分模型），每題可重跑多次看穩定度；在暫存環境以 `--corpus` 的文件建立知識庫，見 [評估最後的回答](configuration.md#校準相關性門檻) |
 | `evaluate_agent.py` | 用指定的模型跑代理題組：多步任務與建檔、子代理、追問、多輪對話與長期指示，評估任務完成度與代理行為（計畫、提問、委派、子任務說明是否自足）；在暫存環境建立知識庫與對話，見 [評估代理模式](configuration.md#校準相關性門檻) |
 | `reprocess_existing_docs.py` | 離線執行與「重建索引」相同的重建：重新擷取文字、替沒有摘要的文件生成摘要（既有摘要保留）、切塊並寫入索引。請先停止後端 |
 | `reset_faiss.py` | 刪除 `FAISS_INDEX_PATH`、`METADATA_PATH` 與 `BM25_INDEX_DIR` 指向的索引檔，再依 `rag_chunks` 重新計算（會先詢問確認） |

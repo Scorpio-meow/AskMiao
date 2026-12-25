@@ -39,7 +39,16 @@
 
 ## Upgrading from 6.0.0 to 7.0.0
 
-For upgrading from 6.0.0 to 7.0.0 (2026-10-31); see the [CHANGELOG](../CHANGELOG_en.md#700---2026-10-31) for the changes. This release moves chat to per-account API connections, and the database gains an `llm_connections` table (created automatically at startup); the backend and frontend dependencies are the same as in 6.0.0, and `.env` has no new required settings. What you need to do is give every account an API connection, update API clients, and rebuild the frontend; rebuilding the index once after upgrading is recommended so existing documents pick up this release's extraction and chunking fixes.
+Released 2026-10-31; see the [CHANGELOG](../CHANGELOG_en.md#700---2026-10-31) for the changes.
+
+**What to do**:
+
+- Give every account an API connection.
+- Update API clients.
+- Rebuild the frontend.
+- Recommended: rebuild the index once after upgrading, so existing documents pick up this release's extraction and chunking fixes.
+
+**What changes**: chat moves to per-account API connections, stored in an `llm_connections` table created automatically at startup; the dependencies are the same as in 6.0.0, and `.env` has no new required settings. The table below lists the rest.
 
 ### 7.0.0 changes and required actions
 
@@ -49,42 +58,43 @@ For upgrading from 6.0.0 to 7.0.0 (2026-10-31); see the [CHANGELOG](../CHANGELOG
 | LLM settings in `.env` | Shared by chat, AI summaries, `GET /api/tags`, and OCR of scanned PDF pages | Used only for AI summaries, `GET /api/tags`, and OCR of scanned PDF pages | Keep them if you use these features; there is no need to delete them |
 | Claude output token limit | `ANTHROPIC_MAX_TOKENS` in `.env` | Every Claude connection (`anthropic`, or a Claude deployment on Foundry) requires an "output token limit", which is capped by the model's own output limit; `ANTHROPIC_MAX_TOKENS` only serves the system model | Fill it in when creating Claude connections; the `ANTHROPIC_MAX_TOKENS` value works |
 | API address of personal connections | None | Members' personal connections can only point at public addresses; admins' personal connections and shared connections are not restricted | Have an admin create internal services (for example a local Ollama) as shared connections |
-| `POST /api/chat/send` and `GET /api/chat/models` | `model_name` is optional and defaults to `MODEL_NAME`; `GET /api/chat/models` returns the `.env` model list | `connection_id` and `model_name` are required, and a connection that is not the caller's own or granted to them, or a model not in its list, returns `400`; `GET /api/chat/models` requires sign-in and returns `{"connections": [{id, name, provider, scope, models}]}` | API clients fetch the available connections and models first and send both |
+| `POST /api/chat/send` and `GET /api/chat/models` | `model_name` is optional and defaults to `MODEL_NAME`; `GET /api/chat/models` returns the `.env` model list | `connection_id` and `model_name` are required, and a connection that is not the caller's own or granted to them, or a model not in its list, returns `400`; `GET /api/chat/models` requires sign-in and returns `{"connections": [{id, name, provider, scope, models}]}` | API clients fetch the connections and models first and send both |
 | `PUT /api/auth/me` | Updates the email, or changes the password with `current_password` and `new_password` | Only updates the email; password fields are ignored without an error, and the password does not change | Change passwords with `POST /api/auth/change-password` |
-| Conversation endpoints | `GET /api/chat/conversations` includes the 5 most recent messages per conversation, and `GET /api/chat/conversations/{conversation_id}` the newest 500 | `messages` is always an empty array in both | Read messages from `GET /api/chat/conversations/{conversation_id}/messages` (`limit`, `offset`) |
-| Rebuild index | Clears the whole index and writes documents back one by one, so the knowledge base returns nothing meanwhile | Replaces each document's chunks in turn, so other documents stay searchable; the response gains `failed_documents` | Integrations that read the response handle `failed_documents` as needed |
+| Conversation endpoints | `GET /api/chat/conversations` includes the 5 most recent messages per conversation, and `GET /api/chat/conversations/{conversation_id}` the newest 500 | `messages` is an empty array in both | Read messages from `GET /api/chat/conversations/{conversation_id}/messages` (`limit`, `offset`) |
+| Rebuild index | Clears the whole index and writes documents back one by one, so the knowledge base returns nothing meanwhile | Replaces each document's chunks in turn, so other documents stay searchable; the `POST /api/documents/rebuild-index` response gains `failed_documents` | Integrations that read the response handle `failed_documents` as needed |
 | Index write failures | A failed BM25 write is only logged; deleting a document reports success even when removing it from the indexes fails | Uploading, deleting, or rebuilding that document, or startup, fails; a delete returns `500` | When it happens, check the permissions and disk space of `BM25_INDEX_DIR` |
-| Document extraction and chunking | A document with an FAQ section in the middle keeps only what follows the first 「Q：」 line; an overlong Q&A pair becomes one chunk; DOCX tables come at the end; PPTX leaves out shapes in groups and speaker notes; digits in some PDFs come out as characters such as 「俸」 | Fixed | Rebuild the index once so documents whose uploaded file still exists are re-extracted |
+| Document extraction and chunking | A document with an FAQ section in the middle keeps only what follows the first 「Q：」 line; an overlong Q&A pair becomes one chunk; DOCX tables come at the end; PPTX leaves out shapes in groups and speaker notes; digits in some PDFs come out as characters such as 「俸」 | Fixed | Rebuild the index once to re-extract documents whose uploaded file still exists |
 | PDFs without text | Pages without extractable text are stored as placeholder text | A PDF with no extractable text on any page returns `400` | To store scans, first set up the vision model for OCR of scanned PDF pages (see the [configuration reference](configuration_en.md#llm-providers-and-models)) |
 | Usernames | The `\w` rule, accepting letters of any script, full-width letters, and a trailing newline | Only Chinese characters, ASCII letters, digits, `_`, and `-` | Existing accounts sign in as before; when editing an account whose name breaks the rule in the admin dashboard, rename it to a valid name in the same edit |
 | Accounts deactivated and then reactivated | Tokens issued before deactivation work again after reactivation | Deactivation revokes them, so the account signs in again after reactivation | None |
-| Tool name length | Names generated from an OpenAPI `operationId` or an MCP tool have no length limit | Names given to the model are at most 64 characters, and longer ones become the first 55 characters plus `_` and an 8-character hash; creating or importing a tool with a longer name returns `400` | If a skill's `allowed-tools` lists an overlong tool name, use the new name listed by `GET /api/chat/tools` |
+| Tool name length | Names generated from an OpenAPI `operationId` or an MCP tool have no length limit | Names given to the model are at most 64 characters, and longer ones become the first 55 characters plus `_` and an 8-character hash; creating or importing a tool with a longer name returns `400` | If a setting that matches tools by name (such as a skill's `allowed-tools`) lists an overlong name, use the new name listed by `GET /api/chat/tools` |
 | Custom API tool redirects | Every method follows cross-origin redirects (without credential headers) | Methods other than `GET`, `HEAD`, and `OPTIONS` follow only same-origin redirects; a refused redirect or more than 5 redirects returns `400` | For `POST` and similar tools that redirect to another domain, use the final URL |
 | `web_fetch` domain allowlist | Only the initial URL is checked; with `OLLAMA_API_KEY` set, Ollama Web Fetch is tried first | Every redirect is checked; Ollama Web Fetch is not used unless the allowlist is `*` | Add the redirect target domains you need to `WEB_FETCH_ALLOWED_DOMAINS` |
-| Docker images | No application Dockerfile was provided | `deploy/` (Docker Compose) and a `.dockerignore` at the repository root, which leaves `.env`, `backend/keys`, `backend/data`, `backend/logs`, `node_modules`, and similar out of the build context | Deployments that build their own images from the repository root and rely on the `.env`, keys, or data inside the image provide them through `env_file` and volumes instead, as `deploy/docker-compose.yml` does |
-| `COOKIE_SECURE` from `deploy/gen-env.sh` | None | Written as `true` when `PUBLIC_ORIGIN` starts with `https://` | If `deploy/.env` came from a pre-7.0.0 `gen-env.sh` and the site is served over HTTPS, set `COOKIE_SECURE` to `true` |
+| Docker images | No application Dockerfile was provided | `deploy/` (Docker Compose) and a `.dockerignore` at the repository root, which leaves `.env`, `backend/keys`, `backend/data`, `backend/logs`, `node_modules`, and similar out of the build context | Deployments that build their own images from the repository root and rely on the `.env`, keys, or data inside the image follow step 6 of the [upgrade steps](#upgrade-steps-for-700) |
+| `COOKIE_SECURE` from `deploy/gen-env.sh` | None | Written as `true` when `PUBLIC_ORIGIN` starts with `https://` | When serving over HTTPS, check it as in step 6 of the [upgrade steps](#upgrade-steps-for-700) |
 | `rag_chunks` ids | SQLite may reuse deleted ids | New SQLite databases create the table with `AUTOINCREMENT` | None; existing SQLite tables are not rewritten |
 | Dependencies | — | `backend/requirements.txt`, `requirements.in`, and `frontend/bun.lock` are the same as in 6.0.0 | No reinstall needed; the frontend still has to be rebuilt |
 
 ### Upgrade steps for 7.0.0
 
 1. **Stop and back up**: stop the backend and back up the database, `backend/data/`, and `backend/.env`. API connection keys are encrypted with `TOOL_SECRETS_KEY`, so keep that key with your database backups.
-2. **Update the code and rebuild the frontend**: the backend and frontend dependencies are the same as in 6.0.0, so there is no need to run `pip install` or `bun install`; run `bun run build` in `frontend/`. `.env` needs no new settings, and the existing LLM settings stay for AI summaries, `GET /api/tags`, and PDF OCR.
-3. **Start the backend**: `python main.py`. The `llm_connections` table is created automatically at startup; documents left without any chunks by an interrupted upload are indexed at this point too, and the log says 「上傳時未完成索引，已補建 N 個切塊」 (not indexed during upload, N chunks added).
-4. **Create API connections**: sign in as an admin, add connections under "Admin → Shared API connections", and enter the provider, API address, and key from `.env`; check off models with "從 API 取得模型" (fetch models from the API), except on Foundry, where deployment names are typed in, and fill in the output token limit for Claude connections. Under the accounts that may use it, pick all accounts (including accounts that register later) or check specific ones; you can also check the shared connections an account may use when editing that account. After saving, click "測試" (test) on the connection to confirm it works. If you would rather not share keys, have each account add its own under "Profile → My API connections"; see [Configuration: API connections](configuration_en.md#api-connections) for the fields.
-5. **API clients**:
-   - `POST /api/chat/send` sends `connection_id` and `model_name`, taken from `GET /api/chat/models` (sign-in required).
-   - Change passwords with `POST /api/auth/change-password`; password fields sent to `PUT /api/auth/me` are ignored without an error.
-   - Read a conversation's messages page by page from `GET /api/chat/conversations/{conversation_id}/messages`; the `attachments` of user messages carry the extracted attachment text in `content`.
-   - The `POST /api/documents/rebuild-index` response gains `failed_documents`.
-   - Settings that match tools by name (such as a skill's `allowed-tools`): custom API tools or MCP tools with names over 64 characters are given to the model as the first 55 characters plus `_` and an 8-character hash, so use the names listed by `GET /api/chat/tools`.
+2. **Update the code and rebuild the frontend**: run `bun run build` in `frontend/`. There is no need to run `pip install` or `bun install`; `.env` needs no new settings, and the existing LLM settings stay.
+3. **Start the backend**: `python main.py`. Startup also indexes documents left without any chunks by an interrupted upload, and the log says 「上傳時未完成索引，已補建 N 個切塊」 (not indexed during upload, N chunks added).
+4. **Create API connections**: as an admin, add connections under "Admin → Shared API connections" (see [Configuration: API connections](configuration_en.md#api-connections) for the fields):
+   - **Provider, API address, and key**: use the values from `.env`.
+   - **Models**: check them off with "從 API 取得模型" (fetch models from the API); on Foundry, type in the deployment names.
+   - **Output token limit**: required for Claude connections.
+   - **Accounts that may use it**: pick all accounts (including accounts that register later) or check specific ones; you can also check the shared connections an account may use when editing that account.
+   - **Test**: after saving, click "測試" (test) on the connection to confirm it works.
+   - **If you would rather not share keys**: have each account add its own under "Profile → My API connections".
+5. **API clients**: follow the [change table](#700-changes-and-required-actions) for chat, password changes, conversations, rebuilding the index, and the tool names you use. The `attachments` of user messages also carry the extracted attachment text in `content`.
 6. **When deploying with Docker**:
-   - The `.dockerignore` at the repository root keeps `.env`, `backend/keys`, `backend/data`, and `backend/logs` out of images. Deployments that build their own images from the repository root provide `.env` through `env_file` and keep `data`, `keys`, and `logs` on volumes, as `deploy/docker-compose.yml` does; without a persistent `keys`, every recreated container generates new RSA keys and everyone has to sign in again.
-   - When serving over HTTPS, make sure `COOKIE_SECURE` in `deploy/.env` is `true`. The 7.0.0 `gen-env.sh` sets it from `PUBLIC_ORIGIN`; versions before 7.0.0 always wrote `false`, so correct it by hand and recreate the backend container.
-7. **Rebuild the index (recommended)**: as an admin, run "Rebuild index" on the knowledge base page. Documents whose uploaded file is still in `UPLOAD_DIR` are re-extracted and re-chunked the way this release does it (FAQ detection, splitting overlong Q&A pairs, DOCX table order, PPTX groups and speaker notes, PDF alternate glyphs). Other documents stay searchable during the rebuild; if the result lists failed documents, check the backend log and rebuild again.
+   - **Your own images**: the `.dockerignore` at the repository root keeps `.env`, `backend/keys`, `backend/data`, and `backend/logs` out of images. Deployments that build from the repository root provide `.env` through `env_file` and keep `data`, `keys`, and `logs` on volumes, as `deploy/docker-compose.yml` does. Without a persistent `keys`, every recreated container generates new RSA keys and everyone has to sign in again.
+   - **HTTPS**: make sure `COOKIE_SECURE` in `deploy/.env` is `true`. The 7.0.0 `gen-env.sh` sets it from `PUBLIC_ORIGIN`; versions before 7.0.0 always wrote `false`, so correct it by hand and recreate the backend container.
+7. **Rebuild the index (recommended)**: as an admin, run "Rebuild index" on the knowledge base page. Documents whose uploaded file is still in `UPLOAD_DIR` are re-extracted and re-chunked (for the fixes, see "Document extraction and chunking" in the [change table](#700-changes-and-required-actions)). If the result lists failed documents, check the backend log and rebuild again.
 8. **Verify**:
    - [ ] `GET http://localhost:8001/health` returns `{"status": "healthy"}`.
-   - [ ] A member's chat model menu lists the shared connections granted to it (or its own personal connections), and a sent message gets an answer; an account without any connection sees the notice 「這個帳號還沒有可用的 AI 模型」 (this account has no AI model available yet).
+   - [ ] A member's chat model menu lists the shared connections granted to it (or its personal connections), and a sent message gets an answer; an account without any connection sees the notice 「這個帳號還沒有可用的 AI 模型」 (this account has no AI model available yet).
    - [ ] After changing a password under "Profile", the current session and those in other browsers must sign in again with the new password.
    - [ ] After deactivating and reactivating a test account in the admin dashboard, that account's existing sessions must sign in again.
    - [ ] The rebuild-index result lists no failed documents.
@@ -93,25 +103,28 @@ For upgrading from 6.0.0 to 7.0.0 (2026-10-31); see the [CHANGELOG](../CHANGELOG
 ### Rolling back to 6.0.0
 
 1. Stop the backend, switch the code back to 6.0.0, and run `bun run build` in `frontend/` again; the dependencies are the same, so nothing needs reinstalling.
-2. Make sure `.env` still has the `MODEL_NAME`, `AVAILABLE_MODELS`, and provider keys chat needs: 6.0.0 chat uses only `.env` and never reads API connections, so every account shares those keys again.
-3. The `llm_connections` table can stay: 6.0.0 never reads it, and the connections are still there when you upgrade again. But 6.0.0 does not handle this table when deleting an account: PostgreSQL refuses to delete an account that owns personal connections because of the foreign key, so first delete the rows in `llm_connections` whose `owner_id` is that account's id; SQLite leaves the connections behind without an owner. Deleted accounts also stay in the `allowed_user_ids` of shared connections, so review those lists under "Admin → Shared API connections" after upgrading again.
+2. Make sure `.env` still has the `MODEL_NAME`, `AVAILABLE_MODELS`, and provider keys chat needs. 6.0.0 chat uses only `.env` and never reads API connections, so every account shares those keys again.
+3. The `llm_connections` table can stay: 6.0.0 never reads it, and the connections are still there when you upgrade again. But 6.0.0 does not handle this table when deleting an account:
+   - **PostgreSQL**: the foreign key blocks deleting an account that owns personal connections, so first delete the rows in `llm_connections` whose `owner_id` is that account's id.
+   - **SQLite**: the connections stay behind without an owner.
+   - **Shared connection lists**: deleted accounts stay in `allowed_user_ids`, so review them under "Admin → Shared API connections" after upgrading again.
 4. The attachment text 7.0.0 saved in `messages.context_used` can stay: 6.0.0 never reads it, but it still counts against each user's attachment quota.
-5. The database and indexes need no restore or rebuild: a `rag_chunks` table created with `AUTOINCREMENT` in a new SQLite database works in 6.0.0, and 6.0.0 compares the `users.tokens_valid_after` set on deactivation as usual.
-6. Switch API clients back to 6.0.0 usage: `POST /api/chat/send` ignores `connection_id`, and `model_name` may be omitted (to use `MODEL_NAME`) but, when sent, must be in the `.env` model list.
+5. The database and indexes need no restore or rebuild: a `rag_chunks` table created with `AUTOINCREMENT` in a new SQLite database and the `users.tokens_valid_after` set on deactivation both work as usual in 6.0.0.
+6. Switch API clients back to 6.0.0 usage: `POST /api/chat/send` ignores `connection_id`; `model_name` may be omitted (to use `MODEL_NAME`) but, when sent, must be in the `.env` model list.
 
 ### After upgrading to 7.0.0
 
 <details>
 <summary><b>The chat page has no model to choose</b></summary>
 
-The account has no personal connection and no shared connection granted to it; the `.env` models no longer appear on the chat page. Have an admin grant a shared connection as in step 4 of the [upgrade steps](#upgrade-steps-for-700), or have the account add its own under "Profile → My API connections".
+The account has no personal connection and no shared connection granted to it; the `.env` models no longer appear on the chat page. Grant a shared connection as in step 4 of the [upgrade steps](#upgrade-steps-for-700), or have the account add a personal one.
 
 </details>
 
 <details>
 <summary><b>Sending a message returns <code>400</code>: 「找不到這個 API 連線，或你沒有使用權限」 (connection not found or not permitted) or 「這個 API 連線沒有提供此模型」 (the connection does not offer this model)</b></summary>
 
-The `connection_id` sent is not the caller's own or not granted to them (for example an admin just removed the account from a shared connection's list), or `model_name` is not in that connection's model list. Reload the chat page and pick the model again; API clients fetch `GET /api/chat/models` again. A request without `connection_id` or `model_name` returns `422`.
+The connection is not the caller's own or not granted to them (for example an admin just removed the account from a shared connection's list), or the model is not in that connection's list. Reload the chat page and pick the model again; API clients fetch `GET /api/chat/models` again. A request without `connection_id` or `model_name` returns `422`.
 
 </details>
 
@@ -132,14 +145,20 @@ The message is 「這個供應商需要 API 金鑰；變更供應商或 API 位�
 <details>
 <summary><b>Editing an account in the admin dashboard returns <code>422</code> with an error about the username</b></summary>
 
-The account was created before 7.0.0 with characters that are no longer accepted (such as Cyrillic or full-width letters). It still signs in, but the edit dialog always sends the username, so rename it to use only Chinese characters, ASCII letters, digits, `_`, and `-` before saving, or send only the fields to change with `PUT /api/admin/users/{user_id}`.
+The account was created before 7.0.0 with characters that are no longer accepted (such as Cyrillic or full-width letters). It still signs in, but the edit dialog always sends the username. Do one of the following:
+
+- Rename it to use only Chinese characters, ASCII letters, digits, `_`, and `-` before saving.
+- Send only the fields to change with `PUT /api/admin/users/{user_id}`.
 
 </details>
 
 <details>
 <summary><b>Uploading a PDF returns <code>400</code>: 「PDF 文件中沒有可擷取的文字…」 (the PDF has no extractable text)</b></summary>
 
-Every page is an image or unreadable text, and OCR is not configured or failed. Set up the vision model for OCR of scanned PDF pages in `.env` (Microsoft Foundry, OpenAI, or Gemini, in that order; see the [configuration reference](configuration_en.md#llm-providers-and-models)) and upload the file again. Such PDFs stored by 6.0.0 hold only placeholder text, and a rebuild falls back to the stored content when re-extraction fails; delete those documents, set up OCR, and upload them again.
+Every page is an image or unreadable text, and OCR is not configured or failed.
+
+- **The PDF you just uploaded**: set up the vision model for OCR of scanned PDF pages in `.env` (Microsoft Foundry, OpenAI, or Gemini, in that order; see the [configuration reference](configuration_en.md#llm-providers-and-models)) and upload it again.
+- **Such PDFs stored by 6.0.0**: they hold only placeholder text, and a rebuild falls back to the stored content when re-extraction fails. Delete those documents, set up OCR, and upload them again.
 
 </details>
 
@@ -153,7 +172,11 @@ The backend log has 「處理文件 &lt;id&gt; (&lt;file name&gt;) 失敗」 (pr
 <details>
 <summary><b>An upload, delete, or startup fails and the log says 「BM25 add attempt 3 failed」 or 「BM25 delete attempt 3 failed」</b></summary>
 
-A BM25 index write still failed after 3 attempts. 6.0.0 ignored this error and left BM25 out of step with the vector index; 7.0.0 fails the operation instead. Check that the backend account can write to `BM25_INDEX_DIR`, that there is enough disk space, and that no other process keeps holding the `bm25_write.lock` inside it, then try again.
+A BM25 index write still failed after 3 attempts. 6.0.0 ignored this error and left BM25 out of step with the vector index; 7.0.0 fails the operation. Check the following, fix what is wrong, and try again:
+
+- The backend account can write to `BM25_INDEX_DIR`.
+- There is enough disk space.
+- No other process keeps holding the `bm25_write.lock` inside `BM25_INDEX_DIR`.
 
 </details>
 
@@ -176,7 +199,16 @@ The URL redirects to a domain that is not in `WEB_FETCH_ALLOWED_DOMAINS`. If it 
 
 ## Upgrading from 5.0.0 to 6.0.0
 
-For upgrading from 5.0.0 to 6.0.0 (2026-10-26); see the [CHANGELOG](../CHANGELOG_en.md#600---2026-10-26) for the changes. This release reworks how structured data is parsed and chunked and adds Agent Skills support. The database gains an `agent_skills` table and a few columns in `custom_api_tools` and `mcp_servers`, all created automatically at startup, and the backend drops the `passlib` dependency; what you need to do is add two new required fields to the domain profile, add the new required setting `SKILLS_DIR` to `.env`, reinstall the backend packages from the new `requirements.txt`, and rebuild the index once after upgrading. Index metadata is now stored as JSON, so update `METADATA_PATH` as well.
+Released 2026-10-26; see the [CHANGELOG](../CHANGELOG_en.md#600---2026-10-26) for the changes.
+
+**What to do**:
+
+- Make sure Python is 3.12 or later, and reinstall the backend packages from the new `requirements.txt`.
+- Add the new required `SKILLS_DIR` to `.env`, and preferably update `METADATA_PATH` too.
+- Add two required fields to the domain profile.
+- Rebuild the index once after upgrading.
+
+**What changes**: structured data is parsed and chunked in a new way, and Agent Skills are supported; the new database table and columns are created automatically at startup. The table below lists the rest.
 
 ### 6.0.0 changes and required actions
 
@@ -188,6 +220,7 @@ For upgrading from 5.0.0 to 6.0.0 (2026-10-26); see the [CHANGELOG](../CHANGELOG
 | `.jsonl` | Cannot be uploaded | Can be uploaded, one record per line | None |
 | `filter_and_count_records` results | `author`, `link` | `label`, `links` | Integrations that read tool results use the new fields |
 | Upload and rebuild-index responses | Structured record counts were included in `qa_pairs` | `qa_pairs` counts Q&A only; adds `record_count`, `warning`, `records_detected`, and `missing_source_files` | Read the new fields as needed |
+| Agent tool turns | `AGENT_MAX_TURNS` (required) limits the turns per question | No limit; the loop runs until the model stops calling tools. `AGENT_MAX_TURNS` is removed and ignored if left in `.env` | None |
 | Index metadata | `METADATA_PATH` defaults to `data/index_metadata.pkl`, read and written with pickle | Defaults to `data/index_metadata.json`, read and written as JSON | Point `METADATA_PATH` in `.env` at the new name; the old name still works |
 | Settings that did nothing | `ADMIN_API_KEY` is required, and `ENABLE_BATCH_ACCUMULATION`, `BATCH_ACCUMULATOR_SIZE`, and `BASE_URL` can be set, but no code uses them | Removed; ignored if left in `.env` | Delete them from `.env` if you like |
 | Document lists | `GET /api/documents/` and `GET /api/admin/documents` return each document's full text in `content`, and the former calls the model for documents without a summary during the request | Only the fields the lists need, without `content`, and no summaries generated during the request | Integrations that read `content` query the database directly |
@@ -199,7 +232,7 @@ For upgrading from 5.0.0 to 6.0.0 (2026-10-26); see the [CHANGELOG](../CHANGELOG
 | Call path for Foundry and gpt-6 | Everything uses Chat Completions | OpenAI `gpt-6*` and Foundry deployments whose names start with `gpt-`, `o3`, or `o4` use the Responses API; other Foundry models stay on Chat Completions; Foundry deployments starting with `claude-` use `/anthropic` | Keep Foundry deployment names equal to the model names, otherwise they are treated as generic models and take the wrong path; organizations must not enable zero data retention for the Responses API path |
 | Gemini default models | The list has `gemini-3.5-flash` and `gemini-3-pro`; `GEMINI_VISION_MODEL=gemini-3.5-flash` | The list is `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`; `GEMINI_VISION_MODEL` defaults to `gemini-3.8-flash` | Nothing changes if you set `AVAILABLE_MODELS` or `GEMINI_VISION_MODEL` yourself; remove the retired `gemini-3-pro` if it is there |
 | Reasoning effort | `reasoning_effort` goes only to OpenAI and Azure OpenAI | Mapped per provider and also sent to Claude, Gemini, and Ollama; the frontend gains `max` | None; set the optional `OLLAMA_NUM_CTX` if Ollama's context is too small |
-| Python version | 3.10 or later | 3.12 or later | Install Python 3.12, recreate the virtual environment, and install packages from the new `requirements.txt`; 3.10 and 3.11 are no longer supported |
+| Python version | 3.10 or later | 3.12 or later; 3.10 and 3.11 are no longer supported | Upgrade as in step 2 of the [upgrade steps](#upgrade-steps-for-600) |
 | `agent_skills` table | None | Holds installed skills' metadata, enabled state, `allow_scripts`, and `allowed_user_ids` | None; created automatically at startup |
 | New columns in existing tables | None | `custom_api_tools.body_content_type`; `mcp_servers.discovered_resources`, `discovered_prompts`, `oauth_config`, and `oauth_tokens` (the last two encrypted) | None; added automatically at startup, and existing tools get `body_content_type` `application/json` |
 | HTTP MCP protocol | JSON-only POST, protocol version `2024-11-05` | Streamable HTTP, protocol version `2025-06-18`; falls back to legacy HTTP+SSE when `initialize` returns `400`, `404`, or `405` | None; rediscover servers whose discovery failed |
@@ -209,7 +242,11 @@ For upgrading from 5.0.0 to 6.0.0 (2026-10-26); see the [CHANGELOG](../CHANGELOG
 ### Upgrade steps for 6.0.0
 
 1. Stop the backend and back up the database and `backend/data/`.
-2. Update the code, run `pip install -r requirements.txt` in `backend/` to reinstall the backend packages (`passlib` is no longer needed; remove it with `pip uninstall passlib` if you like), and run `bun run build` for the frontend again. Add `SKILLS_DIR=data/skills` to `.env` (relative paths resolve against `backend/`); `ADMIN_API_KEY`, `ENABLE_BATCH_ACCUMULATION`, `BATCH_ACCUMULATOR_SIZE`, and `BASE_URL` can be deleted from `.env`.
+2. Update the code, packages, and `.env`:
+   - **Python**: 3.12 or later is required. On an older version, install Python 3.12 and recreate the virtual environment first.
+   - **Backend**: run `pip install -r requirements.txt` in `backend/`. `passlib` is no longer needed; you can remove it with `pip uninstall passlib`.
+   - **Frontend**: run `bun run build` again.
+   - **`.env`**: add `SKILLS_DIR=data/skills` (relative paths resolve against `backend/`); `ADMIN_API_KEY`, `ENABLE_BATCH_ACCUMULATION`, `BATCH_ACCUMULATOR_SIZE`, and `BASE_URL` can be deleted.
 3. Add both fields to the domain profile that `DOMAIN_PROFILE_PATH` points to. The bundled `backend/config/domain_profile.json` already has them; deployments with their own profile add them, for example:
 
    ```json
@@ -219,18 +256,23 @@ For upgrading from 5.0.0 to 6.0.0 (2026-10-26); see the [CHANGELOG](../CHANGELOG
 
    Either may be an empty array. `record_ignore_fields` holds exactly the noise fields that 5.0.0 hard-coded; if your data has a real `path` field, remove `path` from the list.
 4. Set `METADATA_PATH` in `.env` to `data/index_metadata.json` and delete the old `backend/data/index_metadata.pkl`. Keeping the old name also works: the content is rewritten as JSON on the next index write, and until then the last rebuild time shows as empty.
-5. Start the backend and, as an admin, run "Rebuild index" on the knowledge base page. Documents whose uploaded file is still in `UPLOAD_DIR` are re-extracted into the new format; `missing_source_files` in the response lists documents whose uploaded file is gone, which are chunked from the stored content as plain text and should be uploaded again.
-6. Upload a JSON or CSV file to confirm: the upload result shows how many structured records it produced.
+5. Start the backend and, as an admin, run "Rebuild index" on the knowledge base page:
+   - Documents whose uploaded file is still in `UPLOAD_DIR` are re-extracted into the new format.
+   - `missing_source_files` in the response lists documents whose uploaded file is gone. They are chunked from the stored content as plain text; upload them again.
+6. Upload a JSON or CSV file and check that the result shows how many structured records it produced.
 
 ### Rolling back to 5.0.0
 
 1. Stop the backend, switch the code back to 5.0.0, and rebuild the frontend.
 2. Remove `record_label_fields` and `record_ignore_fields` from the domain profile: 5.0.0 rejects unknown fields and will not start with them.
 3. Rebuild the index once so the chunks return to the 5.0.0 format. Documents whose uploaded file is gone keep content in the new format, which 5.0.0 chunks as plain text.
-4. `METADATA_PATH` can go back to `data/index_metadata.pkl` or stay as it is; 5.0.0 cannot read JSON metadata, so the last rebuild time shows as empty until its next index write.
-5. `ADMIN_API_KEY` is required in 5.0.0: if you deleted it from `.env`, add it back (any random string), and reinstall the backend packages from the 5.0.0 `requirements.txt` (which includes `passlib`).
+4. `METADATA_PATH` can go back to `data/index_metadata.pkl` or stay as it is. 5.0.0 cannot read JSON metadata, so the last rebuild time shows as empty until its next index write.
+5. `ADMIN_API_KEY` is required in 5.0.0; if you deleted it from `.env`, add it back (any random string). Reinstall the backend packages from the 5.0.0 `requirements.txt` (which includes `passlib`).
 6. The `agent_skills` table and the `SKILLS_DIR` directory can stay: 5.0.0 never reads them, and it ignores `SKILLS_DIR` in `.env`.
-7. The new columns in `custom_api_tools` and `mcp_servers` can stay, and 5.0.0 ignores them: MCP servers' OAuth authorization, resources, and prompts are no longer used; tools with `auth_type` `oauth2_client_credentials` are called without auth, and form bodies are sent as JSON again.
+7. The new columns in `custom_api_tools` and `mcp_servers` can stay, and 5.0.0 ignores them:
+   - MCP servers' OAuth authorization, resources, and prompts are no longer used.
+   - Tools with `auth_type` `oauth2_client_credentials` are called without auth.
+   - Form bodies are sent as JSON again.
 
 ### After upgrading to 6.0.0
 
@@ -271,7 +313,17 @@ The file is not valid JSON, JSONL, or YAML: for example a JSON trailing comma, a
 
 ## Upgrading from 4.0.0 to 5.0.0
 
-For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---2026-10-10) for every change. This release addresses the findings of a second security audit. No index rebuild is needed, and the new column and the encryption of tool credentials are handled automatically at startup. The hands-on work is mostly the 10 new required settings in `.env`, how dependencies are installed, the PostgreSQL account the backend connects as, how accounts are created, and the parameter declarations of custom API tools.
+This release addresses the findings of a second security audit; see the [CHANGELOG](../CHANGELOG_en.md#500---2026-10-10) for every change.
+
+**What to do**:
+
+- Add 10 new required settings to `.env`.
+- Reinstall the dependencies at their pinned versions.
+- Connect the backend to PostgreSQL as a non-superuser.
+- Decide whether registration is open and how accounts are created.
+- Review the parameter declarations of custom API tools.
+
+**What changes**: the new column and the encryption of tool credentials are handled automatically at startup, and no index rebuild is needed; the table below lists the rest.
 
 ### 5.0.0 changes and required actions
 
@@ -296,10 +348,11 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
 
 1. **Stop and back up**: stop the backend and back up the database (copy the `.db` file for SQLite; use `pg_dump` for PostgreSQL), `backend/data/`, `backend/keys/`, and `backend/.env`. Once the new release starts, tool credentials are stored encrypted, so rolling back to 4.0.0 needs this database backup.
 2. **Update code and dependencies**:
-   - 4.0.0 did not track `frontend/bun.lock`. When you update with git, the copy an earlier `bun install` created makes `git pull` abort with "untracked working tree files would be overwritten by merge"; delete it first.
-   - The backend `requirements.txt` now pins every version with hashes, so pip switches to hash-checking mode and stops if any package does not match its hash. `pip install` does not remove packages the new release no longer uses (FlagEmbedding, waitress, docxtpl, XlsxWriter, langchain, and langchain-community, plus python-jose, ecdsa, rsa, pyasn1, and six, which are no longer needed now that PyJWT is used), so installing into a fresh virtualenv is recommended; keep the old one until you are sure you will not roll back.
-   - With an NVIDIA GPU, first install the CUDA build of the same `torch` version as in `requirements.txt` into the new virtualenv, following the PyTorch website, and then install the rest; an installed torch of the same version counts as matching the pin.
-   - `frontend/bunfig.toml` now sets `frozenLockfile = true`: `bun install` installs exactly what `bun.lock` lists and fails when `bun.lock` and `package.json` disagree.
+   - **When updating with git**: first delete the `frontend/bun.lock` that an earlier `bun install` created. 4.0.0 did not track it, and leaving it makes `git pull` abort with "untracked working tree files would be overwritten by merge".
+   - **Virtualenv**: installing into a fresh one is recommended; keep the old one until you are sure you will not roll back. `pip install` does not remove packages the new release no longer uses (FlagEmbedding, waitress, docxtpl, XlsxWriter, langchain, and langchain-community, plus python-jose, ecdsa, rsa, pyasn1, and six, which PyJWT makes unnecessary).
+   - **Hash checking**: the backend `requirements.txt` pins every version with hashes, so pip switches to hash-checking mode and stops if any package does not match its hash.
+   - **NVIDIA GPU**: first install the CUDA build of the same `torch` version as in `requirements.txt` into the new virtualenv, following the PyTorch website, and then install the rest; an installed torch of the same version counts as matching the pin.
+   - **Frontend**: `frontend/bunfig.toml` now sets `frozenLockfile = true`, so `bun install` installs exactly what `bun.lock` lists and fails when `bun.lock` and `package.json` disagree.
 
    ```bash
    # inside the new virtualenv
@@ -310,7 +363,7 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
    bun install
    ```
 
-   From now on, do not edit `requirements.txt` by hand to add or upgrade a backend package: edit `backend/requirements.in` (direct dependencies only) and regenerate it in `backend/`:
+   From now on, do not edit `requirements.txt` by hand to add or upgrade a backend package. Edit `backend/requirements.in` (direct dependencies only) and regenerate it in `backend/`:
 
    ```bash
    uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
@@ -355,7 +408,7 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
 
    **Keep `TOOL_SECRETS_KEY` with your database backups**: if the key is lost or changed, stored tool credentials can no longer be decrypted (admin API responses flag them with `credentials_unreadable`) and must be entered again one by one.
 4. **PostgreSQL**:
-   - **With `backend/docker-compose.yml`**, add `POSTGRES_APP_USER` (for example `askmiao_app`) and `POSTGRES_APP_PASSWORD` (a random string different from `POSTGRES_PASSWORD`) to `backend/.env`; the new compose file refuses to start without them. Init scripts do not run again on an existing data volume, so first recreate the container with the new setup (the volume is kept) to give it the two variables and the `20-app-role.sh` mount, and then run the script once by hand:
+   - **With `backend/docker-compose.yml`**, add `POSTGRES_APP_USER` (for example `askmiao_app`) and `POSTGRES_APP_PASSWORD` (a random string different from `POSTGRES_PASSWORD`) to `backend/.env`; the new compose file refuses to start without them. Init scripts do not run again on an existing data volume, so first recreate the container (the volume is kept) to give it the two variables and the `20-app-role.sh` mount, and then run the script once by hand:
 
      ```bash
      cd backend
@@ -363,7 +416,11 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
      docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh
      ```
 
-     The script connects to `POSTGRES_DB` (`chatbot`) as the container's `POSTGRES_USER` (`postgres`), creates the `POSTGRES_APP_USER` account (`NOSUPERUSER NOCREATEDB NOCREATEROLE`) with the password `POSTGRES_APP_PASSWORD`, grants `CONNECT` on the database and `USAGE` and `CREATE` on the `public` schema, and makes the account the owner of every table in `public`. It is safe to rerun.
+     The script is safe to rerun. It connects to `POSTGRES_DB` (`chatbot`) as the container's `POSTGRES_USER` (`postgres`) and:
+
+     - Creates the `POSTGRES_APP_USER` account (`NOSUPERUSER NOCREATEDB NOCREATEROLE`) with the password `POSTGRES_APP_PASSWORD`.
+     - Grants `CONNECT` on the database and `USAGE` and `CREATE` on the `public` schema.
+     - Makes the account the owner of every table in `public`.
    - **Self-managed PostgreSQL**: as a superuser, create an account with the same privileges and hand it the tables. With `bash` and `psql` available you can run the same script, passing the four values as environment variables and the server location in `PGHOST` and `PGPORT`:
 
      ```bash
@@ -375,32 +432,34 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
      Without `bash`, run the SQL in the script as a superuser.
    - Finally, point `DATABASE_URL` at that account; for the compose database it is `postgresql+psycopg2://askmiao_app:<POSTGRES_APP_PASSWORD>@localhost:7690/chatbot` (percent-encode special characters). `POSTGRES_PASSWORD` is now for administration only.
 5. **Start the backend**: `python main.py`. At startup `upgrade_schema()`:
-   - Adds `tokens_valid_after` to `users` and backfills it with `created_at`, so existing tokens and sessions stay valid; from then on a password change sets it to the current time, and every token issued earlier is rejected.
+   - Adds `tokens_valid_after` to `users` and backfills it with `created_at`, so existing tokens and sessions stay valid. From then on a password change sets it to the current time, and every token issued earlier is rejected.
    - Encrypts the existing plaintext in `headers` and `auth_config` of `custom_api_tools` and in `env_vars` and `headers` of `mcp_servers` with `TOOL_SECRETS_KEY`, leaving values that are already encrypted alone. Values that are not valid JSON are cleared, and the log asks you to enter them again.
-6. **Create accounts**: with `ALLOW_REGISTRATION=false`, `POST /api/auth/register` returns `403` and the login page hides the sign-up link; existing accounts are not affected. An admin creates new accounts, admins included, in `backend/` with the virtualenv active; the password is entered interactively twice and follows the same rules as registration:
+6. **Create accounts**: with `ALLOW_REGISTRATION=false`, `POST /api/auth/register` returns `403` and the login page hides the sign-up link; existing accounts are not affected. An admin creates new accounts, admins included, in `backend/` with the virtualenv active; the password is entered twice interactively and follows the same rules as registration:
 
    ```bash
    python scripts/create_user.py --username <username> --email <email>
    python scripts/create_user.py --username <username> --email <email> --admin   # create an admin
    ```
 7. **Review the tools**: as an admin, open the AI tools page:
-   - Custom API tools accept only parameters declared in the `properties` of `parameters_schema` (path, query, header, and body parameters, and `request_body`); a tool that declares no parameters no longer accepts any. When `request_body_schema` has `properties`, the fields of `request_body` must be listed there too, unless it sets `"additionalProperties": true`.
-   - Query parameters written into the tool URL are fixed by the admin, and a call that supplies a parameter with the same name is rejected; if `parameters_schema` declares a parameter with the same name as a URL query parameter, remove one of them.
-   - Run the live test (即時線上測試) of each custom API tool: when the result has `status_code` `400` and an invalid-parameter error (工具參數無效), add the declaration or remove the conflicting parameter as the message says. Tools imported from OpenAPI usually declare the parameters of their spec already, so tools created by hand need the closest look.
-   - stdio MCP servers now run in a fresh empty temporary directory instead of the backend's startup directory: make relative paths in `command` and `args` absolute, and put the variables of servers that read a `.env` from their working directory into `env_vars`. HTTP MCP servers follow only same-origin redirects; if the URL redirects to another domain, enter the final URL. Run discovery again afterwards; tools whose names do not match `[A-Za-z0-9_.-]{1,128}` are skipped.
+   - **Declare parameters**: custom API tools accept only parameters declared in the `properties` of `parameters_schema` (path, query, header, and body parameters, and `request_body`); a tool that declares no parameters no longer accepts any. When `request_body_schema` has `properties`, the fields of `request_body` must be listed there too, unless it sets `"additionalProperties": true`.
+   - **Query parameters in the URL**: those written into the tool URL are fixed by the admin, and a call that supplies a parameter with the same name is rejected; if `parameters_schema` declares one with the same name, remove one of them.
+   - **Test every custom API tool**: run the live test (即時線上測試); when the result has `status_code` `400` and an invalid-parameter error (工具參數無效), add the declaration or remove the conflicting parameter as the message says. Tools imported from OpenAPI usually declare the parameters of their spec already, so check mainly the tools created by hand.
+   - **stdio MCP servers**: they now run in a fresh empty temporary directory each time instead of the backend's startup directory. Make relative paths in `command` and `args` absolute, and put the variables of servers that read a `.env` from their working directory into `env_vars`.
+   - **HTTP MCP servers**: they follow only same-origin redirects; if the URL redirects to another domain, enter the final URL.
+   - **Discovery**: run it again after changing an MCP server; tools whose names do not match `[A-Za-z0-9_.-]{1,128}` are skipped.
 8. **Rebuild the frontend**: run `bun run build` in `frontend/`. The CSP `<meta>` tag is written into `build/index.html` only at build time; the dev server does not use it:
-   - When the frontend and the API are on different origins, `VITE_API_BASE` (or `VITE_API_URL`) must be set at build time (in `frontend/.env` or the build environment); its origin is added to `connect-src`, and changing the API address later requires a rebuild.
-   - A `<meta>` tag cannot set `frame-ancestors`, so the web server must still send `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`.
-   - Scripts and styles are allowed only from the same origin and by the hashes of the inline content in `index.html`, and images only from the same origin, `data:`, and `blob:`; resources from other sites that a deployment added to `index.html` are blocked.
+   - **API on another origin**: set `VITE_API_BASE` (or `VITE_API_URL`) at build time (in `frontend/.env` or the build environment); its origin is added to `connect-src`, and changing the API address later requires a rebuild.
+   - **Framing**: a `<meta>` tag cannot set `frame-ancestors`, so the web server must still send `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`.
+   - **Resources from other sites**: scripts and styles are allowed only from the same origin and by the hashes of the inline content in `index.html`, and images only from the same origin, `data:`, and `blob:`; resources from other sites that you added to `index.html` are blocked.
 9. **API clients**:
    - `GET /api/external-tags` and the WebSocket `/api/chat/ws/{user_id}` are removed.
    - The `POST /api/api-tools/parse-spec` response no longer includes `raw_spec`, and specs that use YAML aliases return `400`.
    - Users in `GET /api/admin/users` and `PUT /api/admin/users/{user_id}` contain only `id`, `username`, `email`, `role`, `is_active`, `is_admin`, `created_at`, and `last_login`, without `hashed_password`; `PUT` returns `{message, user}`.
-   - Admin API responses for custom API tools and MCP servers show `••••••••` in place of secret values and gain `credentials_unreadable`. An update replaces the whole field with what you send; keys whose value is `••••••••` keep their stored value, and such a key with no stored value returns `400`.
+   - Admin API responses for custom API tools and MCP servers show `••••••••` in place of secret values and gain `credentials_unreadable`.
+   - An update to these tools and servers replaces the whole field with what you send; keys whose value is `••••••••` keep their stored value, and such a key with no stored value returns `400`.
    - The `approval_required` event gains `target`, which names where the request is actually sent.
    - `POST /api/auth/login` can return `429` with `Retry-After`; with registration closed, `POST /api/auth/register` returns `403`, and `GET /api/auth/registration` (which returns `{"enabled": bool}`) tells you beforehand.
    - After a successful `POST /api/auth/change-password`, or a `PUT /api/auth/me` with `new_password`, every token, the current one included, is invalid; sign in again with the new password.
-   - `/docs`, `/redoc`, and `/openapi.json` are served only with `ENABLE_API_DOCS=true`.
 10. **Verify**:
     - [ ] `GET http://localhost:8001/health` returns `{"status": "healthy"}`, and with `ENABLE_API_DOCS=false` `/docs` returns `404`.
     - [ ] An account created with `create_user.py` can sign in, and with `ALLOW_REGISTRATION=false` the login page shows no sign-up link.
@@ -412,26 +471,32 @@ For upgrading from 4.0.0 to 5.0.0; see the [CHANGELOG](../CHANGELOG_en.md#500---
 
 ### Rolling back to 4.0.0
 
-1. Stop the backend and check out the 4.0.0 code. Switch back to the virtualenv you kept from before the upgrade, or install 4.0.0's `requirements.txt` (no pinned versions or hashes) into a new one. The frontend's `package.json` did not change, so running `bun run build` again with the 4.0.0 code is enough.
+1. Stop the backend and check out the 4.0.0 code:
+   - **Backend**: switch back to the virtualenv you kept from before the upgrade, or install 4.0.0's `requirements.txt` (no pinned versions or hashes) into a new one.
+   - **Frontend**: `package.json` did not change, so running `bun run build` again with the 4.0.0 code is enough.
 2. Restore `.env` from the step 1 backup. 4.0.0 ignores settings it does not know, so leftover settings such as `ALLOW_REGISTRATION` and `TOOL_SECRETS_KEY` are harmless, but `DATABASE_URL` must match the database you restore.
 3. For the database, pick one:
-   - **Restore the backup** (recommended): the cleanest option, but conversations, documents, and accounts added after the upgrade are lost. Tool credentials are now encrypted, and 4.0.0 cannot read them; it treats them as not set.
-   - **Keep the current database**: re-enter the credentials of every custom API tool and MCP server in 4.0.0. 4.0.0 ignores the `users.tokens_valid_after` column; however, in a brand-new database created by the new release this column is `NOT NULL` without a default, so 4.0.0 fails to create accounts until you drop the column or give it a default. If you upgrade again later, accounts created during the rollback have no value in this column; the new release fills it with `created_at` on every start, so no manual step is needed.
-4. PostgreSQL container: the 4.0.0 `backend/docker-compose.yml` does not need `POSTGRES_APP_USER` or `POSTGRES_APP_PASSWORD`; recreate the container with `docker compose up -d`, and the application account left in the volume does not affect 4.0.0. A `pg_dump` backup restored as `postgres` leaves the tables owned by `postgres`, so keep the `DATABASE_URL` from the backed-up `.env`, which connects as `postgres`; if you keep the current database, the application account owns the tables and 4.0.0 can keep connecting with it.
+   - **Restore the backup** (recommended): the cleanest option, but conversations, documents, and accounts added after the upgrade are lost.
+   - **Keep the current database**: tool credentials are now encrypted, and 4.0.0 cannot read them and treats them as not set, so re-enter the credentials of every custom API tool and MCP server in 4.0.0. Also note the `users.tokens_valid_after` column:
+     - 4.0.0 ignores it. However, in a brand-new database created by the new release it is `NOT NULL` without a default, so 4.0.0 fails to create accounts until you drop the column or give it a default.
+     - If you upgrade again later, accounts created during the rollback have no value in it; the new release fills it with `created_at` on every start, so no manual step is needed.
+4. PostgreSQL container: the 4.0.0 `backend/docker-compose.yml` does not need `POSTGRES_APP_USER` or `POSTGRES_APP_PASSWORD`; recreate the container with `docker compose up -d`, and the application account left in the volume does not affect 4.0.0. The account in `DATABASE_URL` depends on the database:
+   - **A `pg_dump` backup restored as `postgres`**: `postgres` owns the tables, so keep the `DATABASE_URL` from the backed-up `.env`, which connects as `postgres`.
+   - **The current database**: the application account owns the tables, and 4.0.0 can keep connecting with it.
 
 ### After upgrading to 5.0.0
 
 <details>
 <summary><b>Startup fails with <code>Field required</code></b></summary>
 
-`.env` is missing new required settings. The error names each missing field; add them as described in step 3 of the [upgrade steps](#upgrade-steps-for-500), with the recommended values from `backend/.env.example`.
+`.env` is missing new required settings, and the error names each missing field. Add them as in step 3 of the [upgrade steps](#upgrade-steps-for-500).
 
 </details>
 
 <details>
 <summary><b>Startup fails because <code>TOOL_SECRETS_KEY</code> is not a Fernet key</b></summary>
 
-The error is logged in Chinese as TOOL_SECRETS_KEY 必須是 Fernet 金鑰. `TOOL_SECRETS_KEY` still holds the template value or is not a valid Fernet key; generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. If credentials were already encrypted with a key, put that key back instead, because a new key cannot decrypt them.
+The error is logged in Chinese as TOOL_SECRETS_KEY 必須是 Fernet 金鑰. `TOOL_SECRETS_KEY` still holds the template value or is not a valid Fernet key; generate one with the command in step 3 of the [upgrade steps](#upgrade-steps-for-500). If credentials were already encrypted with a key, put that key back instead, because a new key cannot decrypt them.
 
 </details>
 
@@ -447,7 +512,16 @@ Behind a reverse proxy without `FORWARDED_ALLOW_IPS`, every user's source addres
 <details>
 <summary><b>Tool credentials cannot be decrypted (<code>credentials_unreadable</code>)</b></summary>
 
-Admin API responses show `credentials_unreadable` as `true` with the credential fields set to `null`; the live test and discovery of those tools return `400` saying the credentials cannot be decrypted with the current `TOOL_SECRETS_KEY` and must be entered again (無法以目前的 TOOL_SECRETS_KEY 解密工具憑證，請重新輸入), and calls from the agent fail with only an error code. The current `TOOL_SECRETS_KEY` is not the key the credentials were encrypted with: if you can recover the original key, put it back and restart the backend; otherwise re-enter the credentials of those custom API tools and MCP servers on the AI tools page and save. Fields sent back with the `••••••••` mask return `400`, because there is no stored value to keep.
+The current `TOOL_SECRETS_KEY` is not the key the credentials were encrypted with:
+
+- **If you can recover the original key**: put it back and restart the backend.
+- **If you cannot**: re-enter the credentials of those custom API tools and MCP servers on the AI tools page and save. Fields sent back with the `••••••••` mask have no stored value to keep and return `400`.
+
+What you see:
+
+- Admin API responses show `credentials_unreadable` as `true` with the credential fields set to `null`.
+- The live test and discovery of those tools return `400` with the message 「無法以目前的 TOOL_SECRETS_KEY 解密工具憑證，請重新輸入」 (cannot decrypt with the current key; enter the credentials again).
+- Calls from the agent fail with only an error code.
 
 </details>
 
@@ -462,14 +536,14 @@ Admin API responses show `credentials_unreadable` as `true` with the credential 
 <details>
 <summary><b>Registration returns <code>403</code></b></summary>
 
-This is expected with `ALLOW_REGISTRATION=false`; the response says registration is closed and asks the user to contact an admin (目前不開放註冊，請聯絡管理員建立帳號). Have an admin create the account with `scripts/create_user.py`, as in step 6 of the [upgrade steps](#upgrade-steps-for-500); set `ALLOW_REGISTRATION` to `true` and restart the backend only if you do want open registration.
+This is expected with `ALLOW_REGISTRATION=false`; the response says registration is closed and asks the user to contact an admin (目前不開放註冊，請聯絡管理員建立帳號). Have an admin create the account as in step 6 of the [upgrade steps](#upgrade-steps-for-500); set `ALLOW_REGISTRATION` to `true` and restart the backend only if you do want open registration.
 
 </details>
 
 <details>
 <summary><b>PostgreSQL reports <code>must be owner of table</code> or <code>permission denied for table</code></b></summary>
 
-The backend now connects as the application account, but the tables still belong to `postgres`, which means `20-app-role.sh` has not run yet. The script is safe to rerun, and one run hands every table in `public` to the application account; see step 4 of the [upgrade steps](#upgrade-steps-for-500).
+The backend now connects as the application account, but the tables still belong to `postgres`, which means `20-app-role.sh` has not run yet. Run it once as in step 4 of the [upgrade steps](#upgrade-steps-for-500).
 
 - Running the script reports `No such file or directory`: the container was created from the old compose setup and has no mount for the script; recreate it with `docker compose up -d --wait` first.
 - Connecting reports `password authentication failed`: the application account does not exist yet, or the user name or password in `DATABASE_URL` differs from `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD`. Every run of the script resets the password to the current `POSTGRES_APP_PASSWORD`.
@@ -479,29 +553,43 @@ The backend now connects as the application account, but the tables still belong
 <details>
 <summary><b><code>bun install</code> fails with <code>lockfile had changes, but lockfile is frozen</code></b></summary>
 
-`package.json` and `bun.lock` disagree. If you did not mean to change frontend packages, restore both files to the versions in the repository and install again. If you did, the message's suggestion to re-run without `--frozen-lockfile` does not apply, because the setting comes from `frontend/bunfig.toml`: temporarily set `frozenLockfile` there to `false`, run `bun add` or `bun remove`, set it back to `true`, and commit `package.json` and `bun.lock` together.
+`package.json` and `bun.lock` disagree:
+
+- **You did not mean to change frontend packages**: restore both files to the versions in the repository and install again.
+- **You did**: temporarily turn off `frozenLockfile` and update as in step 2 of the [upgrade steps](#upgrade-steps-for-500). The message's suggestion to re-run without `--frozen-lockfile` does not apply, because the setting comes from `frontend/bunfig.toml`.
 
 </details>
 
 <details>
 <summary><b><code>pip install -r requirements.txt</code> reports a hash error</b></summary>
 
-Every package in `requirements.txt` carries hashes, so pip installs in hash-checking mode:
+Go by the error message:
 
-- `THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE`: a downloaded file differs from the one that was locked. If you changed a version in `requirements.txt` by hand, regenerate the file from `requirements.in` instead; if you install from a source other than PyPI (such as a private mirror), make sure it serves the same files as PyPI. Otherwise the file may have been tampered with, so do not bypass the check.
+- `THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE`: a downloaded file differs from the one that was locked.
+  - If you changed a version in `requirements.txt` by hand, regenerate the file from `requirements.in` instead.
+  - If you install from a source other than PyPI (such as a private mirror), make sure it serves the same files as PyPI.
+  - Otherwise the file may have been tampered with, so do not bypass the check.
 - `Hashes are required in --require-hashes mode` or `all requirements must have their versions pinned with ==`: `requirements.txt` contains a package without hashes or without a pinned version, usually one added by hand. Edit `requirements.in` instead and regenerate the file with `uv pip compile`.
 
 </details>
 
 ## Upgrading from 3.0.0 to 4.0.0
 
-For upgrading from 3.0.0 to 4.0.0; see the [CHANGELOG](../CHANGELOG_en.md#400---2026-09-27) for every change. This release is a security pass: no index rebuild is needed, and new table columns are added automatically at startup. The hands-on work is mostly about `.env`, `backend/keys/`, the PostgreSQL container, and how the frontend is served.
+This release is a security pass; see the [CHANGELOG](../CHANGELOG_en.md#400---2026-09-27) for every change.
+
+**What to do**:
+
+- Tidy `.env` and check the RSA keys in `backend/keys/`.
+- Set a password for the PostgreSQL container.
+- Serve the frontend as a production build from a real web server.
+
+**What changes**: new table columns are added automatically at startup, and no index rebuild is needed; the table below lists the rest.
 
 ### Changes and required actions
 
 | Item | 3.0.0 | 4.0.0 | Action |
 |---|---|---|---|
-| JWT signing | Development fell back to HS256 (`JWT_SECRET_KEY`) when the RSA keys could not load | Always RS256; the backend refuses to start if the keys cannot be loaded or generated | Make sure `backend/keys/` exists and is writable by the backend account; `JWT_SECRET_KEY` and `JWT_ALGORITHM` can be removed from `.env` |
+| JWT signing | Development fell back to HS256 (`JWT_SECRET_KEY`) when the RSA keys could not load | Always RS256; the backend refuses to start if the keys cannot be loaded or generated | Tidy `.env` and check the keys as in steps 3 and 4 of the [upgrade steps](#upgrade-steps) |
 | Token validation | Identity and `is_admin` came from the token | Every request loads the account by `sub`; deactivated or deleted accounts lose access immediately | None; existing tokens stay valid while the account exists and is active |
 | Refresh tokens | `POST /api/auth/refresh` read a claim that does not exist and always failed | Works, and each refresh token is single-use | Clients that call it themselves must use the new cookie from every response |
 | PostgreSQL container | Built-in password `postgres`, port open on every interface | `POSTGRES_PASSWORD` is required, and only `127.0.0.1:7690` is bound | Set `POSTGRES_PASSWORD` and update `DATABASE_URL` |
@@ -516,11 +604,11 @@ For upgrading from 3.0.0 to 4.0.0; see the [CHANGELOG](../CHANGELOG_en.md#400---
 ### Upgrade steps
 
 1. **Stop and back up**: stop the backend and back up the database, `backend/data/`, `backend/keys/`, and `backend/.env`.
-2. **Update the code**: after fetching the new code, run `pip install -r requirements.txt` in `backend/` and `bun install` in `frontend/`.
+2. **Update the code**: fetch the new code, then run `pip install -r requirements.txt` in `backend/` and `bun install` in `frontend/`.
 3. **Tidy `.env`**:
-   - Remove `JWT_SECRET_KEY` and `JWT_ALGORITHM`. Leaving them is harmless; the backend ignores them.
+   - Remove `JWT_SECRET_KEY` and `JWT_ALGORITHM`; leaving them is harmless, because the backend ignores them.
    - If a reverse proxy in front of the backend *overwrites* `X-Forwarded-For` (for example nginx with `proxy_set_header X-Forwarded-For $remote_addr;`), add `FORWARDED_ALLOW_IPS=<proxy address>`; do **not** set it behind the Vite dev proxy.
-4. **Check the RSA keys**: `backend/keys/jwt_private.pem` and `jwt_public.pem` must exist and be readable; without them the backend generates a pair on first start, so the directory must be writable by the backend account. Keeping the existing keys keeps existing tokens valid.
+4. **Check the RSA keys**: `backend/keys/jwt_private.pem` and `jwt_public.pem` must exist and be readable; keeping the existing keys keeps existing tokens valid. Without them the backend generates a pair on first start, so the directory must be writable by the backend account.
 5. **PostgreSQL container (when using `backend/docker-compose.yml`)**:
    - Add `POSTGRES_PASSWORD=<random string>` to `backend/.env`; without it `docker compose` refuses to start.
    - An existing data volume was initialized with the old password `postgres`, and `POSTGRES_PASSWORD` only applies on first initialization. Start the container with the old setup, change the password, and then update `DATABASE_URL`:
@@ -533,10 +621,12 @@ For upgrading from 3.0.0 to 4.0.0; see the [CHANGELOG](../CHANGELOG_en.md#400---
    - Set `DATABASE_URL` to `postgresql+psycopg2://postgres:<new password>@localhost:7690/chatbot` (percent-encode special characters), then recreate the container with `docker compose up -d` to apply the port binding on `127.0.0.1` only.
 6. **Start the backend**: `python main.py`. At startup `upgrade_schema()` adds the `requires_approval` column to `custom_api_tools` and `mcp_servers` and backfills it: `true` for API tools whose method is not `GET`, `HEAD`, or `OPTIONS`, and `true` for every MCP server.
 7. **Review the tools**: as an admin, open the AI tools page:
-   - Adjust each tool's "requires user confirmation" to match what it really does. `GET` tools default to no confirmation; turn it on if a tool changes state or sends data out.
-   - Servers created from the old `mcp_fetch` preset are not deleted, but they bypass `web_fetch`'s outbound protections; delete or disable them.
-   - Servers created from the old `mcp_filesystem` preset still point at `./data` (the backend's data directory). Change the root to the absolute path of `backend/mcp_filesystem_sandbox` or another dedicated directory, pin the package to a reviewed version, and run discovery again.
-8. **Serving the frontend**: `bun run dev` and `bun run preview` listen on `localhost` only. Deployments that let LAN devices reach the dev server directly should build with `bun run build`, serve `frontend/build/` from a real web server such as nginx that reverse-proxies `/api`, and send `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`.
+   - **"Requires user confirmation"**: adjust it for each tool to match what the tool really does. `GET` tools default to no confirmation; turn it on if a tool changes state or sends data out.
+   - **Servers from the old `mcp_fetch` preset**: they are not deleted, but they bypass `web_fetch`'s outbound protections; delete or disable them.
+   - **Servers from the old `mcp_filesystem` preset**: they still point at `./data` (the backend's data directory). Change the root to the absolute path of `backend/mcp_filesystem_sandbox` or another dedicated directory, pin the package to a reviewed version, and run discovery again.
+8. **Serving the frontend**: `bun run dev` and `bun run preview` listen on `localhost` only. Deployments that let LAN devices reach the dev server directly change to this:
+   - Build with `bun run build`, and serve `frontend/build/` from a real web server such as nginx that reverse-proxies `/api`.
+   - Send `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`.
 9. **Verify**:
    - [ ] After staying idle past the access token lifetime, the frontend refreshes the token and keeps working.
    - [ ] After deactivating a test account, that account's next request gets `401` right away.
@@ -554,14 +644,14 @@ For upgrading from 3.0.0 to 4.0.0; see the [CHANGELOG](../CHANGELOG_en.md#400---
 <details>
 <summary><b>The backend fails to start with an error about <code>backend/keys</code> or the RSA keys</b></summary>
 
-The new release no longer falls back to HS256. Make sure `backend/keys/` exists and is writable by the backend account (needed when the keys are first generated), and that `jwt_private.pem` and `jwt_public.pem` are intact. For containers or read-only file systems, mount pre-generated keys.
+As in step 4 of the [upgrade steps](#upgrade-steps), make sure `backend/keys/` exists and is writable by the backend account, and that `jwt_private.pem` and `jwt_public.pem` are intact. For containers or read-only file systems, mount pre-generated keys.
 
 </details>
 
 <details>
 <summary><b><code>docker compose up</code> says <code>POSTGRES_PASSWORD</code> must be set</b></summary>
 
-The compose file no longer ships a password. Set `POSTGRES_PASSWORD` in `backend/.env` (or the shell), and change the password of an existing volume separately with `ALTER USER`; see step 5 of the [upgrade steps](#upgrade-steps).
+The compose file no longer ships a password. Set `POSTGRES_PASSWORD` in `backend/.env` (or the shell), and change the password of an existing volume with `ALTER USER`; see step 5 of the [upgrade steps](#upgrade-steps).
 
 </details>
 
@@ -575,7 +665,7 @@ The dev and preview servers listen on `localhost` only, on purpose. Serve a prod
 <details>
 <summary><b>All users share one rate limit quota</b></summary>
 
-Without `FORWARDED_ALLOW_IPS`, rate limiting counts the direct peer, so behind a reverse proxy everyone's source IP is the proxy. If the proxy overwrites `X-Forwarded-For`, set its address as `FORWARDED_ALLOW_IPS`; otherwise raise `RATE_LIMIT_PER_MINUTE`.
+Without `FORWARDED_ALLOW_IPS`, rate limiting counts the direct peer, so behind a reverse proxy everyone's source IP is the proxy. If the proxy overwrites `X-Forwarded-For`, set `FORWARDED_ALLOW_IPS` to its address; otherwise raise `RATE_LIMIT_PER_MINUTE`.
 
 </details>
 
@@ -591,7 +681,9 @@ Without `FORWARDED_ALLOW_IPS`, rate limiting counts the direct peer, so behind a
 
 ## Upgrading from 2.x to 3.0.0
 
-3.0.0 is a major release with incompatible changes to the index format, the required settings, and tool management permissions. The hands-on work takes about 15 minutes, plus one index rebuild: the rebuild re-extracts text, asks the LLM for a new summary, and embeds every document, so its duration grows with the size of your library.
+Steps 0 to 5 take about 15 minutes of hands-on work, plus one index rebuild. The rebuild re-extracts text, asks the LLM for a new summary, and embeds every document, so its duration grows with the size of your library.
+
+This is a major release with incompatible changes to the index format, the required settings, and tool management permissions.
 
 ### Overview
 
@@ -736,7 +828,7 @@ For every document in the database the rebuild re-extracts text from `UPLOAD_DIR
 <details>
 <summary><b>Startup fails with <code>Field required</code></b></summary>
 
-A required setting is missing from `.env`. The error names each missing field; add them as described in [Step 2](#step-2-update-env).
+A required setting is missing from `.env`, and the error names each missing field. Add them as described in [Step 2](#step-2-update-env).
 
 </details>
 
@@ -771,6 +863,6 @@ This is expected in 3.0.0. Tools are shared by every user's agent and `stdio` se
 Check the server's `last_error`:
 
 - It mentions SSRF: the URL or one of its redirect targets failed SSRF validation, most likely because the server is local or on the intranet; switch it to the `stdio` transport. The error code maps to the exact reason in the server log.
-- It shows only an error code: most likely the `stdio` subprocess is missing a variable it used to inherit from the backend. Add it to `env_vars` and run discovery again; the error code maps to the full exception in the server log.
+- It shows only an error code: most likely the `stdio` subprocess is missing a variable it used to inherit from the backend. Add it to `env_vars` and run discovery again. The error code maps to the full exception in the server log.
 
 </details>

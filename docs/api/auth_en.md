@@ -24,22 +24,30 @@
 
 | Token | Where it lives | Lifetime | Purpose |
 |---|---|---|---|
-| Access token | `tokens.access_token` in the JSON response; the frontend sends it in the `Authorization` header | `ACCESS_TOKEN_EXPIRE_MINUTES` (30 minutes by default) | Calls every signed-in endpoint; carries `sub`, `sid`, `epoch`, `username`, `email`, `role`, and `is_admin`, but the backend uses only `sub`, `sid`, `epoch`, and `iat` to check the database account and the session; the identity and permissions in the database are authoritative |
-| Refresh token | HttpOnly cookie `refresh_token`, path `/api/auth` | `REFRESH_TOKEN_EXPIRE_DAYS` (7 days by default) | Used only by `POST /api/auth/refresh`, and only once; every exchange resets the cookie; carries `sub`, `sid`, and `epoch` |
+| Access token | `tokens.access_token` in the JSON response; the frontend sends it in the `Authorization` header | `ACCESS_TOKEN_EXPIRE_MINUTES` (30 minutes by default) | Calls every signed-in endpoint. Carries `sub`, `sid`, `epoch`, `username`, `email`, `role`, and `is_admin`; the backend uses only `sub`, `sid`, `epoch`, and `iat` to check the database account and the session, and takes the identity and permissions from the database |
+| Refresh token | HttpOnly cookie `refresh_token`, path `/api/auth` | `REFRESH_TOKEN_EXPIRE_DAYS` (7 days by default) | Used only by `POST /api/auth/refresh`, and only once; every exchange resets the cookie. Carries `sub`, `sid`, and `epoch` |
 
-Tokens are always signed RS256 with an RSA-2048 private key; the backend refuses to start if the RSA keys cannot be loaded. `tokens.refresh_token` in the JSON response is always an empty string because the real refresh token only lives in the cookie, and `expires_in` is currently always `1800`; the `exp` claim inside the token is authoritative. The `iat` of access and refresh tokens is in seconds with a microsecond fraction (RFC 7519 NumericDate allows fractions, for example `1791561600.640123`), while `exp` stays in whole seconds; clients that decode tokens themselves should not assume `iat` is an integer.
+- Tokens are signed RS256 with an RSA-2048 private key; the backend refuses to start if the RSA keys cannot be loaded.
+- `tokens.refresh_token` in the JSON response is always an empty string, because the refresh token lives only in the cookie.
+- `expires_in` is currently always `1800`; the token's `exp` claim (whole seconds) is authoritative.
+- `iat` is in seconds with a microsecond fraction (RFC 7519 NumericDate allows fractions, for example `1791561600.640123`), so clients that decode tokens themselves should not assume it is an integer.
 
-**Sessions**: `sid` identifies one sign-in (or registration), and every token refreshed from it keeps the same value. Signing out, or using a refresh token again after it was exchanged (see [`POST /api/auth/refresh`](#post-apiauthrefresh)), ends the whole session by its `sid`, and every token issued to it stops working; sign-ins on other devices have their own `sid` and are not affected. `epoch` is the account's `tokens_valid_after` when the token was issued; it must equal the account's current value, otherwise the request gets `401`.
+**Sessions**: `sid` identifies one sign-in (or registration), and every token refreshed from it keeps the same value. Signing out, or using a refresh token again after it was exchanged (see [`POST /api/auth/refresh`](#post-apiauthrefresh)), ends the whole session by its `sid`, and every token issued to it stops working. Sign-ins on other devices have their own `sid` and are not affected.
 
-**A password change revokes every token**: `users.tokens_valid_after` equals the creation time when an account is created and is set to the current time on a password change ([`POST /api/auth/change-password`](#post-apiauthchange-password)) or when an admin deactivates the account, so reactivating it later does not bring old tokens back; access and refresh tokens issued (`iat`) before it get `401`, including the access token that made the request and sessions on other devices. The comparison is to the microsecond, so tokens issued earlier in the same second as the password change are rejected too, while tokens issued after the change (for example by signing in again right away) work as usual. A successful change also clears the refresh token cookie, so the client must sign in again with the new password (the frontend clears its sign-in state and returns to the login page, and so do the other tabs of the same browser).
+**A password change revokes every token**:
+
+- `users.tokens_valid_after` equals the creation time when an account is created, and is set to the current time on a password change ([`POST /api/auth/change-password`](#post-apiauthchange-password)) or when an admin resets the password or deactivates the account; reactivating it later does not bring old tokens back.
+- Access and refresh tokens issued (`iat`) before it get `401`, including the access token that made the password change request and sessions on other devices. The comparison is to the microsecond: tokens issued earlier in the same second as the password change are rejected too, while tokens issued after it (for example by signing in again right away) work as usual.
+- `epoch` is the `tokens_valid_after` when the token was issued; it must equal the account's current value, otherwise the request gets `401`.
+- A successful change also clears the refresh token cookie, so the client must sign in again with the new password. The frontend clears its sign-in state and returns to the login page, and so do the other tabs of the same browser.
 
 ## POST /api/auth/register
 
 Create an account and sign in: the access token is returned and the refresh token is set as a cookie. New accounts are always regular users.
 
-Registration is open only when the required setting `ALLOW_REGISTRATION` is `true`. With `false` (the template value) registration requests get `403` and a security log entry (`REGISTER_REJECTED`), and accounts, including the first admin, are created by an administrator running `python scripts/create_user.py --username <name> --email <email>` in `backend/`: the password is entered interactively twice and follows the same rules as registration, and `--admin` creates an admin (see [configuration reference: registration and account creation](../configuration_en.md#registration-and-account-creation)). Clients can check whether registration is open with [`GET /api/auth/registration`](#get-apiauthregistration) first.
-
-This endpoint is for `EMAIL_ENABLED=false` only. With [email turned on](../configuration_en.md#sending-email) it returns `400`; use [`POST /api/auth/register/email`](#post-apiauthregisteremail) and [`POST /api/auth/register/complete`](#post-apiauthregistercomplete) instead.
+- Registration is open only when the required setting `ALLOW_REGISTRATION` is `true`; with `false` (the template value) requests get `403` and a security log entry (`REGISTER_REJECTED`). Clients can check first with [`GET /api/auth/registration`](#get-apiauthregistration).
+- While it is closed, an administrator creates accounts, including the first admin, with `scripts/create_user.py`; see [configuration reference: registration and account creation](../configuration_en.md#registration-and-account-creation).
+- This endpoint is for `EMAIL_ENABLED=false` only. With [email turned on](../configuration_en.md#sending-email) it returns `400`; use [`POST /api/auth/register/email`](#post-apiauthregisteremail) and [`POST /api/auth/register/complete`](#post-apiauthregistercomplete) instead.
 
 **Request body**
 
@@ -76,7 +84,9 @@ This endpoint is for `EMAIL_ENABLED=false` only. With [email turned on](../confi
 
 | Status | When |
 |---|---|
-| `400` | The username or email is taken (`使用者名稱已被使用`, `電子郵件已被使用`, or `使用者名稱或電子郵件已被使用` when another request took the same name or email at the same time), or the password breaks the rules (`密碼長度至少需要 8 個字元，前後的空白不算`, "the password needs at least 8 characters, not counting leading and trailing spaces", or `這個密碼太常見，容易被猜中，請換一個`, "this password is too common and easy to guess; choose another"); with `EMAIL_ENABLED=true`, always `請先驗證電子郵件，再建立帳號` ("verify the email address before creating an account") |
+| `400` | The username or email is taken: `使用者名稱已被使用`, `電子郵件已被使用`, or `使用者名稱或電子郵件已被使用` when another request took the same name or email at the same time |
+| `400` | The password breaks the rules: `密碼長度至少需要 8 個字元，前後的空白不算` ("the password needs at least 8 characters, not counting leading and trailing spaces") or `這個密碼太常見，容易被猜中，請換一個` ("this password is too common and easy to guess; choose another") |
+| `400` | `請先驗證電子郵件，再建立帳號` ("verify the email address before creating an account"): always with `EMAIL_ENABLED=true` |
 | `403` | `目前不開放註冊，請聯絡管理員建立帳號` ("registration is closed; ask an administrator for an account"), when `ALLOW_REGISTRATION=false` |
 | `422` | Field format errors (length, characters, email format) |
 | `429` | `嘗試次數過多，請稍後再試` ("too many attempts; try again later"): after 100 registrations from one source IP within an hour, further ones pause for an hour; the response includes `Retry-After`. Attempts that fail because the name or email is taken count too; field format errors and passwords that break the rules do not |
@@ -89,7 +99,12 @@ Send the verification letter for a registration; no sign-in is needed. Available
 
 **Response**: `202 Accepted` `{"message": "驗證信已寄出，請開啟信中的連結完成註冊", "success": true}` ("the verification letter was sent; open the link in it to complete the registration")
 
-The response is the same whether or not the address has an account. If it has none, the letter contains the registration link (`<PUBLIC_URL>/register#token=<token>`), valid for 60 minutes; if it has one, the letter names the account and asks the reader to sign in. Letters are sent in the background, so the response does not mean the letter has arrived. One address gets at most 5 letters within an hour; beyond that the response stays the same but nothing is sent.
+Letters are sent in the background, so the response does not mean the letter has arrived. The response is the same whether or not the address has an account; only the letter differs:
+
+- No account yet: the registration link (`<PUBLIC_URL>/register#token=<token>`), valid for 60 minutes.
+- Has an account: names the account and asks the reader to sign in.
+
+One address gets at most 5 letters within an hour; beyond that the response stays the same but nothing is sent.
 
 | Status | When |
 |---|---|
@@ -112,7 +127,9 @@ Create the account with the token from the link in the letter and sign in; no si
 
 | Status | When |
 |---|---|
-| `400` | `連結無效或已過期，請重新申請` ("the link is invalid or has expired; request a new one"), also with `EMAIL_ENABLED=false`; `使用者名稱已被使用` (username taken); `電子郵件已被使用` (email taken, for example because this link has already created an account); `使用者名稱或電子郵件已被使用`; or a password that breaks the rules, with the same messages as registration |
+| `400` | `連結無效或已過期，請重新申請` ("the link is invalid or has expired; request a new one"), also with `EMAIL_ENABLED=false` |
+| `400` | `使用者名稱已被使用` (username taken), `電子郵件已被使用` (email taken, for example because this link has already created an account), or `使用者名稱或電子郵件已被使用` |
+| `400` | The password breaks the rules, with the same messages as registration |
 | `403` | `目前不開放註冊，請聯絡管理員建立帳號`, when `ALLOW_REGISTRATION=false` |
 | `422` | Field format errors, or a token over the length limit |
 | `429` | `嘗試次數過多，請稍後再試`: within an hour, after 100 attempts from one source IP or 20 for one email address, further ones pause for an hour; the response includes `Retry-After`. Invalid links, field format errors, and passwords that break the rules are not counted |
@@ -125,20 +142,21 @@ Sign in with a username **or** an email address; letter case must match the acco
 
 **Response**: `200 OK` with the same shape as registration (`message` is `登入成功`), and `last_login` is updated. Passwords stored as legacy bcrypt hashes are re-hashed with Argon2 on a successful sign-in.
 
-**Login throttling**:
+**Login throttling**: failures are counted in three ways, each within a window of `LOGIN_FAILURE_WINDOW_SECONDS` seconds; when any of them reaches its threshold, logins pause for `LOGIN_LOCKOUT_SECONDS` seconds:
 
-- Failures are counted in three ways, each within a window of `LOGIN_FAILURE_WINDOW_SECONDS` seconds; when any of them reaches its threshold, logins pause for `LOGIN_LOCKOUT_SECONDS` seconds:
+| Count | Threshold | What pauses |
+|---|---|---|
+| One source IP against one account | `LOGIN_MAX_FAILURES_PER_ACCOUNT` | Logins to this account from this IP; other IPs are not affected |
+| One account, total over all source IPs | 5 times `LOGIN_MAX_FAILURES_PER_ACCOUNT` | Logins to this account from every IP |
+| One source IP, total over all accounts | `LOGIN_MAX_FAILURES_PER_ADDRESS` | Logins to any account from this IP |
 
-  | Count | Threshold | What pauses |
-  |---|---|---|
-  | One source IP against one account | `LOGIN_MAX_FAILURES_PER_ACCOUNT` | Logins to this account from this IP; other IPs are not affected |
-  | One account, total over all source IPs | 5 times `LOGIN_MAX_FAILURES_PER_ACCOUNT` | Logins to this account from every IP |
-  | One source IP, total over all accounts | `LOGIN_MAX_FAILURES_PER_ADDRESS` | Logins to any account from this IP |
-
-- A username and an email address of the same account share their counts; unknown accounts are counted too, distinguished by the exact content of the `username` field. A wrong current password when [changing the password](#post-apiauthchange-password) or the [email address](#put-apiauthme) counts as well. The source IP is determined the same way as for rate limiting (see [0. Conventions](../api_en.md#conventions)).
-- The attempt that reaches the threshold still gets `401`; during the pause every login request gets `429` with `Retry-After` set to the remaining seconds (rounded up), the password is not checked even when it is correct, and the response does not reveal whether it was. The pause lifts on its own and counting starts over; it affects only sign-ins, password changes, and email changes, and tokens already issued keep working.
-- A successful sign-in clears only this IP's count for this account; the account and IP totals last until the window passes. When users reach the backend through a proxy and share one source IP, set the per-address threshold higher than the per-account one.
-- All four settings are required (minimum 1); `backend/.env.example` uses `5`, `20`, `900`, and `900`. See [configuration reference: login throttling](../configuration_en.md#login-throttling).
+- **Accounts**: a username and an email address of the same account share their counts. Unknown accounts are counted too, distinguished by the exact content of the `username` field.
+- **Source IP**: determined the same way as for rate limiting (see [Conventions](../api_en.md#conventions)). When users reach the backend through a proxy and share one source IP, set the per-address threshold higher than the per-account one.
+- **Other failures that count**: a wrong current password when [changing the password](#post-apiauthchange-password) or the [email address](#put-apiauthme).
+- **During the pause**: the attempt that reaches the threshold still gets `401`; after it, every login request gets `429` with `Retry-After` set to the remaining seconds (rounded up). The password is not checked even when it is correct, and the response does not reveal whether it was. The pause lifts on its own and counting starts over.
+- **What it affects**: only sign-ins, password changes, and email changes; tokens already issued keep working.
+- **After a successful sign-in**: only this IP's count for this account is cleared; the account and IP totals last until the window passes.
+- **Settings**: all four are required (minimum 1). `backend/.env.example` uses `5` per account, `20` per address, and `900` seconds for both the window and the pause; see [configuration reference: login throttling](../configuration_en.md#login-throttling).
 
 | Status | When |
 |---|---|
@@ -151,9 +169,12 @@ Sign in with a username **or** an email address; letter case must match the acco
 
 ## POST /api/auth/refresh
 
-Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub` (the account must exist and be active, and the token must not be older than `tokens_valid_after`), and the used refresh token is revoked immediately, so reusing it returns `401` (if the same token is sent twice at once, only one request succeeds) and writes `REFRESH_TOKEN_REUSED` to the security log.
+Read the refresh token from the cookie, issue a new access token, and reset the cookie; no `Authorization` header is needed. The token is likewise mapped to the database account by `sub`: the account must exist and be active, and the token must not be older than `tokens_valid_after`.
 
-Reuse within 30 seconds of the exchange can be just two tabs refreshing at the same time, so the session stays active; after 30 seconds the token is treated as possibly leaked and the whole session ends, so that device must sign in again while other devices are not affected. `session_ended` in the security log records whether the session ended for this reason.
+A used refresh token is revoked immediately. Reusing it returns `401` (if the same token is sent twice at once, only one request succeeds) and writes `REFRESH_TOKEN_REUSED` to the security log, where `session_ended` records whether the session ended for this reason:
+
+- Within 30 seconds of the exchange: this can be just two tabs refreshing at the same time, so the session stays active.
+- After 30 seconds: the token is treated as possibly leaked and the whole session ends. That device must sign in again; other devices are not affected.
 
 The frontend signs out only on a `401`; it keeps the sign-in state on `429`, `5xx`, and network errors and tries again later. A tab that gets a `401` because another tab refreshed at the same time first waits for that tab's new token.
 
@@ -194,11 +215,13 @@ Change the email address, or send a verification letter for the current one; cha
 
 | Status | When |
 |---|---|
-| `400` | `請輸入目前的密碼` ("enter the current password") or `目前的密碼錯誤` ("the current password is wrong"); with `EMAIL_ENABLED=false` also `該電子郵件已被使用` ("this email is already in use"), and `帳號資料已在其他地方變更，請重新整理後再試` ("the account was changed elsewhere; reload and try again") when another request changed the address or password in the meantime |
+| `400` | `請輸入目前的密碼` ("enter the current password") or `目前的密碼錯誤` ("the current password is wrong") |
+| `400` | Only with `EMAIL_ENABLED=false`: `該電子郵件已被使用` ("this email is already in use"), or `帳號資料已在其他地方變更，請重新整理後再試` ("the account was changed elsewhere; reload and try again") when another request changed the address or password in the meantime |
 | `401` | `密碼已在其他地方變更，請重新登入` ("the password was changed elsewhere; sign in again"): another request changed the password, or an admin reset it, while it was being checked |
 | `404` | `使用者不存在` ("the user does not exist"): the account was deleted in the meantime |
 | `422` | The email address is malformed, or the password exceeds its length limit |
-| `429` | `密碼錯誤次數過多，請稍後再試` ("too many wrong passwords; try again later"): wrong current passwords share their counts and thresholds with [login throttling](#post-apiauthlogin); or `嘗試次數過多，請稍後再試` ("too many attempts; try again later"): after 20 requests for one account within an hour, further ones pause for an hour (counted only when the password is correct, including those that fail afterwards). Both include `Retry-After` |
+| `429` | `密碼錯誤次數過多，請稍後再試` ("too many wrong passwords; try again later"): wrong current passwords share their counts and thresholds with [login throttling](#post-apiauthlogin); the response includes `Retry-After` |
+| `429` | `嘗試次數過多，請稍後再試` ("too many attempts; try again later"): after 20 requests for one account within an hour, further ones pause for an hour (counted only when the password is correct, including those that fail afterwards); the response includes `Retry-After` |
 
 ## POST /api/auth/me/email/confirm
 
@@ -210,7 +233,8 @@ Confirm an email address with the token from the link in the letter; you must be
 
 | Status | When |
 |---|---|
-| `400` | `連結無效或已過期，請重新申請` ("the link is invalid or has expired; request a new one": older than 60 minutes, already used, the password or email address changed since the request, or `EMAIL_ENABLED=false`); `該電子郵件已被使用`; `帳號資料已在其他地方變更，請重新整理後再試` |
+| `400` | `連結無效或已過期，請重新申請` ("the link is invalid or has expired; request a new one"): older than 60 minutes, already used, the password or email address changed since the request, or `EMAIL_ENABLED=false` |
+| `400` | `該電子郵件已被使用`, or `帳號資料已在其他地方變更，請重新整理後再試` |
 | `403` | `這個連結屬於另一個帳號，請用申請的帳號登入後再開啟` ("this link belongs to another account; sign in to the account that asked for it and open it again") |
 | `422` | The token exceeds its length limit |
 
@@ -228,16 +252,17 @@ Confirm an email address with the token from the link in the letter; you must be
 |---|---|
 | `400` | `目前的密碼錯誤` ("the current password is wrong"), or the new password breaks the rules (`密碼長度至少需要 8 個字元，前後的空白不算` or `這個密碼太常見，容易被猜中，請換一個`) |
 | `401` | `密碼已在其他地方變更，請重新登入` ("the password was changed elsewhere; sign in again"): another request changed the password, or an admin reset it, while this one was processed |
-| `422` | The new password is shorter than 8 or longer than 256 characters, or the two entries differ |
+| `404` | `使用者不存在` ("the user does not exist"): the account was deleted in the meantime |
+| `422` | The new password is shorter than 8 characters, any field is longer than 256, or the two entries differ |
 | `429` | `密碼錯誤次數過多，請稍後再試` ("too many wrong passwords; try again later"): wrong current passwords share their counts and thresholds with [login throttling](#post-apiauthlogin); the password is not checked during the pause, and the response includes `Retry-After` |
 
-After a successful change, every token issued to the account, including the access token used for this request and sessions on other devices, stops working at once; the response also clears the refresh token cookie, and the client must sign in again with the new password (see [Token model](#token-model)).
+After a successful change, every token issued to the account stops working at once, and you must sign in again with the new password (see [Token model](#token-model)).
 
 ## POST /api/auth/logout
 
-End the sessions of the access token in the `Authorization` header and of the refresh token in the cookie, and delete the cookie. Every token issued to the session stops working, including earlier refreshed ones and one being refreshed while signing out; when the two tokens belong to different sessions, both end. Sign-ins on other devices are not affected.
+End the sessions of the access token in the `Authorization` header and of the refresh token in the cookie (both, when they differ), and delete the cookie. Every token issued to the session stops working, including earlier refreshed ones and one being refreshed while signing out. Sign-ins on other devices are not affected.
 
-Only the access token's signature and type are verified; its expiry, revocation, and the account's status are not checked, so you can still sign out after the access token expires: the session still ends and the cookie is still cleared (an expired access token is already invalid and is not added to the revocation list). The `Authorization` header is still required, so a cross-site form cannot trigger a logout.
+Only the access token's signature and type are verified; its expiry, revocation, and the account's status are not checked, so you can still sign out after it expires: the session still ends and the cookie is still cleared (an expired access token is not added to the revocation list). The `Authorization` header is still required, so a cross-site form cannot trigger a logout.
 
 **Response**: `200 OK` `{"message": "登出成功", "success": true}`
 
@@ -254,6 +279,11 @@ Only the access token's signature and type are verified; its expiry, revocation,
 
 ## GET /api/auth/registration
 
-Whether self-registration is open; no sign-in is needed. `enabled` is `ALLOW_REGISTRATION`, and `email_verification` is `EMAIL_ENABLED`: when it is `true`, the email address must be verified before registering. The frontend uses it to decide whether the login page shows the sign-up link, and whether the sign-up page asks for the email address first or for everything at once; when registration is closed or the query fails, the sign-up page shows an explanation instead.
+Whether self-registration is open; no sign-in is needed:
+
+- `enabled`: the value of `ALLOW_REGISTRATION`.
+- `email_verification`: the value of `EMAIL_ENABLED`; when it is `true`, the email address must be verified before registering.
+
+The frontend uses it to decide whether the login page shows the sign-up link, and whether the sign-up page asks for the email address first or for everything at once. When registration is closed or the query fails, the sign-up page shows an explanation instead.
 
 **Response**: `200 OK` `{"enabled": false, "email_verification": false}`

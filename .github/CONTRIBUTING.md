@@ -2,7 +2,7 @@
 
 [繁體中文](CONTRIBUTING.md) | [English](CONTRIBUTING_en.md)
 
-感謝你願意改進 AskMiao！本文件說明回報問題、提出建議與提交 Pull Request 的方式。參與前請先閱讀 [行為準則](CODE_OF_CONDUCT.md)。
+感謝你願意改進 AskMiao！參與前請先閱讀 [行為準則](CODE_OF_CONDUCT.md)。
 
 ## 目錄
 
@@ -32,20 +32,20 @@
 - 看過 [疑難排解](../docs/troubleshooting.md)；從舊版升級的問題先對照 [升級指南](../docs/upgrading.md)，啟動失敗多半是缺少必填設定。
 - 遮蔽密碼、權杖、API 金鑰、`TOOL_SECRETS_KEY` 與個人資料。
 
-後端對外只回傳錯誤代碼，完整堆疊只寫在伺服器日誌。回報錯誤時請附上畫面或 API 回應中的錯誤代碼，以及日誌中對應的片段。
+回報錯誤時附上畫面或 API 回應中的錯誤代碼，以及伺服器日誌中對應的片段；完整堆疊只寫在日誌。
 
 ## 開發環境
 
 依 README 的 [快速開始](../README.md#快速開始) 安裝後端與前端。
 
 - 後端需要 Python 3.12 以上，套件以 `pip install -r requirements.txt` 安裝（會驗證雜湊）。
-- 前端以 Bun 管理套件與執行指令，請不要用 npm 或 yarn 安裝，以免產生其他鎖定檔。
+- 前端以 Bun 管理套件與執行指令，不要用 npm 或 yarn 安裝，以免產生其他鎖定檔。
 - 首次啟動會下載約 1.2 GB 的嵌入與重排模型。
 
 ## 動手之前
 
-- **先讀系統約束**：[llms.txt](../llms.txt) 的「系統約束」一節列出修改程式時必須遵守的規則，例如出站請求一律經 SSRF 防護、管理端點的權限檢查、SSE 事件約定、資源上限集中在 `core/limits.py`、工具憑證加密存放。這些規則同樣適用於人類貢獻者。
-- **大的變更先討論**：新功能、改變 API、資料表或索引格式的變更，請先開 Issue 討論方向。
+- **先讀系統約束**：[llms.txt](../llms.txt) 的「系統約束」一節列出修改程式時必須遵守的規則，人類貢獻者也適用。例如出站請求經 SSRF 防護、管理端點的權限檢查、SSE 事件約定、資源上限集中在 `core/limits.py`、工具憑證加密存放。
+- **大的變更先討論**：新增功能，或改變 API、資料表或索引格式前，先開 Issue 討論方向。
 - **重大設計寫 ADR**：改變架構、安全邊界或資料保存方式時，依 [何時寫 ADR](../docs/adr/README.md#何時寫-adr) 新增架構決策紀錄。
 
 ## 分支與 Commit 訊息
@@ -64,7 +64,12 @@
 
 ## 測試與檢查
 
-推到 `New` 或對 `New` 開 Pull Request 時，GitHub Actions 的 [CI](workflows/ci.yml) 會跑後端測試、前端的 lint、單元測試、型別檢查與建置，並建置兩個 Docker 映像、以 `deploy/docker-compose.yml` 啟動全部容器，檢查容器權限、nginx 設定與文件解析的隔離（`.github/scripts/check_containers.sh`）。送出 Pull Request 前，也請先在本機執行下列檢查，並在 Pull Request 說明中列出結果。
+送出 Pull Request 前，先在本機執行下列檢查，並在 Pull Request 說明中列出結果。
+
+推到 `New` 或對 `New` 開 Pull Request 時，GitHub Actions 的 [CI](workflows/ci.yml) 也會檢查：
+
+- 後端測試，以及前端的 lint、單元測試、型別檢查與建置。
+- 建置兩個 Docker 映像、以 `deploy/docker-compose.yml` 啟動全部容器，檢查容器權限、nginx 設定與文件解析的隔離（`.github/scripts/check_containers.sh`）。
 
 **後端**：
 
@@ -74,9 +79,9 @@ python -m pytest
 ```
 
 - 版本庫沒有 `backend/.env`，測試需要的必填設定與測試用的值見 [llms.txt](../llms.txt) 的「驗證」一節。
-- 測試直接使用設定的 `DATABASE_URL`，並會清空 `agent_skills` 等資料表；請讓它指向拋棄式的 SQLite，不要對開發或正式資料庫執行。
+- 測試直接使用設定的 `DATABASE_URL`，並會清空 `agent_skills` 等資料表。讓它指向拋棄式的 SQLite，不要對開發或正式資料庫執行。
 - 部分測試會載入實際的嵌入與重排模型，完整執行約需數分鐘。
-- Windows 使用者名稱含中文等非 ASCII 字元時，請加上 `--basetemp=C:\pytest-tmp` 之類的 ASCII 路徑，否則 FAISS 寫入暫存索引會失敗。
+- Windows 使用者名稱含中文等非 ASCII 字元時，加上 `--basetemp=C:\pytest-tmp` 之類的 ASCII 路徑，否則 FAISS 寫入暫存索引會失敗。
 
 **前端**：
 
@@ -89,11 +94,11 @@ bun x tsc --noEmit
 
 修改 `vite.config.js` 或 `index.html` 的內嵌腳本時，另外執行 `bun run build`，確認建置時寫入的 CSP 正確。
 
-修正錯誤時，請盡量附上能重現問題、修正後通過的測試。
+修正錯誤時，盡量附上能重現問題、修正後通過的測試。
 
 ## 相依套件
 
-- **後端**：`requirements.in` 只列直接依賴，`requirements.txt` 由它產生並鎖定版本與雜湊，請不要手動修改。新增或升級套件時修改 `requirements.in`，在 `backend/` 執行下列指令重新產生，兩個檔案一起提交：
+- **後端**：`requirements.in` 只列直接依賴，`requirements.txt` 由它產生並鎖定版本與雜湊，不要手動修改。新增或升級套件時修改 `requirements.in`，在 `backend/` 執行下列指令重新產生，兩個檔案一起提交：
 
   ```bash
   uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
@@ -105,9 +110,10 @@ bun x tsc --noEmit
 
 - **中英雙語**：README、CHANGELOG、`docs/`、ADR 與本文件都有 `_en` 結尾的英文版，修改時兩份一起更新。
 - **變更紀錄**：在 `CHANGELOG.md` 與 `CHANGELOG_en.md` 的 `[Unreleased]` 記下變更，分類沿用 Keep a Changelog（新增、變更、移除、修正、安全性）。
-- **版本號**：`backend/app/__init__.py` 的 `__version__` 與 `frontend/package.json` 的 `version` 在發行時由維護者更新，Pull Request 不需要修改。版本號是年.月.序號，月份不補零，序號每月從 0 開始。維護者推送 `v年.月.序號` 標籤（例如 `v2026.12.0`）後，[發行流程](workflows/release.yml)會先跑完整 CI，確認標籤與 `__version__` 一致，再以兩份 CHANGELOG 該版的內容建立 GitHub Release。
+- **版本號**：`backend/app/__init__.py` 的 `__version__` 與 `frontend/package.json` 的 `version` 在發行時由維護者更新，Pull Request 不需要修改。版本號是年.月.序號，月份不補零，序號每月從 0 開始。
+- **發行**：維護者推送 `v年.月.序號` 標籤（例如 `v2026.12.0`）後，[發行流程](workflows/release.yml)會先跑完整 CI，確認標籤與 `__version__` 一致，再以兩份 CHANGELOG 該版的內容建立 GitHub Release。
 - **臺灣用語**：使用者看得到的文字使用臺灣繁體中文用語，例如使用者名稱、電子郵件、權杖、字元。
-- **介紹頁同步**：介紹頁的互動示範在瀏覽器端重現後端規則。修改下列檔案（在 `backend/app/` 底下）的規則時，請同步更新 `site/index.html` 與 `site/main.js`：
+- **介紹頁同步**：介紹頁的互動示範在瀏覽器端重現後端規則。修改下列檔案（在 `backend/app/` 底下）的規則時，同步更新 `site/index.html` 與 `site/main.js`：
   - `rag/research_session.py`：引用配號、網址來源限制
   - `rag/retrievers/hybrid.py`：RRF 融合、混合分數、相關性門檻
   - `rag/tools.py`、`core/config.py`：`WEB_FETCH_ALLOWED_DOMAINS`

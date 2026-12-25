@@ -2,7 +2,7 @@
 
 [繁體中文](ACCESSIBILITY.md) | [English](ACCESSIBILITY_en.md)
 
-AskMiao aims to let everyone ask questions of a knowledge base, including people who use only a keyboard, use a screen reader, need less motion, or work on a phone. This document describes what is in place, the supported environments, known limitations, and how to report accessibility barriers.
+AskMiao aims to let everyone ask questions of a knowledge base, including people who use only a keyboard, use a screen reader, need less motion, or work on a phone.
 
 ## Goal
 
@@ -14,17 +14,16 @@ The following applies to the web app (`frontend/`); the motion item also applies
 
 **Keyboard**
 
-- Everything can be done with a keyboard alone, with a clearly visible focus indicator; suggested questions, citations, and the upload drop zone are keyboard operable too.
+- Everything can be done with a keyboard alone, including suggested questions, citations, and the upload drop zone; the focus indicator is clearly visible.
 - Pages behind the sign-in start with a "skip to main content" link.
 - Dialogs, the mobile conversation list, and the image viewer use the native `<dialog>` element: Esc closes them, the background is inert while they are open, and focus returns to the button that opened them.
 - The account menu supports the arrow keys.
 
 **Screen readers**
 
-- Pages declare `lang="zh-TW"`, and accessible names are always in Traditional Chinese rather than mixed with English.
+- Pages declare `lang="zh-TW"`, and accessible names are only in Traditional Chinese.
 - Every form field label is bound to its input.
-- Screen readers are notified when an answer completes, fails, or is stopped.
-- The notices for going offline and coming back online are announced too.
+- It is announced when an answer completes, fails, or is stopped, and when the network goes offline or comes back.
 
 **Visuals and motion**
 
@@ -39,17 +38,17 @@ The following applies to the web app (`frontend/`); the motion item also applies
 
 **Answers**
 
-- Markdown images in answers are not loaded automatically and are shown as links instead; external links show the actual host name.
+- Markdown images in answers are shown as links and not loaded automatically; external links show the actual host name.
 
 ## Supported environments
 
-- **Browsers**: the frontend is built with Vite's default target, covering Chrome and Edge 111, Firefox 114, Safari 16.4, and later versions.
+- **Browsers**: Chrome and Edge 111, Firefox 114, Safari 16.4, and later versions (Vite's default build target).
 - **Interface language**: Traditional Chinese (Taiwan) only; the documentation is also available in English.
 - **Assistive technology**: no tested screen reader and browser combinations have been published yet. Reports from people using NVDA, JAWS, VoiceOver, TalkBack, or other software are welcome.
 
 ## Known limitations
 
-- **No automated accessibility checks**: ESLint covers only JS / JSX and does not enable `eslint-plugin-jsx-a11y`, and there is no automated check such as axe, so new problems may appear between releases.
+- **No automated accessibility checks**: ESLint covers only JS / JSX without `eslint-plugin-jsx-a11y`, and there is no automated check such as axe, so new problems may appear between releases.
 - **Chinese-only interface**: people who do not read Chinese need to rely on browser translation.
 - **Answers come from a language model**: heading levels, table structure, and image descriptions in answers depend on the model's output and the source documents, so they cannot be guaranteed to be accessible.
 

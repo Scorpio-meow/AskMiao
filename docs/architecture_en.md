@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **2026.12.2**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **2026.12.2**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. For the subsystems, see [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); for the trade-offs, see the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -15,7 +15,13 @@
 
 ## System overview
 
-AskMiao separates frontend and backend. The frontend is built with React 19, TypeScript 7, and Vite 8 (packages managed by Bun); the backend is FastAPI serving REST and SSE, with SQLAlchemy on SQLite or PostgreSQL. The vector index (FAISS) and keyword index (Whoosh BM25) are local files, while the authoritative chunk data and the token revocation list live in the database; rate limit and login failure counters, concurrent stream counts, pending tool approvals, and statistics cache live in the backend process's memory, with no Redis or other external dependency.
+AskMiao separates frontend and backend:
+
+- **Frontend**: React 19, TypeScript 7, and Vite 8, with packages managed by Bun.
+- **Backend**: FastAPI serves REST and SSE, with SQLAlchemy on SQLite or PostgreSQL.
+- **Database**: the authoritative chunk data and the token revocation list.
+- **Local files**: the vector index (FAISS) and the keyword index (Whoosh BM25).
+- **Backend process memory**: rate limit and login failure counters, concurrent stream counts, pending tool approvals, and the statistics cache, with no Redis or other external dependency.
 
 ```mermaid
 flowchart TB
@@ -151,6 +157,8 @@ AskMiao/
 │   │   │   ├── web_pages.py            # Web page reading and relevant passages
 │   │   │   ├── tool_approval.py        # In-chat approval for tools with side effects
 │   │   │   ├── pipeline.py             # Chunking and the agent streaming pipeline
+│   │   │   ├── types.py                # The chunk type and its search text (file name, section, and content)
+│   │   │   ├── dates.py                # Matches Gregorian and ROC forms of the same date
 │   │   │   ├── tokenizers.py           # jieba tokenizer and tokenizer signature
 │   │   │   ├── evaluator.py            # Retrieval evaluation (hit@k, MRR, negative rejection)
 │   │   │   ├── answer_evaluator.py     # Answer-level evaluation
@@ -159,9 +167,11 @@ AskMiao/
 │   │   │   └── retrievers/hybrid.py    # RRF fusion, exact matches, reranking, relevance threshold
 │   │   ├── services/
 │   │   │   ├── chat_service.py         # Conversation and message storage
+│   │   │   ├── chat_generations.py     # Answers in progress: event log, resuming a stream, and stopping
 │   │   │   ├── agent_instructions.py   # Organization and personal standing instructions
 │   │   │   ├── document_processor.py   # Document extraction and AI summaries (PDF extraction in pdf_service.py)
 │   │   │   ├── parse_sandbox.py        # Parses documents and OpenAPI specs in separate processes with time, memory, and file access limits, never reusing one for another user
+│   │   │   ├── sections.py             # Section paths from Markdown headings and legal parts, chapters, sections, and articles
 │   │   │   ├── structured_data/        # Parses JSON, YAML, CSV, and XLSX into structured records
 │   │   │   ├── image_files.py          # Image format and size checks, PNG conversion (shared by OCR and previews)
 │   │   │   ├── document_removal.py     # Deletes a document's row, uploaded file, chunks, and vectors
@@ -225,10 +235,10 @@ AskMiao/
 │   ├── upgrading.md, upgrading-legacy.md  # Upgrade guides (8.0.0 and later, older releases)
 │   └── adr/                            # Architecture decision records
 ├── .github/
-│   ├── workflows/ci.yml                # Backend tests, frontend checks and build, Docker image builds
+│   ├── workflows/ci.yml                # Backend tests, frontend checks and build, Docker image builds and container checks
 │   ├── workflows/release.yml           # Runs CI after a vX.Y.Z tag is pushed and creates a GitHub Release if it passes
 │   ├── workflows/deploy-pages.yml      # Deploys site/ to GitHub Pages
-│   ├── scripts/                        # release_notes.py (release notes from the CHANGELOG), stamp_site.py (version info on the intro site, video structured data on the watch page)
+│   ├── scripts/                        # release_notes.py (release notes from the CHANGELOG), stamp_site.py (version info on the intro site, video structured data on the watch page), check_containers.sh and check_parsing.py (CI checks of container privileges and parsing isolation)
 │   └── ISSUE_TEMPLATE/ and more        # Issue and PR templates, contributing guide, security policy, code of conduct, accessibility statement
 ├── llms.txt                            # Project guide for AI agents
 ├── CHANGELOG.md                        # Release notes
@@ -268,7 +278,7 @@ sequenceDiagram
     Life->>RAG: Once connections are accepted, index documents whose indexing never finished in the background (index_unprocessed_documents, PDFs may call the OCR system model)
 ```
 
-This indexing runs in the background: the backend starts serving without waiting for it, and these documents cannot be found until it is done. When the service is interrupted 3 times in a row (`MAX_STARTUP_INDEX_ATTEMPTS`) while indexing the same document, later starts no longer retry it automatically; use Rebuild index to try again.
+The backend starts serving without waiting for this background indexing, and the documents being indexed cannot be found until it is done. A document whose indexing the service interrupted 3 times in a row (`MAX_STARTUP_INDEX_ATTEMPTS`) is no longer retried automatically; for what to do, see [Document Processing & Retrieval: reconciliation at startup](retrieval_en.md#reconciliation-at-startup).
 
 On shutdown, requests in progress get at most 5 more seconds (`SHUTDOWN_GRACE_SECONDS`); then the background indexing is cancelled, answers being generated and the uploads watcher are stopped, and security event summaries not yet written are written out.
 
@@ -428,17 +438,54 @@ erDiagram
     }
 ```
 
-- **`rag_chunks` is the source of truth for chunks**: its `id` is the chunk_id that keys both FAISS and BM25. `chunk_metadata` holds `source`, `document_id`, `chunk_index`, `original_filename`, and `content_type`, plus `question` for Q&A chunks and, for structured records, `record_index`, `part`, and `part_count`, along with `label`, `links`, `group`, `sheet`, and `row` depending on the source (see [Document Processing & Retrieval: structured data](retrieval_en.md#structured-data)).
-- **`messages.context_used`**: assistant messages store `sources`, `sources_detail`, `research_trace`, and `files` (the conversation files this answer created, edited, or deleted); user messages store `attachments`. Image attachments keep their base64 `data_url`; the original file of any other attachment is saved as a conversation file, and only its `file_id` is kept here, with no base64. Up to 50,000 characters of each attachment's extracted text go into that attachment's `content` so later questions can carry it in the history. `/api/chat` responses carry only the parsed fields, and `context_used` is always `null`.
-- **`conversation_files`**: the files in a conversation, both document attachments the user uploaded (`origin=user`) and files the research assistant created or edited (`origin=assistant`); the content lives in the `data` column and is loaded only for downloads and reads. Edits are always saved as a new version: `parent_id` points to the file it was edited from, `root_id` to the first version of the series, and `version` increases within the series. For each user, the content and `context_used` of all their messages (questions, answers, research traces, and attachments) plus their conversation files are capped at 200 MiB in total. Files are deleted with their conversation (including when an admin deletes the conversation or the user); see [Conversation files](agent_en.md#conversation-files).
+- **`rag_chunks` is the source of truth for chunks**: its `id` is the chunk_id that keys both FAISS and BM25.
+- **`rag_chunks.chunk_metadata`**:
+  - Every chunk has `source`, `document_id`, `chunk_index`, `original_filename`, and `content_type`; chunks under a section heading add `section`, PDFs split by page add `page`, and Q&A chunks add `question`.
+  - Structured records add `record_index`, `part`, and `part_count`, along with `label`, `links`, `group`, `sheet`, and `row` depending on the source; see [Document Processing & Retrieval: structured data](retrieval_en.md#structured-data).
+- **`messages.context_used`**: `/api/chat` responses carry only the parsed fields, and `context_used` is always `null`.
+  - Assistant messages store `sources`, `sources_detail`, `research_trace`, `plan`, `files` (the conversation files this answer created, edited, or deleted), `truncated`, `incomplete`, and `error_id`.
+  - User messages store `attachments`. Image attachments keep their base64 `data_url`; the original file of any other attachment is saved as a conversation file, and only its `file_id` is kept here. Up to 50,000 characters of an attachment's extracted text go into its `content` so later questions can carry it in the history.
+- **`conversation_files`**: the files in a conversation. Document attachments the user uploaded have `origin=user`; files the research assistant created or edited have `origin=assistant`.
+  - The content is in the `data` column and is loaded only for downloads and reads.
+  - Edits are saved as a new version: `parent_id` points to the file it was edited from, `root_id` to the first version of the series, and `version` increases within the series.
+  - Files are deleted with their conversation (including when an admin deletes the conversation or the user); for formats and per-file limits, see [Conversation files](agent_en.md#conversation-files).
+  - Each user's messages (including `context_used`) and conversation files are capped at 200 MiB in total; see [Streaming and persistence](agent_en.md#streaming-and-persistence).
 - **`requires_approval`**: the approval-before-call flag of custom API tools and MCP servers; see [Research Agent & Tools: external tools and MCP](agent_en.md#external-tools-and-mcp).
-- **`users.tokens_valid_after`**: access and refresh tokens issued before this moment are rejected. It equals `created_at` when the account is created (so old tokens never map to a new account that reuses a deleted account's id) and is set to the current time on a password change or an admin password reset; tokens record its value at issue as `epoch` and are also rejected when that differs from the current value; see [Authentication & Security Design: authentication and authorization](security-design_en.md#authentication-and-authorization).
-- **Tool credential columns**: `headers` and `auth_config` of `custom_api_tools` and `env_vars`, `headers`, `oauth_config`, and `oauth_tokens` of `mcp_servers` are stored encrypted with `TOOL_SECRETS_KEY` (Fernet), starting with `fernet:`; see [Research Agent & Tools: external tools and MCP](agent_en.md#external-tools-and-mcp). LLM API connection keys (`llm_connections.api_key`) are encrypted with the same key.
-- **LLM API connections and system models**: an `llm_connections` row with an `owner_id` is that user's personal connection, and one without is a shared connection an admin created (`allowed_user_ids` limits which accounts may use it, empty meaning everyone); `system_models` assigns a model and reasoning effort from a shared connection to document summaries (`document_summary`) and PDF OCR (`pdf_ocr`).
-- **`agent_skills`**: holds only skill metadata and settings; the skill files live in `SKILLS_DIR`, and the database has no copy of them.
-- **Files outside the database**: `backend/data/` (`faiss_index.bin`, `index_metadata.json`, `bm25_index/`, `uploads/`, `jieba_cache/`, plus `openvino_cache/`, the compiled reranker cache, when `RERANKER_OPENVINO_DEVICE` is set), `SKILLS_DIR` (Agent Skills files, template value `data/skills`), `backend/keys/` (the JWT key pair), `backend/mcp_filesystem_sandbox/` (the root of the filesystem MCP preset), and `backend/logs/` (logs, located by `LOG_DIR`).
+- **`users.tokens_valid_after`**: access and refresh tokens issued before this moment are rejected. It equals `created_at` when the account is created and is set to the current time on a password change or an admin password reset. For how the `epoch` in a token is compared, see [Authentication & Security Design: authentication and authorization](security-design_en.md#authentication-and-authorization).
+- **Tool credential columns**: `headers` and `auth_config` of `custom_api_tools` and `env_vars`, `headers`, `oauth_config`, and `oauth_tokens` of `mcp_servers` are stored encrypted with `TOOL_SECRETS_KEY` (Fernet), starting with `fernet:`; LLM API connection keys (`llm_connections.api_key`) are encrypted with the same key.
+- **`llm_connections`**: a row with an `owner_id` is that user's personal connection, and one without is a shared connection an admin created. `allowed_user_ids` limits which accounts may use a shared connection; empty means everyone.
+- **`system_models`**: assigns a model and reasoning effort from a shared connection to document summaries (`document_summary`) and to PDF OCR (`pdf_ocr`).
+- **`agent_skills`**: holds only skill metadata and settings; the files are in `SKILLS_DIR`, and the database has no copy of them.
 
-Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade_schema()` adds columns introduced later to existing tables and backfills them (currently the two `requires_approval` columns: API tools are backfilled from their method, `true` for anything other than `GET`, `HEAD`, and `OPTIONS`; MCP servers are always `true`; `custom_api_tools.body_content_type`, backfilled with `application/json`; `param_styles` and `workflow_definition` of `custom_api_tools`, `discovered_resources`, `discovered_prompts`, `protocol_version`, `oauth_config`, and `oauth_tokens` of `mcp_servers`, and `allow_scripts`, `allowed_user_ids`, and `preapprove_tools` of `agent_skills`; `system_models.reasoning_effort`, backfilled with `none`; `users.tokens_valid_after`, backfilled from `created_at`; `users.email_verified_at` and `revoked_tokens.revoked_at`, left empty; and `documents.index_attempts`, backfilled with `0`). Rows with no value in `users.tokens_valid_after` or either `requires_approval`, such as those created while an older version was running, are backfilled by the same rules on every start. On every start `upgrade_schema()` also creates the case-insensitive unique indexes `uq_users_username_lower` and `uq_users_email_lower` (skipped when accounts differ only in case, with a warning that lists the account ids; rename them and restart to create the index), deletes personal LLM API connections whose owner's account no longer exists, and encrypts tool credentials still stored in plaintext (values that are not valid JSON are cleared with a warning). New SQLite databases create `users`, `conversations`, `messages`, `conversation_files`, `documents`, `rag_chunks`, `llm_connections`, and `agent_instructions` with `AUTOINCREMENT`, so deleted ids are never reused. `backend/init.sql` is the schema bootstrap for the PostgreSQL container, after which `backend/init-app-role.sh` creates the non-superuser account the backend connects with and hands it ownership of the tables (see [deployment and operations](#deployment-and-operations)).
+Files outside the database:
+
+| Location | Content |
+|---|---|
+| `backend/data/` | `faiss_index.bin`, `index_metadata.json`, `bm25_index/`, `uploads/`, `jieba_cache/`; with `RERANKER_OPENVINO_DEVICE` set, also `openvino_cache/`, the compiled reranker cache |
+| `SKILLS_DIR` | Agent Skills files, template value `data/skills` |
+| `backend/keys/` | The JWT key pair |
+| `backend/mcp_filesystem_sandbox/` | The root of the filesystem MCP preset |
+| `backend/logs/` | Logs, located by `LOG_DIR` |
+
+On every start the backend creates tables with SQLAlchemy `create_all`, and then `upgrade_schema()` updates an existing database in this order:
+
+1. **Add columns**: adds columns introduced later and backfills them, as listed below. Rows with no value in `users.tokens_valid_after` or either `requires_approval` (such as those created while an older version was running) are backfilled by the same rules on every start.
+2. **Case-insensitive unique indexes**: creates `uq_users_username_lower` and `uq_users_email_lower`. When accounts differ only in case, that column is skipped with a warning that lists the account ids; rename them and restart to create the index.
+3. **Clean up connections**: deletes personal LLM API connections whose owner's account no longer exists.
+4. **Encrypt credentials**: encrypts tool credentials still stored in plaintext; values that are not valid JSON are cleared with a warning.
+
+| Columns introduced later | Backfilled value |
+|---|---|
+| `custom_api_tools.requires_approval` | `false` for `GET`, `HEAD`, and `OPTIONS`, `true` for other methods |
+| `mcp_servers.requires_approval` | `true` |
+| `custom_api_tools.body_content_type` | `application/json` |
+| `allow_scripts` and `preapprove_tools` of `agent_skills` | `false` |
+| `system_models.reasoning_effort` | `none` |
+| `users.tokens_valid_after` | The account's `created_at` |
+| `documents.index_attempts` | `0` |
+| `param_styles` and `workflow_definition` of `custom_api_tools`; `discovered_resources`, `discovered_prompts`, `protocol_version`, `oauth_config`, and `oauth_tokens` of `mcp_servers`; `agent_skills.allowed_user_ids`, `users.email_verified_at`, and `revoked_tokens.revoked_at` | Empty |
+
+New SQLite databases create `users`, `conversations`, `messages`, `conversation_files`, `documents`, `rag_chunks`, `llm_connections`, and `agent_instructions` with `AUTOINCREMENT`, so deleted ids are never reused.
 
 ## Frontend architecture
 
@@ -454,37 +501,65 @@ Tables are created at startup with SQLAlchemy `create_all`, after which `upgrade
 | `/tools` | AI tools: custom API tools, MCP servers, and Agent Skills | Admin |
 | `/admin` | Admin dashboard: statistics, users, shared API connections, and system models | Admin |
 
-- **Route guards**: `PrivateRoute` sends signed-out users to the login page; `AdminRoute` shows a "no permission" page to non-admins; `PublicRoute` moves signed-in users away from the login page; the register and email confirmation pages check the sign-in state themselves. Pages load lazily with `React.lazy`; a page that fails shows an explanation with a reload button (`PageError`), and an error in a file preview or in the content of an answer replaces only that part (`ErrorBoundary`).
-- **API client** (`services/api.ts`): an Axios instance attaches the access token, refreshes it when less than 5 minutes remain or it has expired, and on a `401` refreshes and retries once; only one refresh request runs at a time (a refresh token works only once), and the chat send `fetch` shares the same refresh, refreshing and resending once on a `401`; `401` responses from the login, register, and refresh endpoints themselves never trigger a refresh. Only a `401` from the refresh signs the user out, while `429`, `5xx`, and network errors keep the sign-in; when another tab of the same browser has already refreshed, its new token is used. Failed requests log only the status code and error message to the console (`utils/secureLogger.ts`), never the axios error object with passwords, API keys, and access tokens.
-- **Sign-in state**: the login page uses `GET /api/auth/registration` to decide whether to show the sign-up link (a failed lookup counts as closed); a successful password change clears the sign-in state and returns to the login page. When one tab signs out, switches accounts, or changes the password, the other tabs of the same browser clear their sign-in state and return to the login page too. When a rejected refresh ends the sign-in, the frontend also calls the logout endpoint to revoke the session; when the server cannot confirm a logout, the login page warns that the sign-in credentials may still be valid.
+- **Route guards**: `PrivateRoute` sends signed-out users to the login page; `AdminRoute` shows a "no permission" page to non-admins; `PublicRoute` moves signed-in users away from the login page; the register and email confirmation pages check the sign-in state themselves.
+- **Page loading and errors**: pages load lazily with `React.lazy`. A page that fails shows an explanation with a reload button (`PageError`); an error in a file preview or in the content of an answer replaces only that part (`ErrorBoundary`).
+- **API client** (`services/api.ts`): an Axios instance attaches the access token, and the chat send `fetch` shares the same refresh.
+  - The token is refreshed first when less than 5 minutes remain or it has expired; on a `401` the client refreshes and retries once. `401` responses from the login, register, and refresh endpoints themselves never trigger a refresh.
+  - Only one refresh request runs at a time, because a refresh token works only once; when another tab of the same browser has already refreshed, its new token is used.
+  - Only a `401` from the refresh signs the user out; `429`, `5xx`, and network errors keep the sign-in.
+  - Failed requests log only the status code and error message to the console (`utils/secureLogger.ts`), never the axios error object with passwords, API keys, and access tokens.
+- **Sign-in state**:
+  - The login page uses `GET /api/auth/registration` to decide whether to show the sign-up link; a failed lookup counts as closed.
+  - A successful password change clears the sign-in state and returns to the login page. When one tab signs out, switches accounts, or changes the password, the other tabs of the same browser also clear their sign-in state and return to the login page.
+  - When a rejected refresh ends the sign-in, the frontend also calls the logout endpoint to revoke the session; when the server cannot confirm a logout, the login page warns that the sign-in credentials may still be valid.
 - **Links in letters** (`hooks/useEmailLinkToken.ts`): the tokens for registering and for confirming an email address are in the URL fragment (`#token=…`). The page reads the token, removes it from the address at once, keeps it in this tab's `sessionStorage`, and deletes it when it has been used or is no longer valid. Confirming an email address needs a click on the button; opening the link alone changes nothing.
-- **SSE** (`services/sse.ts`, `services/chatSession.ts`, `hooks/useChat.ts`): reads the stream with `fetch` and parses events per the spec (handling events split across reads, CRLF, and multi-line data). The state of the answer in progress lives outside the page in `chatSession`, so switching conversations or pages does not interrupt the stream; it supports stopping (through the stop API, not by closing the connection), regenerating in place, and following an answer the backend is still generating after a reload or a dropped connection. When a send fails with a `422` validation error, each item's message is shown (for example an oversized attachment).
-- **Tool approval card** (`pages/Chat/ToolApprovalCard`): on `approval_required`, the answer shows the tool name, where the request is actually sent (`target`), and every argument, outside any scrolling box, with control and format characters (bidirectional controls, zero-width characters, Unicode tag characters, and so on) in all three marked as `⟦U+…⟧`; the card also explains that 「這次提問都允許」 ("allow for this question") covers only the same item for skill scripts, MCP resources, and MCP prompts, and only the same site for URLs found in content; the approve or deny button calls `POST /api/chat/approvals/{approval_id}`; the card closes on `approval_resolved` or when the stream stops. On the AI tools page, the custom API tool and MCP server forms each have a checkbox requiring the user's confirmation (「AI 呼叫前需使用者在對話中確認」 and 「AI 呼叫此伺服器的工具前需使用者在對話中確認」, "ask the user in the chat before the AI calls it"), pre-checked for API tools according to the HTTP method.
-- **Markdown rendering** (`pages/Chat/MarkdownContent.tsx`, `markdownTree.ts`, `markdownBackground.ts`): content that is costly to parse goes to a Web Worker (`markdownWorker.ts`), so the page stays responsive, and plain text or the previous result is shown until parsing finishes; it stays plain text when parsing takes more than 10 seconds, nests more than 200 levels, or produces too large a result. When the worker script cannot be loaded (for example right after an update), the user is asked to reload the page.
+- **SSE** (`services/sse.ts`, `services/chatSession.ts`, `hooks/useChat.ts`): reads the stream with `fetch` and parses events per the spec, handling events split across reads, CRLF, and multi-line data.
+  - The state of the answer in progress lives outside the page in `chatSession`, so switching conversations or pages does not interrupt the stream.
+  - It supports stopping (through the stop API, not by closing the connection), regenerating in place, and, after a reload or a dropped connection, following an answer the backend is still generating; see [Streaming and persistence](agent_en.md#streaming-and-persistence).
+  - When a send fails with a `422` validation error, each item's message is shown (for example an oversized attachment).
+- **Tool approval card** (`pages/Chat/ToolApprovalCard`): appears in the answer on `approval_required` and closes on `approval_resolved` or when the stream stops.
+  - The tool name, where the request is actually sent (`target`), and every argument stay outside any scrolling box, with control and format characters (bidirectional controls, zero-width characters, Unicode tag characters, and so on) marked as `⟦U+…⟧`.
+  - For the approval flow, see [Tool call approval](agent_en.md#tool-call-approval); for the scope of 「這次提問都允許」 ("allow for this question"), see the [approval API](api/chat_en.md#post-apichatapprovalsapproval_id).
+- **Approval settings**: on the AI tools page, the custom API tool form has 「AI 呼叫前需使用者在對話中確認」 ("ask the user in the chat before the AI calls it"), pre-checked according to the HTTP method; the MCP server form has 「AI 呼叫此伺服器的工具前需使用者在對話中確認」 (the same for this server's tools).
+- **Markdown rendering** (`pages/Chat/MarkdownContent.tsx`, `markdownTree.ts`, `markdownBackground.ts`):
+  - Content that is costly to parse goes to a Web Worker (`markdownWorker.ts`), so the page stays responsive; plain text or the previous result is shown until parsing finishes.
+  - It stays plain text when parsing takes more than 10 seconds, nests more than 200 levels, or produces too large a result.
+  - When the worker script cannot be loaded (for example right after an update), the user is asked to reload the page.
 - **Admin forms**: editing a user, an API connection, an MCP server, or a custom API tool sends only the changed fields (`utils/changedFields.js`), so two admins changing different fields at the same time do not overwrite each other. Before the access list of a shared connection, a skill, or a user is saved, the current list is read again; if it differs from the one that was opened, nothing is saved and the admin is asked to open it again (`services/accessUpdates.ts`).
 - **Appearance**: `ThemeContext` offers light, dark, and follow-system, stored in `localStorage` under `askmiao_theme_mode`; an inline script in `index.html` applies it before first paint to avoid a white flash.
 - **Component library** (`components/ui/`): Dialog, Menu, Tooltip, Snackbar, and others built on the native `<dialog>` and ARIA patterns, with keyboard support and focus management; design tokens live in `styles/tokens.css`.
 - **Model list**: the chat page calls `GET /api/chat/models` for the available connections and models on every load, without caching; `localStorage` keeps only the selected connection and model (`askmiao_selected_model`) and the reasoning effort (`askmiao_reasoning_effort`).
-- **Times**: the backend stores times in UTC and returns them without a time zone; the frontend always parses them as UTC with `parseServerDate()` in `utils/serverDate.ts`, then displays them in the browser's time zone.
+- **Times**: the backend stores times in UTC and returns them without a time zone; the frontend parses them as UTC with `parseServerDate()` in `utils/serverDate.ts`, then displays them in the browser's time zone.
 
 ## Deployment and operations
 
-- **Single process**: the rate limit and login failure counters, the letter counts and the letters waiting to be sent, answers in progress, the per-conversation claim and per-user slots, pending tool approvals, and statistics cache live in the backend process's memory. With several workers or hosts these states are not shared (each process throttles logins on its own counts), and on restart the login failure counts are cleared and letters that were not sent yet are lost.
-- **Serving other devices**: `python main.py` listens on `HOST` (the template has `127.0.0.1`); change it to `0.0.0.0` only when a container or a reverse proxy on another host must connect, and set `COOKIE_SECURE` to `true` when serving over HTTPS. The Vite dev and preview servers listen on `localhost` only. To serve other devices, build with `bun run build` and let a real web server serve `frontend/build/`, send anti-framing headers, and reverse-proxy `/api`; if that proxy overwrites `X-Forwarded-For`, set its address as `FORWARDED_ALLOW_IPS` so rate limiting and per-address login throttling count real client IPs. With Docker Compose and another reverse proxy in front, name that proxy's address in `FRONT_PROXY_IP` in `deploy/.env` instead.
+- **Single process**: the rate limit and login failure counters, the letter counts and the letters waiting to be sent, answers in progress, the per-conversation claim and per-user slots, pending tool approvals, and the statistics cache live in the backend process's memory.
+  - Several workers or hosts do not share these states, and each process throttles logins on its own counts.
+  - A restart clears the login failure counts and loses letters that were not sent yet.
+- **Serving other devices**: build the frontend with `bun run build` and let a real web server serve `frontend/build/`, send anti-framing headers, and reverse-proxy `/api`; the Vite dev and preview servers listen on `localhost` only. `python main.py` listens on `HOST` (the template has `127.0.0.1`); change it to `0.0.0.0` only when a container or a reverse proxy on another host must connect. `COOKIE_SECURE` must be `true` when serving over HTTPS.
+- **Client IPs behind a reverse proxy**: `FORWARDED_ALLOW_IPS` names the proxy the backend trusts; with Docker Compose and another proxy in front, use `FRONT_PROXY_IP` instead. Only then do rate limiting and per-address login throttling count real client IPs. The proxy must overwrite `X-Forwarded-For`; see [Configuration: network access control](configuration_en.md#network-access-control).
 - **Docker Compose deployment**: the Docker Compose setup in `deploy/` runs PostgreSQL, the backend, and nginx on one host; see the [deployment guide](deployment_en.md).
-- **PostgreSQL container**: `backend/docker-compose.yml` requires `POSTGRES_PASSWORD` (the superuser, for administration only) plus `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD` (the non-superuser account the backend connects with, used in `DATABASE_URL`), and binds `127.0.0.1:7690` only. A new data volume runs `10-init.sql` (`backend/init.sql`) and then `20-app-role.sh` (`backend/init-app-role.sh`); a volume initialized by an older release needs a one-time `docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh` (safe to rerun).
-- **Data and backups**: back up the database, `backend/data/` (indexes, uploads, model cache), and `SKILLS_DIR` (skill files, which the database has no copy of; the template value `data/skills` is inside `backend/data/`); indexes can be rebuilt from the database, and the uploaded originals are used to re-extract text. If `backend/keys/` is lost, a new key pair is generated and every existing token becomes invalid; if the directory is not writable or the keys are corrupt, the backend cannot start. If `TOOL_SECRETS_KEY` is lost or changed, the encrypted tool credentials and LLM API connection keys in the database can no longer be decrypted and must be entered again.
-- **Logs**: application logs go to `LOG_DIR/app.log`, security events of admin operations to `LOG_DIR/security-admin.log`, and all other security events to `LOG_DIR/security.log` (the template value `logs` resolves against `backend/`, giving `backend/logs/`); the three files each rotate at 10 MiB × 5 files. When a security event cannot be written to its file, it goes to the console and `app.log` instead, and `security_log` in `GET /health` changes from `ok` to `failing`. With Docker Compose, each container keeps at most 10 MB × 5 files of console logs. Security events from the backend tests go to a pytest temporary directory. Search the logs for an error code to find the full exception; the format and request IDs are described in the next section.
+- **PostgreSQL container**: `backend/docker-compose.yml` binds `127.0.0.1:7690` only, and the backend connects with a non-superuser account. For the required `POSTGRES_*` settings, the initialization order, and the command an existing volume needs, see [Configuration: PostgreSQL non-superuser account](configuration_en.md#postgresql-non-superuser-account).
+- **Data and backups**:
+  - Back up the database, `backend/data/` (indexes, uploads, model cache), and `SKILLS_DIR` (skill files; the template value `data/skills` is inside `backend/data/`). Indexes can be rebuilt from the database, and the uploaded originals are used to re-extract text.
+  - If `backend/keys/` is lost, a new key pair is generated and every existing token becomes invalid; if the directory is not writable or the keys are corrupt, the backend cannot start.
+  - If `TOOL_SECRETS_KEY` is lost or changed, the encrypted tool credentials and LLM API connection keys in the database can no longer be decrypted and must be entered again.
+- **Logs**: application logs go to `LOG_DIR/app.log`, security events of admin operations to `LOG_DIR/security-admin.log`, and all other security events to `LOG_DIR/security.log`; the three files each rotate at 10 MiB × 5 files. The template value `logs` resolves against `backend/`, giving `backend/logs/`. For what happens when a write fails, see [Configuration: server and runtime](configuration_en.md#server-and-runtime); the next section covers the format and fields.
 
 ### Logging and request tracing
 
-The console, `app.log`, `security.log`, and `security-admin.log` share one format with one entry per line; line breaks and other control characters inside a message become escapes such as `\n`, and every line of a stack trace starts with `    | `, so neither can forge another line. `LOG_LEVEL` sets the level of the console and `app.log` and does not affect security events; rotation is listed under [Configuration: resource limits](configuration_en.md#resource-limits).
+The console, `app.log`, `security.log`, and `security-admin.log` share one format with one entry per line. Line breaks and other control characters inside a message become escapes such as `\n`, and every line of a stack trace starts with `    | `, so neither can forge another line. `LOG_LEVEL` sets the level of the console and `app.log` and does not affect security events; rotation is listed under [Configuration: resource limits](configuration_en.md#resource-limits).
 
 ```text
 2026-11-02 03:10:12 - app.access - INFO - [4f9c2a7e1b3d5f60] method=POST path=/api/chat/send status=200 duration_ms=8123 bytes=5120 ip=127.0.0.1 user=1
 ```
 
-The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, inside CORS and the rate limit) generates a 16-character ID for every HTTP request that gets past those two; CORS preflights and `429` responses from the rate limit get no ID and no access log line; a well-formed incoming `X-Request-ID` (starts with a letter or digit, only letters, digits, `.`, `_`, and `-`, 8 to 64 characters) is reused so entries can be matched with the reverse proxy's. When serving other devices, have the reverse proxy overwrite this header (for example nginx with `proxy_set_header X-Request-ID $request_id;`) so client-supplied values do not get in. The ID appears in:
+The value in brackets is the request ID:
+
+- **Generated**: `AccessLogMiddleware` (pure ASGI, inside CORS and the rate limit) generates a 16-character ID for every HTTP request that gets past those two. CORS preflights and `429` responses from the rate limit get no ID and no access log line.
+- **Reused**: a well-formed incoming `X-Request-ID` (starts with a letter or digit, only letters, digits, `.`, `_`, and `-`, 8 to 64 characters) is reused so entries can be matched with the reverse proxy's. When serving other devices, have the reverse proxy overwrite this header (for example nginx with `proxy_set_header X-Request-ID $request_id;`) so client-supplied values do not get in.
+
+The ID appears in:
 
 - the `X-Request-ID` response header (CORS also lets the frontend read it);
 - every log line written during the request, including work handed to threads (such as document parsing and indexing); lines outside a request (startup, periodic scans) show `[-]`;
@@ -494,14 +569,24 @@ The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, insid
 | Log | Logger | Level | Fields |
 |---|---|---|---|
 | Access | `app.access` | `INFO`; `WARNING` for `5xx` or an exception | One line per `/api` request when it ends: `method`, `path`, `query_keys` (parameter names only), `status`, `duration_ms` (streamed responses count until the last byte), `bytes`, `ip`, `user` (the account id from the token or a successful login, `-` when anonymous), `error` (exception class) |
-| Model calls | `app.core.llm_client` | `INFO` for start, completion, and cancellation; `WARNING` for failures | Start: `mode` (`chat`/`stream`), `provider`, `model`, `host`, `messages`, `prompt_chars`, `images`, `tools`, `reasoning`, `timeout_s`. Completion: `duration_ms`, `output_chars`, `tool_calls`, `stop_reason`, and the usage the provider returned: `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens` (Claude reports `cache_read_tokens` and `cache_creation_tokens`, plus `served_model` when the server switched models; Ollama adds `load_ms`, `prompt_eval_ms`, `eval_ms`, and `total_ms`). Streams add `first_chunk_ms` and `chunks`. Failure: `error` (exception class), `detail`, `timeout_s` |
+| Model call start | `app.core.llm_client` | `INFO` | `mode` (`chat`/`stream`), `provider`, `model`, `host`, `messages`, `prompt_chars`, `images`, `tools`, `reasoning`, `timeout_s` |
+| Model call completion | `app.core.llm_client` | `INFO` | `duration_ms`, `output_chars`, `tool_calls`, `stop_reason`; streams add `first_chunk_ms` and `chunks`. Usage the provider returned: `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`; Claude reports `cache_read_tokens` and `cache_creation_tokens`, plus `served_model` when the server switched models; Ollama adds `load_ms`, `prompt_eval_ms`, `eval_ms`, and `total_ms` |
+| Model call failure or cancellation | `app.core.llm_client` | `WARNING` for failures, `INFO` for cancellations | `duration_ms`; streams add `first_chunk_ms` and `chunks`; failures add `error` (exception class), `detail`, `timeout_s` |
 | Tool calls | `app.rag.tools` | `INFO` on success; `WARNING` when the result has an `error` or the tool raises | `tool`, `kind` (`builtin`, `skill_script`, `mcp`, `api`), `user` (the asking account's id), `status` (`ok`, `error`, `exception`, `cancelled`), `duration_ms`, `arg_keys` (parameter names only), `result_chars`, `error` |
 | Tool calls that did not run | `app.rag.agent` | `INFO` | Calls the research loop blocked or skipped: `tool`, `status` (`refused` when a research rule refused it or the model's output limit cut off its arguments, `not_approved` when the user declined or the approval timed out, `approval_unavailable` when no user could approve), `duration_ms` (including time spent waiting for approval) |
 | Rate limiting | `app.core.security` | `WARNING` | Two lines per client IP and window: when it is first blocked (`ip`, `path`, `limit`, `period_s`) and when the window ends (`blocked` and the count per path, up to `MAX_RATE_LIMIT_LOGGED_PATHS` paths) |
 
-The exception class of a model timeout shows where the call got stuck: `ConnectTimeout` means the server could not be reached, `PoolTimeout` that no connection pool slot freed up, and `ReadTimeout` that the request was sent but nothing arrived for `timeout_s` seconds in a row (when a final answer is regenerated, whether `first_chunk_ms` has a value tells a reply that never started from one that stalled). On success, Ollama's `load_ms`, `prompt_eval_ms`, and `eval_ms` are the time spent loading the model, reading the prompt, and generating the answer.
+To investigate a problem, find one line by its error code (which leads to the full exception) or time, then search for the request ID in its brackets to see everything that request logged.
 
-These logs never record passwords, API keys, JWTs, cookies, the `Authorization` header, or query parameter values, nor prompts, conversations, or document content; they record only parameter names, lengths, and usage, the research loop's `[Agent Step n] 呼叫工具` line likewise records parameter names only, and the retriever's `Retrieval` line records only the query length (`query_chars`) and the chunk counts at each stage. To investigate a problem, find one line by its error code or time, then search for the request ID in its brackets to see everything that request logged.
+The exception class of a model timeout shows where the call got stuck:
+
+- `ConnectTimeout`: the server could not be reached.
+- `PoolTimeout`: no connection pool slot freed up.
+- `ReadTimeout`: the request was sent but nothing arrived for `timeout_s` seconds in a row. When a final answer is regenerated, whether `first_chunk_ms` has a value tells a reply that never started from one that stalled.
+
+On success, Ollama's `load_ms`, `prompt_eval_ms`, and `eval_ms` are the time spent loading the model, reading the prompt, and generating the answer.
+
+These logs never record passwords, API keys, JWTs, cookies, the `Authorization` header, or query parameter values, nor prompts, conversations, or document content; they record only parameter names, lengths, and usage. The research loop's `[Agent Step n] 呼叫工具` line records parameter names only, and the retriever's `Retrieval` line records only the query length (`query_chars`) and the chunk counts at each stage.
 
 ### Maintenance scripts
 

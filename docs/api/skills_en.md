@@ -16,11 +16,25 @@
 - [DELETE /api/skills/{skill_id}](#delete-apiskillsskill_id)
 - [PATCH /api/skills/{skill_id}/settings](#patch-apiskillsskill_idsettings)
 
-Manages skills in the [Agent Skills](https://agentskills.io/specification) format. Skill files live in `SKILLS_DIR/<name>/`; the `agent_skills` table only keeps the parsed metadata and the enabled flag. Every endpoint except 7.1 requires **admin** permission.
+Manages skills in the [Agent Skills](https://agentskills.io/specification) format. Skill files live in `SKILLS_DIR/<name>/`; the `agent_skills` table only keeps the parsed metadata and the enabled flag. Every endpoint except [`GET /api/skills/enabled`](#get-apiskillsenabled) (sign-in only) requires **admin** permission.
 
-The agent uses skills through progressive disclosure: when at least one enabled skill has its files present, [`GET /api/chat/tools`](chat_en.md#get-apichattools) gains two built-in tools, `activate_skill` (its description lists each skill's name and description) and `read_skill_resource`. Only when the model calls `activate_skill` does it receive the `SKILL.md` body (frontmatter stripped, wrapped in `<skill_content>`) and the list of files in the skill; it then reads single UTF-8 text files with `read_skill_resource` as needed. Skill content is admin-installed instructions and is not wrapped in `<untrusted_tool_result>`, but it cannot override the system prompt's data-safety and citation rules. Neither skill tool requires approval.
+**Progressive disclosure**: when at least one enabled skill has its files present, [`GET /api/chat/tools`](chat_en.md#get-apichattools) gains two built-in tools, neither of which requires approval:
 
-**Running scripts**: scripts in a skill are not executed by default. After an admin turns on the skill's `allow_scripts` with [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings), the agent gets `run_skill_script` (parameters `skill`, `path`, `args`, `stdin`), and by default every run needs the asking user's approval (see [`POST /api/chat/approvals/{approval_id}`](chat_en.md#post-apichatapprovalsapproval_id)); when an admin has turned on the skill's `preapprove_tools` and its `allowed-tools` lists `run_skill_script`, its scripts no longer ask for approval for the rest of a question once the skill is activated in it. When an admin disables the skill or turns off its scripts or pre-approval, questions in progress follow the new setting from the next call. Only `.py` (the backend's Python, run with `-I`), `.sh` (`bash`), and `.js` and `.mjs` (`node`) are run; other extensions, or a missing interpreter on the host, are refused. Scripts run in a temporary copy of the skill directory (so the installed skill cannot be modified), with the same environment as `stdio` MCP subprocesses (backend settings and keys are not passed), and the whole process group is killed on timeout. The result has `exit_code`, `timed_out`, `duration_seconds`, `stdout`, `stderr`, and `output_truncated`, and is wrapped as untrusted like external tool results; see [configuration reference: resource limits](../configuration_en.md#resource-limits) for the time, output, and argument limits. This is **not a sandbox**: scripts run as the backend's OS account, can read any file that account can read, and can reach the network, so enable it only for trusted skills.
+- `activate_skill`: its description lists each skill's name and description. Only when the model calls it does it receive the `SKILL.md` body (frontmatter stripped, wrapped in `<skill_content>`) and the list of files in the skill.
+- `read_skill_resource`: reads a single UTF-8 text file from the skill as needed.
+
+Skill content is admin-installed instructions and is not wrapped in `<untrusted_tool_result>`, but it cannot override the system prompt's data-safety and citation rules.
+
+**Running scripts**: off by default. After an admin turns on the skill's `allow_scripts` with [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings), the agent gets `run_skill_script` (parameters `skill`, `path`, `args`, `stdin`).
+
+> This is **not a sandbox**: scripts run as the backend's OS account, can read any file that account can read, and can reach the network, so enable it only for trusted skills.
+
+- **Approval**: by default every run needs the asking user's approval (see [`POST /api/chat/approvals/{approval_id}`](chat_en.md#post-apichatapprovalsapproval_id)). The exception is a skill with `preapprove_tools` on whose `allowed-tools` lists `run_skill_script`; see "Tool pre-approval" below.
+- **Changing settings**: when an admin disables the skill or turns off its scripts or pre-approval, questions in progress follow the new setting from the next call.
+- **Interpreters**: only `.py` (the backend's Python, run with `-I`), `.sh` (`bash`), and `.js` and `.mjs` (`node`) are run; other extensions, or a missing interpreter on the host, are refused.
+- **Environment**: scripts run in a temporary copy of the skill directory, so the installed skill cannot be modified; environment variables are the same as for [`stdio` MCP subprocesses](mcp_en.md#server-object), and backend settings and keys are not passed.
+- **Limits**: the whole process group is killed on timeout; for the time, output, and argument limits see [configuration reference: resource limits](../configuration_en.md#resource-limits).
+- **Result**: `exit_code`, `timed_out`, `duration_seconds`, `stdout`, `stderr`, and `output_truncated`, wrapped as untrusted like external tool results.
 
 ## Skill object
 
@@ -31,13 +45,24 @@ The agent uses skills through progressive disclosure: when at least one enabled 
 | `description` | string | When to use the skill; listed in the `activate_skill` tool description |
 | `license` / `compatibility` / `allowed_tools` | string | Optional `SKILL.md` fields; `allowed_tools` is a space-separated list of tool names (only the part before any `(` counts) and takes effect only while `preapprove_tools` is `true` |
 | `allow_scripts` | boolean | Whether `run_skill_script` may run this skill's scripts; `false` by default, and reset to `false` when an uploaded new version changes the bundled files (anything other than `SKILL.md`) |
-| `preapprove_tools` | boolean | Whether the tools in `allowed_tools` stop asking for approval for the rest of a question once the skill is activated in it (the model calls `activate_skill` or the message starts with `/skill-name`); for `run_skill_script` this covers only this skill's scripts, and `delete_conversation_file`, as well as opening a URL found in content with `web_fetch` after internal data has been read, still needs approval. `false` by default, and reset to `false` when an uploaded new version lists different tools. It is also reset automatically, with the security event `SKILL_PREAPPROVAL_REVOKED`, when an API tool listed in `allowed_tools` is added, calls a different target (method, URL, or workflow), or is deleted, or when a discovery adds or changes a listed MCP tool. If the `SKILL.md` on the server is edited directly so that its tools differ from `allowed_tools`, pre-approval has no effect |
+| `preapprove_tools` | boolean | Whether the tools in `allowed_tools` stop asking for approval in a question once the skill is activated in it; `false` by default, see "Tool pre-approval" below |
 | `allowed_user_ids` | array \| null | Account ids that may use this skill; `null` means every user, and an empty array means nobody (for example when every listed account was deleted) |
 | `metadata` | object | `metadata` from `SKILL.md`, values converted to strings |
 | `warnings` | array | Problems found while parsing that did not prevent loading |
 | `is_enabled` | boolean | Whether the skill is offered to the agent |
 | `files_present` | boolean | Whether `SKILLS_DIR/<name>/SKILL.md` exists; skills without it are not offered to the agent |
 | `created_at` / `updated_at` | string | Timestamps |
+
+**Tool pre-approval**: when `preapprove_tools` is `true` and the skill is activated in a question (the model calls `activate_skill` or the message starts with `/skill-name`), the tools in `allowed_tools` stop asking for approval for the rest of that question.
+
+- **`run_skill_script`**: only this skill's scripts.
+- **Still needs approval**: `delete_conversation_file`, and opening a URL found in content with `web_fetch` after internal data has been read.
+- **No effect**: when the `SKILL.md` on the server was edited directly so that its tools differ from `allowed_tools`.
+
+It is reset to `false` automatically when:
+
+- An uploaded new version lists different tools.
+- An API tool listed in `allowed_tools` is added, calls a different target (method, URL, or workflow), or is deleted, or a discovery adds or changes a listed MCP tool; this also writes the security event `SKILL_PREAPPROVAL_REVOKED`.
 
 ## GET /api/skills/enabled
 
@@ -51,25 +76,69 @@ Sign-in required. Lists enabled skills whose files exist and that the caller may
 
 ## GET /api/skills/{skill_id}
 
-**Response**: `{"status": "success", "skill": {...}}`: the skill object plus `body` (the `SKILL.md` body, or `null` with `load_error` when it cannot be read; `load_error` is a fixed message with an error code, and the full reason goes only to the server log), `resources` (relative paths of the files other than `SKILL.md`, at most 100), and `resources_truncated`. Returns `404` `找不到該技能` when not found.
+**Response**: `{"status": "success", "skill": {...}}`; `404` `找不到該技能` ("skill not found") when there is no such skill. Besides the skill object, `skill` has:
+
+- `body`: the `SKILL.md` body. When it cannot be read, it is `null` with `load_error`, a fixed message with an error code; the full reason goes only to the server log.
+- `resources`: relative paths of the files other than `SKILL.md`, at most 100.
+- `resources_truncated`: whether the list was cut off.
 
 ## POST /api/skills/upload
 
-`multipart/form-data` with a `file` field: a `.zip` of the skill directory (`SKILL.md` at the root or inside the single top-level directory; the `.skill` extension is treated as zip) or a single `SKILL.md`, at most 10 MiB. **Query parameter**: `replace` (default `false`); when `true`, the whole directory of a skill with the same name is replaced. To upload a folder without zipping it, see [`POST /api/skills/upload-folder`](#post-apiskillsupload-folder). Both upload endpoints check the account before they read the body; see [Large request bodies](../api_en.md#large-request-bodies) for `401`, `403`, `408`, and `413`.
+`multipart/form-data`, at most 10 MiB. To upload a folder without zipping it, see [`POST /api/skills/upload-folder`](#post-apiskillsupload-folder).
 
-`name` must follow the specification (lowercase letters, digits and hyphens, at most 64 characters, no leading, trailing or consecutive hyphens) and `description` is required. The archive may not contain absolute paths, `..`, path segments with a colon (drive letters, NTFS alternate data streams) or symbolic links, and may hold at most 500 files and 50 MiB uncompressed; `SKILL.md` is at most 256 KiB. The frontmatter is at most 16,384 characters and may not use YAML aliases (`*name`). Files whose names differ only in letter case cannot be installed on case-insensitive file systems (Windows, macOS). A `name` that differs from the top-level directory, fields longer than the specification allows, unknown frontmatter fields and similar problems go into `warnings` and the skill is installed anyway.
+- Field `file`: a `.zip` of the skill directory (`SKILL.md` at the root or inside the single top-level directory; the `.skill` extension is treated as zip), or a single `SKILL.md`.
+- Query parameter `replace` (default `false`): when `true`, the whole directory of a skill with the same name is replaced.
 
-**Response**: `{"status": "success", "message": "已安裝技能「meeting-minutes」", "skill": skill object}` ("installed skill"; when `replace` is `true` and an existing skill with that name was replaced, `message` is `已更新技能「…」`, "updated skill"; when script execution was turned off because the bundled files changed, it is followed by `。技能附的檔案有變動，已關閉腳本執行，確認內容後請到技能設定重新開啟`, "the skill's bundled files changed and script execution was turned off; review them and turn it on again in the skill settings"). Invalid skills return `400` with the reason; when a skill with the same name exists and `replace` is `false`, it returns `409` `已存在同名技能：<name>`.
+A skill that breaks any of these rules is not installed:
+
+- **`name`**: lowercase letters, digits, and hyphens, at most 64 characters, no leading, trailing, or consecutive hyphens.
+- **`description`**: required.
+- **Frontmatter**: at most 16,384 characters, no YAML aliases (`*name`).
+- **Archive paths**: no absolute paths, `..`, path segments with a colon (drive letters, NTFS alternate data streams), or symbolic links.
+- **Size**: at most 500 files and 50 MiB uncompressed; `SKILL.md` at most 256 KiB.
+- **Letter case**: files whose names differ only in letter case cannot be installed on case-insensitive file systems (Windows, macOS).
+
+A `name` that differs from the top-level directory, fields longer than the specification allows, unknown frontmatter fields, and similar problems go into `warnings`, and the skill is installed anyway.
+
+**Response**: `{"status": "success", "message": "已安裝技能「meeting-minutes」", "skill": skill object}` ("installed skill")
+
+- When an existing skill with the same name was replaced, `message` is `已更新技能「…」` ("updated skill").
+- When script execution was turned off because the bundled files changed, `message` ends with `。技能附的檔案有變動，已關閉腳本執行，確認內容後請到技能設定重新開啟` ("the skill's bundled files changed and script execution was turned off; review them and turn it on again in the skill settings").
+
+| Status | When |
+|---|---|
+| `400` | The skill breaks a rule; the reason is included |
+| `409` | `已存在同名技能：<name>` ("a skill with this name already exists"): `replace` is `false` |
+| `401`, `403`, `408`, `413` | Both upload endpoints check the account before they read the body; see [Large request bodies](../api_en.md#large-request-bodies) |
 
 ## POST /api/skills/upload-folder
 
 `multipart/form-data` with one `files` field per file, whose filename is the file's path relative to the selected folder, including the folder's own name (for example `skills/pdf/SKILL.md`; the browser's `webkitRelativePath`). **Query parameter**: `replace`, as in [`POST /api/skills/upload`](#post-apiskillsupload).
 
-Every directory that contains a `SKILL.md` is installed as one skill, so the folder can be a single skill or a folder holding several skills (for example `~/.agents/skills`). Other `SKILL.md` files inside a skill directory are that skill's files and are not installed separately; files outside every skill directory are not installed. Files with a `.git`, `__MACOSX`, or `.DS_Store` path segment are skipped. An absolute path, `..`, or a path segment with a colon rejects the whole request with `400`; the whole folder, skipped files included, may hold at most 1000 files and 50 MiB, beyond which the response is `400` `無法讀取上傳的資料夾，一次最多 1000 個檔案` ("cannot read the uploaded folder, at most 1000 files at a time") or `資料夾超過 50 MiB` ("folder exceeds 50 MiB"); each skill may have at most 500 files, and the other rules are those of [`POST /api/skills/upload`](#post-apiskillsupload).
+Every directory that contains a `SKILL.md` is installed as one skill, so the folder can be a single skill or hold several skills (for example `~/.agents/skills`).
+
+- **Other `SKILL.md` files**: those inside a skill directory are that skill's files and are not installed separately.
+- **Files not installed**: files outside every skill directory, and files with a `.git`, `__MACOSX`, or `.DS_Store` path segment.
+- **Limits**: at most 1000 files and 50 MiB for the whole folder, skipped files included; at most 500 files per skill.
+- **Other rules**: the same as [`POST /api/skills/upload`](#post-apiskillsupload).
 
 Skills are installed one by one: a skill that is invalid, has the same name as another skill in the folder, or has the name of an existing skill while `replace` is `false` is skipped, and the others are still installed.
 
-**Response**: `{"status": "success", "message": "已安裝 20 個技能，略過 2 個", "skills": [skill object, ...], "skipped": [{"path": "skills/ui-styling", "reason": "已存在同名技能：ui-styling", "conflict": true}]}`; with a single skill that succeeds, `message` is the same as in [`POST /api/skills/upload`](#post-apiskillsupload). When no skill is installed, the response is `409` if every skill was skipped because a skill with that name exists, otherwise `400`; `detail` is that skill's reason when there is one skill, and `沒有安裝任何技能：<path>：<reason>；…` ("no skill installed") when there are several. A folder without any `SKILL.md` returns `400` `資料夾中找不到 SKILL.md` ("no SKILL.md in the folder"). When script execution was turned off for a skill because its bundled files changed, `message` ends with the same note. Each installed skill writes one security event `ADMIN_SKILL_INSTALLED`, whose `scripts_disabled` records whether script execution was turned off for this reason.
+**Response**: `{"status": "success", "message": "已安裝 20 個技能，略過 2 個", "skills": [skill object, ...], "skipped": [{"path": "skills/ui-styling", "reason": "已存在同名技能：ui-styling", "conflict": true}]}`
+
+- With a single skill that succeeds, `message` is the same as in [`POST /api/skills/upload`](#post-apiskillsupload); when script execution was turned off for a skill because its bundled files changed, the same note is added.
+- Each installed skill writes one security event `ADMIN_SKILL_INSTALLED`, whose `scripts_disabled` records whether script execution was turned off for this reason.
+
+| Status | When |
+|---|---|
+| `400` | A path is absolute or has `..` or a segment with a colon; the whole request is rejected |
+| `400` | `無法讀取上傳的資料夾，一次最多 1000 個檔案` ("cannot read the uploaded folder, at most 1000 files at a time") |
+| `400` | `資料夾超過 50 MiB` ("folder exceeds 50 MiB") |
+| `400` | `資料夾中找不到 SKILL.md` ("no SKILL.md in the folder") |
+| `409` | No skill was installed, and every skill was skipped because a skill with that name exists |
+| `400` | No skill was installed for any other reason |
+
+When no skill is installed, `detail` is that skill's reason if there is one skill, and `沒有安裝任何技能：<path>：<reason>；…` ("no skill installed") if there are several.
 
 ## PATCH /api/skills/{skill_id}/toggle
 
@@ -77,7 +146,7 @@ Skills are installed one by one: a skill that is invalid, has the same name as a
 
 ## DELETE /api/skills/{skill_id}
 
-Deletes the database row and the skill directory. **Response**: `{"status": "success", "message": "已刪除技能「meeting-minutes」"}`
+Deletes the database row and the skill directory. **Response**: `{"status": "success", "message": "已刪除技能「meeting-minutes」"}`. Success writes the security event `ADMIN_SKILL_DELETED` (skill name).
 
 ## PATCH /api/skills/{skill_id}/settings
 
@@ -89,4 +158,11 @@ Sets script execution, approval-free tools, and which accounts may use the skill
 | `preapprove_tools` | boolean | Whether the tools in `allowed_tools` skip approval (see [Skill object](#skill-object)) |
 | `allowed_user_ids` | array | Account ids that may use the skill; an empty array means every user (stored as `null`) |
 
-**Response**: `{"status": "success", "message": "技能設定已更新", "skill": skill object}`; ids of accounts that do not exist return `400` `找不到使用者：<id>` ("user not found"), and while a skill is being installed, updated, or deleted the response is `409` `技能正在更新，請重新整理後再設定` ("the skill is being updated; refresh and try again"). Success writes the security event `ADMIN_SKILL_SETTINGS_UPDATED`. Deleting an account removes it from every skill's `allowed_user_ids`; a skill whose list becomes empty this way is usable by nobody, not by everyone.
+**Response**: `{"status": "success", "message": "技能設定已更新", "skill": skill object}`. Success writes the security event `ADMIN_SKILL_SETTINGS_UPDATED`.
+
+| Status | When |
+|---|---|
+| `400` | `找不到使用者：<id>` ("user not found"): `allowed_user_ids` contains an account that does not exist |
+| `409` | `技能正在更新，請重新整理後再設定` ("the skill is being updated; refresh and try again"): a skill is being installed, updated, or deleted |
+
+Deleting an account removes it from every skill's `allowed_user_ids`; a skill whose list becomes empty this way is usable by nobody, not by everyone.

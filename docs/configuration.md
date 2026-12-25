@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **2026.12.2**（從 2026.12.1 升級見 [升級指南](upgrading.md#從-2026121-升級到-2026122)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 後端 `backend/.env` 與前端 `frontend/.env` 每個設定的預設值與實際作用，適用於 **2026.12.2**（從 2026.12.1 升級見 [升級指南](upgrading.md#從-2026121-升級到-2026122)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -27,38 +27,38 @@
 
 ## 讀取規則
 
-- **來源**：後端從 `backend/.env` 讀取設定（與啟動目錄無關），行程環境變數優先於 `.env`。不認得的鍵會被忽略，所以已移除的舊設定留在 `.env` 中不會出錯。
-- **必填設定沒有預設值**：缺少任一項時，後端在啟動時就以 `Field required` 錯誤結束，並列出缺少的欄位。
-- **數值範圍與格式**：`CONVERSATION_HISTORY_MESSAGES ≥ 0`、`RRF_K ≥ 1`、`TOP_K`、`RERANK_TOP_K`、`FINAL_K`、`CHUNK_SIZE` 都須 ≥ 1、`CHUNK_OVERLAP ≥ 0`、`0 ≤ RERANK_WEIGHT ≤ 1`、`0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`、`0 ≤ RERANK_BEST_RELEVANCE_THRESHOLD ≤ 1`，`LOGIN_MAX_FAILURES_PER_ACCOUNT`、`LOGIN_MAX_FAILURES_PER_ADDRESS`、`LOGIN_FAILURE_WINDOW_SECONDS`、`LOGIN_LOCKOUT_SECONDS` 都須 ≥ 1，`OLLAMA_NUM_CTX` 與 `RERANKER_OPENVINO_MAX_LENGTH` 有設定時也須 ≥ 1，`TOOL_SECRETS_KEY` 必須是有效的 Fernet 金鑰，寄信設定的規則見 [寄信](#寄信)；超出範圍或格式不符同樣無法啟動。
+- **來源**：後端讀取 `backend/.env`（與啟動目錄無關），行程環境變數優先於 `.env`。不認得的鍵會忽略，已移除的舊設定留在 `.env` 中不會出錯。
+- **必填設定沒有預設值**：缺少任一項時，後端啟動時以 `Field required` 錯誤結束，並列出缺少的欄位。
+- **數值範圍與格式**：限制寫在後面各節（例如 `≥ 1`、`0~1`），超出範圍或格式不符同樣無法啟動。
 - **布林值**：`true` / `false`、`1` / `0`、`yes` / `no` 都可以。
-- **相對路徑**：`DATA_DIR`、`UPLOAD_DIR`、`FAISS_INDEX_PATH`、`BM25_INDEX_DIR`、`METADATA_PATH`、`HF_HOME`、`HF_HUB_CACHE`、`SENTENCE_TRANSFORMERS_HOME`、`DOMAIN_PROFILE_PATH`、`JIEBA_DICTIONARY`、`SKILLS_DIR`、`LOG_DIR` 的相對路徑一律以 `backend/` 為基準。`DATABASE_URL` 不在此列，SQLite 的相對路徑依啟動目錄而定。
-- **程式預設值與範本值**：下表的「程式預設值」是 `.env` 未設定時的值；「範本值」是 `backend/.env.example` 建議的值，兩者不同時以你的 `.env` 為準。
+- **相對路徑**：`DATA_DIR`、`UPLOAD_DIR`、`FAISS_INDEX_PATH`、`BM25_INDEX_DIR`、`METADATA_PATH`、`HF_HOME`、`HF_HUB_CACHE`、`SENTENCE_TRANSFORMERS_HOME`、`DOMAIN_PROFILE_PATH`、`JIEBA_DICTIONARY`、`SKILLS_DIR`、`LOG_DIR` 的相對路徑以 `backend/` 為基準。`DATABASE_URL` 不在此列，SQLite 的相對路徑依啟動目錄而定。
+- **程式預設值與範本值**：「程式預設值」是 `.env` 未設定時的值，「範本值」是 `backend/.env.example` 建議的值；兩者不同時以你的 `.env` 為準。
 
 ## 必填設定
 
-下列 28 個設定沒有預設值，缺少任一項後端就無法啟動；`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`，`EMAIL_ENABLED=true` 時另需郵件伺服器的設定（見 [寄信](#寄信)）。
+下列 28 個設定沒有預設值，缺少任一項後端就無法啟動；`ENABLE_WEB_SEARCH=true` 時另需 `WEB_SEARCH_ENDPOINT`，`EMAIL_ENABLED=true` 時另需郵件伺服器的設定。限制與細節見各設定所屬的章節。
 
 | 變數 | 範本值 | 說明 |
 |---|---|---|
-| `DATABASE_URL` | `postgresql+psycopg2://askmiao_app:your_app_db_password_here@localhost:5432/chatbot` | 資料庫連線字串，詳見 [資料庫](#資料庫) |
-| `TOOL_SECRETS_KEY` | `your_tool_secrets_key_here` | 加密工具憑證的 Fernet 金鑰，啟動時驗證格式；範本值不是有效的金鑰，必須換成自行產生的金鑰（指令見下方），詳見 [工具憑證加密](#工具憑證加密) |
-| `ALLOW_REGISTRATION` | `false` | 是否開放自行註冊，詳見 [註冊與建立帳號](#註冊與建立帳號) |
-| `EMAIL_ENABLED` | `false` | 是否寄信驗證使用者的電子郵件，詳見 [寄信](#寄信) |
-| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `5` | 同一來源位址對同一帳號的登入失敗門檻（≥ 1），詳見 [登入失敗節流](#登入失敗節流) |
-| `LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | 同一來源位址的登入失敗門檻（≥ 1） |
-| `LOGIN_FAILURE_WINDOW_SECONDS` | `900` | 計算登入失敗次數的視窗秒數（≥ 1） |
-| `LOGIN_LOCKOUT_SECONDS` | `900` | 達到門檻後暫停登入的秒數（≥ 1） |
-| `COOKIE_SECURE` | `false` | 重新整理權杖與網頁檔預覽的 Cookie 是否帶 `Secure` 屬性；以 HTTPS 提供服務時必須為 `true` |
-| `HOST` | `127.0.0.1` | `python main.py` 的監聽位址，詳見 [伺服器與執行環境](#伺服器與執行環境) |
-| `RELOAD` | `false` | 程式碼變更時自動重新載入，只在開發時設為 `true` |
-| `ENABLE_API_DOCS` | `false` | 是否提供 `/docs`、`/redoc` 與 `/openapi.json` 互動式文件 |
-| `LOG_DIR` | `logs` | `app.log`、`security.log` 與 `security-admin.log` 的目錄，見 [伺服器與執行環境](#伺服器與執行環境) |
-| `ENABLE_WEB_SEARCH` | `true` | 是否提供聯網工具 |
+| `DATABASE_URL` | `postgresql+psycopg2://askmiao_app:your_app_db_password_here@localhost:5432/chatbot` | 資料庫連線字串，見 [資料庫](#資料庫) |
+| `TOOL_SECRETS_KEY` | `your_tool_secrets_key_here` | 加密憑證的 Fernet 金鑰；範本值無效，必須換成自行產生的金鑰，指令見 [工具憑證加密](#工具憑證加密) |
+| `ALLOW_REGISTRATION` | `false` | 是否開放自行註冊，見 [註冊與建立帳號](#註冊與建立帳號) |
+| `EMAIL_ENABLED` | `false` | 是否寄信驗證使用者的電子郵件，見 [寄信](#寄信) |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `5` | 同一來源位址對同一帳號的登入失敗門檻，見 [登入失敗節流](#登入失敗節流) |
+| `LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | 同一來源位址的登入失敗門檻 |
+| `LOGIN_FAILURE_WINDOW_SECONDS` | `900` | 計算登入失敗次數的視窗秒數 |
+| `LOGIN_LOCKOUT_SECONDS` | `900` | 達到門檻後暫停登入的秒數 |
+| `COOKIE_SECURE` | `false` | Cookie 是否帶 `Secure` 屬性；以 HTTPS 提供服務時必須為 `true`，見 [認證與權杖](#認證與權杖) |
+| `HOST` | `127.0.0.1` | `python main.py` 的監聽位址，見 [伺服器與執行環境](#伺服器與執行環境) |
+| `RELOAD` | `false` | 程式碼變更時是否自動重新載入 |
+| `ENABLE_API_DOCS` | `false` | 是否提供互動式 API 文件 |
+| `LOG_DIR` | `logs` | 日誌目錄 |
+| `ENABLE_WEB_SEARCH` | `true` | 是否提供聯網工具，見 [Agent 與聯網工具](#agent-與聯網工具) |
 | `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG 的搜尋網址，`ENABLE_WEB_SEARCH=true` 時必填 |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | 帶入的前文訊息數 |
 | `WEB_FETCH_ALLOWED_DOMAINS` | `*` | 讀取網頁的網域白名單 |
 | `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | 讀過內部資料後停用聯網工具 |
-| `RRF_K` | `60` | RRF 融合常數 |
+| `RRF_K` | `60` | RRF 融合常數，見 [檢索、重排與切塊](#檢索重排與切塊) |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | 重排機率門檻 |
 | `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | 查無下限 |
 | `TOP_K` | `30` | 向量與 BM25 各自取回的候選數 |
@@ -67,22 +67,16 @@
 | `FINAL_K` | `8` | 通過門檻後最多保留的片段數 |
 | `CHUNK_SIZE` | `300` | 切塊長度（字元） |
 | `CHUNK_OVERLAP` | `100` | 相鄰片段的重疊字元數 |
-| `DOMAIN_PROFILE_PATH` | `config/domain_profile.json` | 領域設定檔路徑 |
+| `DOMAIN_PROFILE_PATH` | `config/domain_profile.json` | 領域設定檔路徑，見 [領域設定檔](#領域設定檔) |
 | `SKILLS_DIR` | `data/skills` | Agent Skills 的技能檔案目錄，見 [儲存路徑與上傳](#儲存路徑與上傳) |
-
-`TOOL_SECRETS_KEY` 由每個部署自行產生，例如在已安裝後端相依套件的環境執行：
-
-```bash
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-```
 
 ## LLM 供應商與模型
 
-聊天只使用帳號可用的 [API 連線](#api-連線)，文件摘要與掃描 PDF 的 OCR 使用管理員指定的 [系統模型](#系統模型)。`.env` 不放任何模型商的位址或金鑰，只有下列套用到所有 LLM 呼叫的設定：
+聊天只使用帳號可用的 [API 連線](#api-連線)，文件摘要與掃描 PDF 的 OCR 使用管理員指定的 [系統模型](#系統模型)。`.env` 不放任何模型商的位址或金鑰，只有套用到所有 LLM 呼叫的設定：
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `LLM_TIMEOUT` | `120` | `120` | LLM 呼叫逾時秒數：建立連線或兩段資料之間最多等待的秒數，所有呼叫都以串流接收，模型持續有輸出就不會逾時；套用到聊天、連線測試、文件摘要與 PDF OCR。連線測試與「從 API 取得模型」的總時間也以此值為限；等待連線池名額另有固定的 15 秒上限（見 [資源上限](#資源上限)） |
+| `LLM_TIMEOUT` | `120` | `120` | 建立連線或兩段資料之間最多等待的秒數，套用到聊天、連線測試、文件摘要與 PDF OCR。所有呼叫都以串流接收，模型持續有輸出就不會逾時。連線測試與「從 API 取得模型」的總時間也以此值為限；等待連線池名額另有固定的 15 秒上限（見 [資源上限](#資源上限)） |
 | `LLM_TAGS_TIMEOUT` | `10` | — | 「從 API 取得模型」查詢模型清單的逾時秒數 |
 | `OLLAMA_TEMPERATURE` | 空 | `0.3` | 所有 Ollama 連線的 `temperature`，未設定時使用模型預設值 |
 | `OLLAMA_NUM_PREDICT` | 空 | `2048` | 所有 Ollama 連線的 `num_predict`，未設定時使用模型預設值 |
@@ -99,7 +93,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 |---|---|
 | 供應商 | `openai`（OpenAI 或相容的 API）、`anthropic`、`gemini`、`foundry`、`ollama`、`vllm`；呼叫方式見 [供應商路由](#供應商路由) |
 | API 位址 | 例如 `https://api.openai.com/v1`、`https://api.anthropic.com`、`https://<資源名稱>.services.ai.azure.com`、`https://ollama.com`、`http://<主機>:8000/v1`（vLLM） |
-| API 金鑰 | Anthropic、Gemini、Foundry 必填，OpenAI 相容服務、Ollama 與 vLLM 選填；以 `TOOL_SECRETS_KEY` 加密存放，儲存後不會再從 API 讀出；編輯時留空即沿用原值，但變更供應商或 API 位址時不會沿用，需要重新輸入 |
+| API 金鑰 | Anthropic、Gemini、Foundry 必填，OpenAI 相容服務、Ollama 與 vLLM 選填。以 `TOOL_SECRETS_KEY` 加密存放，儲存後不會再從 API 讀出。編輯時留空即沿用原值，但變更供應商或 API 位址時要重新輸入 |
 | 模型 | 這個連線可選的模型名稱（Foundry 為部署名稱），最多 50 個 |
 | 輸出 token 上限 | Claude 直接連 Anthropic 時選填：留空時使用 Models API 查到的模型輸出上限，有填時與它取較小值；Foundry 上的 Claude 部署查不到模型上限，必填。Claude 的思考也計入這個上限，設得太小時回答會被截斷。vLLM 選填，見 [連接 vLLM](#連接-vllm) |
 
@@ -111,7 +105,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | Anthropic | `claude-opus-5-6`、`claude-fable-5-2`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-opus-5`、`claude-sonnet-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
 | Gemini | `gemini-4-argon`、`gemini-3.8-flash`、`gemini-3.6-flash`、`gemini-3.5-flash-lite`、`gemini-3.1-flash-lite` |
 
-一般帳號的個人連線只能指向可從網際網路解析的公開位址：建立與修改時檢查，每次呼叫也經 SSRF 檢查並固定到核可的 IP（與自訂 API 工具相同，見 [ADR-0002](adr/0002-external-tools-and-outbound-safety.md)），內部網路的服務（例如本機的 Ollama 或 vLLM）請由管理員設為共用連線。管理員的個人連線與共用連線不受此限制。
+一般帳號的個人連線只能指向可從網際網路解析的公開位址：建立與修改時檢查，每次呼叫也經 SSRF 檢查並固定到核可的 IP（與自訂 API 工具相同，見 [ADR-0002](adr/0002-external-tools-and-outbound-safety.md)）。管理員的個人連線與共用連線不受此限制，內部網路的服務（例如本機的 Ollama 或 vLLM）請由管理員設為共用連線。
 
 刪除帳號時，該帳號的個人連線一併刪除，並從共用連線的名單移除。
 
@@ -125,7 +119,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 掃描 PDF 與圖片辨識（OCR） | 知識庫上傳與重建索引的圖片（PNG、JPEG、WebP），以及知識庫上傳、重建索引與聊天附件中，沒有文字層或文字判定為亂碼的 PDF 頁面；模型須支援圖片輸入 | 掃描頁標示為無可提取的文字；整份 PDF 都沒有文字時拒絕上傳；圖片拒絕上傳 |
 
 - 只能指定共用連線，費用算在該連線上。聊天附件的 OCR 也用這裡的模型，每份附件最多送 `MAX_PDF_OCR_PAGES` 頁（見 [資源上限](#資源上限)）。
-- 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位。程度越高越慢：Ollama 上的思考模型（例如 qwen3.5、gemma4）不關閉思考時，產生一份摘要可能超過 `LLM_TIMEOUT`，小型本機模型建議選 `none`（Ollama 會送 `think: false`）。資料表在加入這個欄位前已有的指定，升級後為 `none`。
+- 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位。加入這個欄位前已有的指定，升級後為 `none`。
+- 思考程度越高越慢：Ollama 上的思考模型（例如 qwen3.5、gemma4）不關閉思考時，產生一份摘要可能超過 `LLM_TIMEOUT`，小型本機模型建議選 `none`（Ollama 會送 `think: false`）。
 - 共用連線被刪除，或編輯後不再提供指定的模型時，該用途自動取消指定；連線的金鑰無法解密（例如更換了 `TOOL_SECRETS_KEY`）時視同未指定，並記錄警告。
 - 端點見 [API 參考：系統模型](api/admin.md#系統模型)。
 
@@ -146,56 +141,80 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `vllm` | 任何 | `{API 位址}/chat/completions`，見 [連接 vLLM](#連接-vllm) |
 
 > [!NOTE]
-> `reasoning_effort` 會依供應商對應後傳給模型（規則見 [API 參考](api.md)）；走 Chat Completions 的 `gpt-5.x` 模型（名稱含 `gpt-5.`）在帶工具呼叫時一律改送 `none`，以符合推理模型與工具呼叫的相容性限制；原始的 `gpt-5`、`gpt-5-mini`、`gpt-5-nano` 不接受 `none`、`xhigh`、`max`，選 `none` 時改送 `minimal`，選 `xhigh`、`max` 時改送 `high`，其他情況送使用者選擇的程度。
+> `reasoning_effort` 依供應商對應後傳給模型（規則見 [對應表](api/chat.md#post-apichatsend)）。下列模型例外，其他情況送使用者選擇的程度：
+> - 走 Chat Completions 的 `gpt-5.x` 模型（名稱含 `gpt-5.`）：帶工具呼叫時一律改送 `none`，以符合推理模型與工具呼叫的相容性限制。
+> - 原始的 `gpt-5`、`gpt-5-mini`、`gpt-5-nano`：不接受 `none`、`xhigh`、`max`，選 `none` 時改送 `minimal`，選 `xhigh`、`max` 時改送 `high`。
 
 ### 連接 vLLM
 
-vLLM 以 `vllm serve` 提供 OpenAI 相容的 API，API 位址填到 `/v1`，例如 `http://<主機>:8000/v1`。研究助理每一輪都會帶工具定義，vLLM 必須加上 `--enable-auto-tool-choice` 與符合模型的 `--tool-call-parser` 才能接受；沒有加時，連線測試會回報「vLLM 伺服器沒有開啟工具呼叫」。會思考的模型另外加上 `--reasoning-parser`，思考內容才會和回答分開，研究助理只採用回答。例如：
+vLLM 以 `vllm serve` 提供 OpenAI 相容的 API，API 位址填到 `/v1`，例如 `http://<主機>:8000/v1`。啟動時要加上：
+
+- `--enable-auto-tool-choice` 與符合模型的 `--tool-call-parser`：研究助理每一輪都帶工具定義，沒有加時 vLLM 不接受，連線測試會回報「vLLM 伺服器沒有開啟工具呼叫」。
+- `--reasoning-parser`：會思考的模型才需要，思考內容才會和回答分開，研究助理只採用回答。
 
 ```bash
 vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3
 ```
 
-- 需要 vLLM 0.23.0 以上。0.18.0 之前不接受 `none`（連線測試會失敗），0.21.0 之前不接受 `minimal`、`xhigh`、`max`，選到時回傳 `400`；0.21、0.22 雖然都接受，但 `none` 不會關閉思考。
-- 思考程度直接以 `reasoning_effort` 送出（`none` 至 `max`），由 vLLM 依模型的對話範本套用，例如 Qwen3 選 `none` 時關閉思考。
-- 輸出 token 上限選填，設定時以 `max_completion_tokens` 送出，思考內容也計入；留空時由 vLLM 依模型的上下文長度決定。vLLM 伺服器的 generation config 有設定 `max_new_tokens` 時，每次輸出都以它為上限，連線設定更大的值也沒有作用；要產生長檔案（例如完整的網頁）時，請在模型伺服器調高。連線有設定上限時，後端從 `{API 位址}/models` 讀取模型的上下文長度（`max_model_len`，每 5 分鐘重新讀取）；上限大於或等於上下文長度時不送出，改由 vLLM 依剩餘長度決定，避免 vLLM 回傳 `400`；讀不到上下文長度時照設定值送出。vLLM 0.23 會把這個上限從上下文長度預留給輸出，提示詞加上上限超過上下文長度時同樣回傳 `400`；帶著上限的請求收到 `400` 時，後端拿掉上限再送一次。
-- vLLM 以 `--api-key` 啟動時，在連線填入同一把金鑰；沒有設定時金鑰留空。
-- 模型名稱與 `vllm serve` 載入的模型（或 `--served-model-name`）相同，可以按「從 API 取得模型」讀取 `/v1/models`。
-- vLLM 通常架在內部網路，請由管理員設為共用連線；一般帳號的個人連線只能連到公開位址。
+- **版本**：需要 vLLM 0.23.0 以上。0.18.0 之前不接受 `none`（連線測試會失敗），0.21.0 之前不接受 `minimal`、`xhigh`、`max`，選到時回傳 `400`；0.21、0.22 雖然都接受，但 `none` 不會關閉思考。
+- **思考程度**：直接以 `reasoning_effort` 送出（`none` 至 `max`），由 vLLM 依模型的對話範本套用，例如 Qwen3 選 `none` 時關閉思考。
+- **輸出 token 上限**：選填，設定時以 `max_completion_tokens` 送出，思考內容也計入；留空時由 vLLM 依模型的上下文長度決定。
+- **伺服器的輸出上限**：vLLM 伺服器的 generation config 有設定 `max_new_tokens` 時，每次輸出都以它為上限，連線設定更大的值也沒有作用；要產生長檔案（例如完整的網頁）時，請在模型伺服器調高。
+- **上限超過上下文長度**：連線有設定上限時，後端從 `{API 位址}/models` 讀取模型的上下文長度（`max_model_len`，每 5 分鐘重新讀取）。上限大於或等於上下文長度時不送出，改由 vLLM 依剩餘長度決定，避免 vLLM 回傳 `400`；讀不到上下文長度時照設定值送出。
+- **提示詞加上限超過上下文長度**：vLLM 0.23 把這個上限從上下文長度預留給輸出，此時同樣回傳 `400`。帶著上限的請求收到 `400` 時，後端拿掉上限再送一次。
+- **金鑰**：vLLM 以 `--api-key` 啟動時，在連線填入同一把金鑰；沒有設定時留空。
+- **模型名稱**：與 `vllm serve` 載入的模型（或 `--served-model-name`）相同，可以按「從 API 取得模型」讀取 `/v1/models`。
+- **內部網路**：vLLM 通常架在內部網路，請由管理員設為共用連線（見 [API 連線](#api-連線)）。
 
 ## Agent 與聯網工具
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `ENABLE_WEB_SEARCH` | —（必填） | `true` | 同時控制 `web_search` 與 `web_fetch`；`false` 時兩者不會出現在工具清單中，呼叫也會被拒絕，聊天頁也不顯示「上網」開關。`true` 時使用者可以用輸入框旁的「上網」開關決定每次提問能不能上網 |
-| `WEB_SEARCH_ENDPOINT` | 無 | `http://127.0.0.1:18888/search` | 自架 [SearXNG](https://docs.searxng.org/) 的 `/search` 網址，`web_search` 以 `format=json` 查詢。`ENABLE_WEB_SEARCH=true` 時必填，必須是完整的 `http` 或 `https` 網址，否則後端無法啟動。以 `deploy/` 部署時是 `http://searxng:8080/search`，見下方 [SearXNG](#searxng) |
-| `CONVERSATION_HISTORY_MESSAGES` | —（必填，≥ 0） | `6` | 提問時從資料庫帶入的前文訊息數（使用者與助理訊息合計，前文一律從使用者訊息開始）；`0` 表示不帶前文 |
+| `ENABLE_WEB_SEARCH` | —（必填） | `true` | 同時控制 `web_search` 與 `web_fetch`。`false` 時工具清單不列出兩者，呼叫會被拒絕，聊天頁也不顯示「上網」開關；`true` 時使用者以輸入框旁的「上網」開關決定每次提問能不能上網 |
+| `WEB_SEARCH_ENDPOINT` | 無 | `http://127.0.0.1:18888/search` | 自架 [SearXNG](https://docs.searxng.org/) 的 `/search` 網址，`web_search` 以 `format=json` 查詢。`ENABLE_WEB_SEARCH=true` 時必填，必須是完整的 `http` 或 `https` 網址，否則後端無法啟動；見 [SearXNG](#searxng) |
+| `CONVERSATION_HISTORY_MESSAGES` | —（必填，≥ 0） | `6` | 提問時從資料庫帶入的前文訊息數（使用者與助理訊息合計，從使用者訊息開始）；`0` 表示不帶前文 |
 | `WEB_FETCH_ALLOWED_DOMAINS` | —（必填） | `*` | `web_fetch` 與 `web_search` 自動讀取的網頁限定在這些網域，含子網域，逗號分隔；明確寫 `*` 才表示不限制。不在白名單的搜尋結果照常回傳標題、網址與摘要，只是不讀取網頁 |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `true` | 同一次提問中讀過內部資料後，拒絕之後的 `web_search` 與 `web_fetch`。讀過內部資料是指：知識庫工具回傳過內容；自訂 API 工具、MCP 的工具、resource 或 prompt，或技能腳本回傳過結果；`read_conversation_file` 讀到文字、呼叫過 `edit_conversation_file`（失敗也算），或 `list_conversation_files` 列出過檔案；或這次提問帶有抽得出文字的附件或附上圖片（前文中先前提問的附件與回答不算）。知識庫目錄中的檔名與摘要每次提問都會給模型，不算讀過內部資料。查證模式被擋下時直接請模型作答；代理模式的子代理各自記錄，開始時沿用主代理當下的值 |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `true` | 同一次提問中讀過內部資料後（定義見下方），拒絕之後的 `web_search` 與 `web_fetch`。查證模式被擋下時直接請模型作答；代理模式的子代理各自記錄，開始時沿用主代理當下的值 |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | 新對話的暫時標題；第一則使用者訊息送出後改為該訊息的前 50 字，超過 50 字時再加上 `...` |
 
 `WEB_FETCH_ALLOWED_DOMAINS` 的格式規則：
 
 - 不可為空；不限制時請明確寫 `*`，且 `*` 不能與其他網域並列。
 - 只填網域（小寫英數、連字號與點），不含 `https://` 與路徑，例如 `gov.tw,example.com`。
-- 無論白名單為何，`web_fetch` 都只能讀取使用者訊息（含附件文字）或本次內建工具結果中以完整網址出現過的網址（兩邊都正規化成 httpx 的形式後逐字比對），並一律經過 SSRF 驗證。其中只在網頁內容、知識庫片段、搜尋摘要、技能內容或附件的文字中出現的網址，每次提問合計最多讀取 20 次，而且這次提問讀過內部資料後，每次讀取前都要使用者核准；使用者自己輸入的網址（含前文的訊息）、搜尋結果與知識庫記錄附的連結不計入，也不詢問。`web_search` 自動讀取的網頁同樣經過白名單與 SSRF 驗證。
+
+不論白名單如何設定，讀取網頁另有這些限制：
+
+- **網址來源**：`web_fetch` 只能讀取使用者訊息（含附件文字）或本次內建工具結果中以完整網址出現過的網址，兩邊都正規化成 httpx 的形式後逐字比對。
+- **SSRF 驗證**：`web_fetch` 與 `web_search` 自動讀取的網頁都要通過。
+- **文字中的網址**：只在網頁內容、知識庫片段、搜尋摘要、技能內容或附件的文字中出現的網址，每次提問合計最多讀取 20 次；這次提問讀過內部資料，或前文中有附件時，每次讀取前都要使用者核准。
+- **不計入也不詢問**：使用者自己輸入的網址（含前文的訊息）、搜尋結果與知識庫記錄附的連結。
+
+「讀過內部資料」是指這次提問中有下列任一項：
+
+- 知識庫工具回傳過內容。
+- 自訂 API 工具、MCP 的工具、resource 或 prompt，或技能腳本回傳過結果。
+- `read_conversation_file` 讀到文字、呼叫過 `edit_conversation_file`（失敗也算），或 `list_conversation_files` 列出過檔案。
+- 這次提問帶有抽得出文字的附件，或附上圖片。
+
+前文中先前提問的附件與回答不算；知識庫目錄中的檔名與摘要每次提問都會給模型，也不算。
 
 ### SearXNG
 
 `web_search` 查詢自架的 SearXNG，不再呼叫 Ollama Web Search 或 DuckDuckGo。設定檔是 [`deploy/searxng/settings.yml`](../deploy/searxng/settings.yml)：
 
-- 只開 google cse、yahoo、bing、duckduckgo 四個搜尋引擎，結果合併排序；其中一個被擋時其他引擎照常回傳，被擋的引擎與原因寫入日誌（`SearXNG 有搜尋引擎沒有回應`）：還有其他引擎回傳結果時記為 INFO，完全沒有結果時記為 WARNING。
+- 只開 google cse、yahoo、bing、duckduckgo 四個搜尋引擎，結果合併排序。
+- 其中一個引擎被擋時，其他引擎照常回傳，被擋的引擎與原因寫入日誌（`SearXNG 有搜尋引擎沒有回應`）：還有其他引擎回傳結果時記為 INFO，完全沒有結果時記為 WARNING。
 - 只提供 JSON 格式，網頁介面回 `403`；預設語言是 `zh-TW`，英文問題照常找到英文結果。
-- 只給後端呼叫，不對外開放，所以關閉了 SearXNG 自己的流量限制（`limiter`）與圖片代理。
+- 只給後端呼叫，不對外開放，所以關閉 SearXNG 自己的流量限制（`limiter`）與圖片代理。
 - 加密用的 `secret_key` 不寫在檔案裡，由環境變數 `SEARXNG_SECRET` 提供。
 
-以 `deploy/` 部署時，compose 會一起啟動 `searxng` 容器，只接在內部網路；`deploy/gen-env.sh` 會產生 `SEARXNG_SECRET` 並設定 `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`。不用 Docker 開發時，用同一份設定檔在本機啟動 SearXNG（映像版本與 `deploy/docker-compose.yml` 相同）：
+以 `deploy/` 部署時，compose 一起啟動 `searxng` 容器，只接在內部網路；`deploy/gen-env.sh` 產生 `SEARXNG_SECRET` 並設定 `WEB_SEARCH_ENDPOINT=http://searxng:8080/search`。不用 Docker 開發時，用同一份設定檔在本機啟動 SearXNG（映像版本與 `deploy/docker-compose.yml` 相同）：
 
 ```powershell
 docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" -e SEARXNG_SECRET=<openssl rand -hex 32 產生的值> searxng/searxng:2026.12.3-44427d4a8
 ```
 
-不需要聯網時改設 `ENABLE_WEB_SEARCH=false`，就不必啟動 SearXNG。
+不需要聯網時改設 `ENABLE_WEB_SEARCH=false`，不必啟動 SearXNG。
 
 ## 檢索、重排與切塊
 
@@ -204,13 +223,13 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
 | `EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 同左 | 嵌入模型；更換後向量維度不同時，舊索引改名為 `*.mismatch.bak` 並依資料庫片段重新計算 |
-| `RERANKER_MODEL` | `BAAI/bge-reranker-base` | 同左 | Cross-Encoder 重排模型，必要元件，載入失敗時後端無法啟動；以文件為主的部署可評估 `BAAI/bge-reranker-v2-m3`（反例拒絕好得多，但重排慢約 3 倍、短貼文排序較差，門檻約 0.01），比較見 [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation.md#5-重排模型比較維持-bge-reranker-base) |
+| `RERANKER_MODEL` | `BAAI/bge-reranker-base` | 同左 | Cross-Encoder 重排模型，載入失敗時後端無法啟動。以文件為主的部署可評估 `BAAI/bge-reranker-v2-m3`：反例拒絕好得多，但重排慢約 3 倍、短貼文排序較差，門檻約 0.01，比較見 [ADR-0007](adr/0007-han-ngram-bm25-and-passage-level-evaluation.md#5-重排模型比較維持-bge-reranker-base) |
 | `TOP_K` | —（必填，≥ 1） | `30` | 向量與 BM25 各自取回的候選數 |
 | `RRF_K` | —（必填，≥ 1） | `60` | RRF 分數 = Σ 1 / (`RRF_K` + 名次)，名次從 1 起算 |
-| `RERANK_TOP_K` | —（必填，≥ 1） | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字）。範本值 20 是以正式機的 CPU 重排量測後選的，30 沒有讓答案變好，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
+| `RERANK_TOP_K` | —（必填，≥ 1） | `20` | 融合後送進重排的候選數；CPU 上每對約 0.2（300 字）至 0.4 秒（800 字）。範本值依正式機的 CPU 重排量測選定，30 沒有讓答案變好，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
 | `RERANK_WEIGHT` | —（必填，0~1） | `0.85` | 排序用混合分數 = `RERANK_WEIGHT` × 重排機率 + (1 − `RERANK_WEIGHT`) × 候選原分數；不影響門檻判斷 |
 | `RERANK_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.02` | 重排機率低於此值的片段視為無關；精確比對到網址或貼文 ID 者不受限制；全部被濾掉時回報「知識庫中查無相關資料」 |
-| `RERANK_BEST_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.065` | 查無下限：一次檢索中最高的重排機率低於此值時，整次回報「知識庫中查無相關資料」，只留精確比對到網址或貼文 ID 的片段；最高分達到下限時，其餘片段照常依 `RERANK_RELEVANCE_THRESHOLD` 篩選。用來攔下知識庫明顯沒有的查詢（例如一家外部公司），不把不相關的片段交給模型，`BLOCK_WEB_TOOLS_AFTER_KB=true` 時這次搜尋也不會擋掉後續的聯網；設成與 `RERANK_RELEVANCE_THRESHOLD` 相同就等於關閉。任何高於門檻的下限都會擋掉一些排第 1 的正解，範本值 0.065 在評估中模型實際送出的正例查詢裡擋掉約 1.5%。範本值的依據與代價見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限) |
+| `RERANK_BEST_RELEVANCE_THRESHOLD` | —（必填，0~1） | `0.065` | 查無下限：一次檢索中最高的重排機率低於此值時，整次回報「知識庫中查無相關資料」，只留精確比對到網址或貼文 ID 的片段；最高分達到下限時，其餘片段照常依 `RERANK_RELEVANCE_THRESHOLD` 篩選。設成與 `RERANK_RELEVANCE_THRESHOLD` 相同就等於關閉。用途是攔下知識庫明顯沒有的查詢（例如一家外部公司），不把不相關的片段交給模型；`BLOCK_WEB_TOOLS_AFTER_KB=true` 時，這次搜尋也不會擋掉後續的聯網。代價是任何高於門檻的下限都會擋掉一些排第 1 的正解：評估中模型實際送出的正例查詢，範本值擋掉約 1.5%，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續查無下限) |
 | `FINAL_K` | —（必填，≥ 1） | `8` | 通過門檻後最多保留的片段數；`search_knowledge_base` 預設回傳 5 筆，模型指定更多時以此為上限 |
 | `CHUNK_SIZE` | —（必填，≥ 1） | `300` | 切塊長度（字元）；修改後需重建索引才會套用到既有文件。量過 200 到 800 字，300 字的檢索指標最好，800 字時有些片段超過重排長度上限，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md#後續檢索參數改為必填) |
 | `CHUNK_OVERLAP` | —（必填，≥ 0） | `100` | 相鄰片段的重疊字元數；量過 50，文件 hit@1 與候選召回都比 100 差，見 [ADR-0009](adr/0009-section-headers-production-rerank-and-extraction-fixes.md) |
@@ -218,7 +237,9 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `JIEBA_DICTIONARY` | 空 | 註解範例 | 替換 jieba 主詞典，例如繁體較友善的 [`dict.txt.big`](https://raw.githubusercontent.com/fxsjy/jieba/master/extra_dict/dict.txt.big)；檔案不存在時無法啟動，變更後 BM25 索引自動重建 |
 
 > [!TIP]
-> Q&A 格式（`Q：…` / `A：…`）的一般文件會一問一答各成一個片段，不受 `CHUNK_SIZE` 限制。JSON、JSONL、YAML、CSV、XLSX 與 JS 宣告的結構化記錄逐筆成為獨立片段；超過 `CHUNK_SIZE` 的記錄會以整行欄位為單位切成多段，每段重複記錄標頭。`CHUNK_SIZE` 至少要容納記錄標頭，否則該記錄無法入庫。
+> - Q&A 格式（`Q：…` / `A：…`）的一般文件一問一答各成一個片段，超過 `CHUNK_SIZE` 的問答再切開。
+> - JSON、JSONL、YAML、CSV、XLSX 與 JS 宣告的結構化記錄逐筆成為獨立片段；超過 `CHUNK_SIZE` 的記錄以整行欄位為單位切成多段，每段重複記錄標頭。
+> - `CHUNK_SIZE` 至少要容納記錄標頭，否則整份檔案改用純文字處理。
 
 ## 運算裝置
 
@@ -226,17 +247,26 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 |---|---|---|---|
 | `FORCE_CPU` | `true` | `true` | 即使有 CUDA 也使用 CPU；CPU 模式的 PyTorch 執行緒數為 min(16, CPU 核心數) |
 | `USE_FP16_QUANTIZATION` | `false` | `false` | 只在 CUDA 上生效：嵌入與重排模型改用 FP16 |
-| `RERANKER_OPENVINO_DEVICE` | 空 | 註解範例 | 重排改用 OpenVINO 執行的裝置（`GPU`、`CPU`，Intel 內顯填 `GPU`）；留空使用 PyTorch。不支援 `NPU`（編譯失敗、無法啟動）。啟用後只載入重排模型的 tokenizer，不載入 PyTorch 模型。首次啟動會把模型轉成 OpenVINO IR，存在 `DATA_DIR/openvino_cache`，約需 10～30 秒，機器忙碌時可能要數分鐘。IR 檔名含模型檔案的指紋，模型更新後會自動重新轉換。每次依實際候選數送出 1～`RERANK_TOP_K` 組。GPU 以 FP16 推論，機率與 PyTorch 相差 0.01 以內、排名相同。Intel Core Ultra 7 155U 實測每 50 組：GPU 約 1.5～2.8 秒（視機器溫度與負載），CPU 約 7.6 秒，PyTorch CPU 約 13 秒；這些是每組都補到 256 時量的，改成每批補齊到最長的一組後，同一台的 CPU 約快兩成、GPU 約快一成五。GPU 每遇到一種新的候選數，第一次要多花約 0.3 秒編譯；編譯結果會快取在同一個資料夾，重新啟動後會比較快。轉換與編譯前會關閉 OpenVINO 的用量回報：在使用者家目錄寫入拒絕的同意檔（Linux 為 `~/intel/openvino_telemetry`），同一帳號下其他 OpenVINO 工具的回報也會一起關掉；寫不進去時記警告、照常啟動 |
-| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度上限。每批補齊到該批最長的一組，超過上限截斷；不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗。範本的註解範例是 512：300 字的片段加上檔名與章節路徑，檢索文字最長約 255 個 token，加上查詢就會超過 256 |
+| `RERANKER_OPENVINO_DEVICE` | 空 | 註解範例 | 重排改用 OpenVINO 執行的裝置（`GPU`、`CPU`，Intel 內顯填 `GPU`）；留空使用 PyTorch。不支援 `NPU`（編譯失敗、無法啟動）。啟用後的行為見下方 |
+| `RERANKER_OPENVINO_MAX_LENGTH` | 空 | 註解範例 | 設定 `RERANKER_OPENVINO_DEVICE` 時必填（≥ 1）：每組「查詢 + 片段」的 token 長度上限，超過時截斷。不得大於重排模型的上限（`bge-reranker-base` 為 512），否則啟動失敗。範本的註解範例是 512：300 字的片段加上檔名與章節路徑，檢索文字最長約 255 個 token，加上查詢就會超過 256 |
 | `GPU_BATCH_SIZE` | `128` | `128` | GPU 嵌入批次大小 |
 | `CPU_BATCH_SIZE` | `32` | `32` | CPU 嵌入批次大小 |
 | `USE_FAISS_GPU` | `false` | `false` | FAISS 使用 GPU（需安裝 `faiss-gpu`，初始化失敗時退回 CPU） |
 | `FAISS_GPU_DEVICE` | `0` | `0` | FAISS 使用的 GPU 編號 |
 | `FAISS_GPU_TEMP_MEMORY` | `2147483648` | 同左 | FAISS GPU 暫存記憶體（位元組，預設 2 GiB） |
 
+設定 `RERANKER_OPENVINO_DEVICE` 後：
+
+- **載入**：只載入重排模型的 tokenizer，不載入 PyTorch 模型。
+- **首次啟動**：把模型轉成 OpenVINO IR，存在 `DATA_DIR/openvino_cache`，約需 10～30 秒，機器忙碌時可能要數分鐘。IR 檔名含模型檔案的指紋，模型更新後自動重新轉換。
+- **每次重排**：依實際候選數送出 1～`RERANK_TOP_K` 組，每批補齊到該批最長的一組。GPU 每遇到一種新的候選數，第一次多花約 0.3 秒編譯；編譯結果快取在同一個資料夾，重新啟動後比較快。
+- **準確度**：GPU 以 FP16 推論，機率與 PyTorch 相差 0.01 以內、排名相同。
+- **速度**：Intel Core Ultra 7 155U 實測每 50 組，GPU 約 1.5～2.8 秒（視機器溫度與負載），CPU 約 7.6 秒，PyTorch CPU 約 13 秒。這是每組都補到 256 時量的；改成每批補齊到最長的一組後，同一台的 CPU 約快兩成、GPU 約快一成五。
+- **用量回報**：轉換與編譯前關閉 OpenVINO 的用量回報，方法是在使用者家目錄寫入拒絕的同意檔（Linux 為 `~/intel/openvino_telemetry`），同一帳號下其他 OpenVINO 工具的回報也會一起關掉。寫不進去時記警告、照常啟動。
+
 ## Hugging Face 模型快取
 
-這些設定會在載入任何模型前寫入環境變數（布林值寫成 `1` / `0`），未設定的鍵不會寫入。
+這些設定在載入任何模型前寫入環境變數（布林值寫成 `1` / `0`），未設定的鍵不寫入。
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
@@ -256,7 +286,7 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `FAISS_INDEX_PATH` | `data/faiss_index.bin` | 同左 | FAISS 向量索引（`IndexIDMap2`，以 chunk_id 為 id） |
 | `BM25_INDEX_DIR` | `data/bm25_index` | 同左 | Whoosh BM25 索引目錄（含 `tokenizer_signature.json`） |
 | `METADATA_PATH` | `data/index_metadata.json` | 同左 | 索引中繼資料（JSON），例如最後重建時間 |
-| `MAX_FILE_SIZE_MB` | `10` | `10` | 知識庫單一上傳檔大小上限（MB）；也決定上傳請求的本文上限，見 [資源上限](#資源上限)。文件擷取出的文字也以此值為限，1 MB 算 1,048,576 字，超過時該檔回報 `400`；切成記錄的資料檔（JSON、CSV 等）不受此限。以 `deploy/` 的 Docker Compose 部署時，nginx 只接受 120 MiB 以內的上傳，此值大於 11 時超過 120 MiB 的上傳會先被 nginx 以 `413` 拒絕，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv) |
+| `MAX_FILE_SIZE_MB` | `10` | `10` | 知識庫單一上傳檔大小上限（MB），也決定上傳請求的本文上限，見 [資源上限](#資源上限)。文件擷取出的文字也以此值為限，1 MB 算 1,048,576 字，超過時該檔回報 `400`；切成記錄的資料檔（JSON、CSV 等）不受文字長度限制。以 `deploy/` 部署且此值大於 11 時，另受 nginx 的上限限制，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv) |
 | `UPLOADS_WATCHER_INTERVAL` | `30` | `30` | 背景檢查上傳檔是否遺失的間隔秒數；檔案遺失只記一次警告，不會刪除任何資料 |
 
 ## 資料庫
@@ -278,7 +308,18 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 | `backend/docker-compose.yml` 啟動的 PostgreSQL 17 | `postgresql+psycopg2://<POSTGRES_APP_USER>:<POSTGRES_APP_PASSWORD>@localhost:7690/chatbot`（容器只綁定 `127.0.0.1:7690`） |
 | 自行架設的 PostgreSQL | `postgresql+psycopg2://<使用者>:<密碼>@<主機>:5432/<資料庫>`（建議使用非超級使用者，見下節） |
 
-後端啟動時會自動建立資料表、補上並回填缺少的新欄位（例如 `custom_api_tools.requires_approval`、`mcp_servers.requires_approval`、`users.tokens_valid_after`、`documents.index_attempts`），並把以明文存放的舊工具憑證改為加密（見 [工具憑證加密](#工具憑證加密)）。`requires_approval` 沒有值的工具在啟動時補上：`GET`、`HEAD`、`OPTIONS` 以外的 API 工具與所有 MCP 伺服器都需要核准。使用者名稱與電子郵件各建立一個不分大小寫的唯一索引；已有只差大小寫的帳號時不建立該欄的索引，日誌會列出這些帳號的 id，改名後重新啟動即可補上。擁有者帳號已不存在的個人 API 連線會在啟動時刪除。新建立的 SQLite 資料庫中，`users`、`conversations`、`messages`、`conversation_files`、`documents`、`rag_chunks`、`llm_connections` 與 `agent_instructions` 以 `AUTOINCREMENT` 建立，刪除後的 id 不會被重用；既有 SQLite 資料表不會被改寫。`init_db.py` 是為舊版 PostgreSQL 資料庫補欄位與索引的相容腳本，SQLite 不需要執行（SQLite 不支援腳本中的 `ADD COLUMN IF NOT EXISTS` 語法）。
+後端啟動時自動處理：
+
+- **資料表與欄位**：建立資料表，補上並回填缺少的新欄位（例如 `custom_api_tools.requires_approval`、`mcp_servers.requires_approval`、`users.tokens_valid_after`、`documents.index_attempts`）。
+- **工具核准**：替 `requires_approval` 沒有值的工具補上：`GET`、`HEAD`、`OPTIONS` 以外的 API 工具與所有 MCP 伺服器都需要核准。
+- **工具憑證**：把以明文存放的舊憑證改為加密，見 [工具憑證加密](#工具憑證加密)。
+- **帳號索引**：使用者名稱與電子郵件各建立一個不分大小寫的唯一索引。已有只差大小寫的帳號時不建立該欄的索引，日誌列出這些帳號的 id，改名後重新啟動即可補上。
+- **API 連線**：刪除擁有者帳號已不存在的個人連線。
+
+依資料庫而異：
+
+- 新建立的 SQLite 資料庫中，`users`、`conversations`、`messages`、`conversation_files`、`documents`、`rag_chunks`、`llm_connections` 與 `agent_instructions` 以 `AUTOINCREMENT` 建立，刪除後的 id 不會重用；既有 SQLite 資料表不會改寫。
+- `init_db.py` 是為舊版 PostgreSQL 資料庫補欄位與索引的相容腳本。SQLite 不需要執行，也不支援其中的 `ADD COLUMN IF NOT EXISTS` 語法。
 
 ### PostgreSQL 非超級使用者帳號
 
@@ -292,9 +333,14 @@ docker run -d --name askmiao-searxng -p 127.0.0.1:18888:8080 -v "${PWD}/deploy/s
 
 `DATABASE_URL` 使用 `POSTGRES_APP_USER` 與 `POSTGRES_APP_PASSWORD`（`@`、`:`、`/` 等字元需百分比編碼）。容器埠只對本機回送位址開放，區網與公網都連不到。
 
-建立新的 volume 時，容器依檔名順序執行 `10-init.sql`（`backend/init.sql`，建立資料表）與 `20-app-role.sh`（`backend/init-app-role.sh`）。後者建立 `POSTGRES_APP_USER`（`NOSUPERUSER`、`NOCREATEDB`、`NOCREATEROLE`）並設定密碼，授予資料庫的 `CONNECT` 與 `public` schema 的 `USAGE`、`CREATE`，再把 `public` 中的資料表交給它擁有。後端啟動時自行建立與修改資料表，這些權限就足夠；以非超級使用者連線時，SQL 注入無法以 `COPY ... TO PROGRAM` 執行系統指令或讀取伺服器檔案。
+建立新的 volume 時，容器依檔名順序執行兩個初始化腳本：
 
-初始化腳本只在 volume 第一次建立時執行。使用既有 volume 時，以新的 `docker-compose.yml` 啟動容器後，在 `backend/` 執行一次下列指令，再把 `DATABASE_URL` 改為這組帳號。腳本可以重複執行，每次都會把該帳號的密碼設為容器中的 `POSTGRES_APP_PASSWORD`。
+- `10-init.sql`（`backend/init.sql`）：建立資料表。
+- `20-app-role.sh`（`backend/init-app-role.sh`）：建立 `POSTGRES_APP_USER`（`NOSUPERUSER`、`NOCREATEDB`、`NOCREATEROLE`）並設定密碼，授予資料庫的 `CONNECT` 與 `public` schema 的 `USAGE`、`CREATE`，再把 `public` 中的資料表交給它擁有。
+
+後端啟動時自行建立與修改資料表，這些權限就足夠。以非超級使用者連線時，SQL 注入無法以 `COPY ... TO PROGRAM` 執行系統指令或讀取伺服器檔案。
+
+初始化腳本只在 volume 第一次建立時執行。使用既有 volume 時，以新的 `docker-compose.yml` 啟動容器後，在 `backend/` 執行一次下列指令，再把 `DATABASE_URL` 改為這組帳號。腳本可以重複執行，每次都把該帳號的密碼設為容器中的 `POSTGRES_APP_PASSWORD`。
 
 ```bash
 docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh
@@ -306,20 +352,24 @@ docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `ALLOW_REGISTRATION` | —（必填） | `false` | 是否開放自行註冊；`false` 時註冊回傳 `403`，帳號改以 `scripts/create_user.py` 建立，見 [註冊與建立帳號](#註冊與建立帳號) |
-| `EMAIL_ENABLED` | —（必填） | `false` | 是否寄信驗證電子郵件；`true` 時註冊與變更電子郵件都要開啟信中的連結才會完成，並且要填 `PUBLIC_URL`、`SMTP_*` 與 `EMAIL_FROM`，見 [寄信](#寄信) |
+| `ALLOW_REGISTRATION` | —（必填） | `false` | 是否開放自行註冊，見 [註冊與建立帳號](#註冊與建立帳號) |
+| `EMAIL_ENABLED` | —（必填） | `false` | 是否寄信驗證電子郵件，見 [寄信](#寄信) |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | `30` | 存取權杖有效分鐘數 |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | `7` | 重新整理權杖有效天數，也是 Cookie 的 `max-age` |
-| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | —（必填，≥ 1） | `5` | 同一來源位址對同一帳號在視窗內失敗達此次數後，暫停這個位址登入該帳號；同一帳號在所有位址合計失敗達此值的 5 倍時，所有位址都暫停登入該帳號，見 [登入失敗節流](#登入失敗節流) |
-| `LOGIN_MAX_FAILURES_PER_ADDRESS` | —（必填，≥ 1） | `20` | 同一來源位址在視窗內失敗達此次數後（不論嘗試哪些帳號），暫停該位址的登入 |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | —（必填，≥ 1） | `5` | 同一來源位址對同一帳號的失敗門檻；同一帳號在所有位址合計的門檻是此值的 5 倍，見 [登入失敗節流](#登入失敗節流) |
+| `LOGIN_MAX_FAILURES_PER_ADDRESS` | —（必填，≥ 1） | `20` | 同一來源位址的失敗門檻，不論嘗試哪些帳號 |
 | `LOGIN_FAILURE_WINDOW_SECONDS` | —（必填，≥ 1） | `900` | 計算失敗次數的滑動視窗秒數 |
 | `LOGIN_LOCKOUT_SECONDS` | —（必填，≥ 1） | `900` | 暫停登入的秒數，到期自動解除 |
-| `COOKIE_SECURE` | —（必填） | `false` | 重新整理權杖 Cookie 與網頁檔預覽 Cookie（`askmiao_file_viewer`）的 `Secure` 屬性，`true` 時瀏覽器只經 HTTPS 送出這些 Cookie。以 HTTPS 提供服務時必須設為 `true`，本機以 `http://localhost` 開發時可設為 `false`；不再依 `ENVIRONMENT` 推導 |
+| `COOKIE_SECURE` | —（必填） | `false` | 重新整理權杖 Cookie 與網頁檔預覽 Cookie（`askmiao_file_viewer`）的 `Secure` 屬性，`true` 時瀏覽器只經 HTTPS 送出這些 Cookie。以 HTTPS 提供服務時必須設為 `true`，本機以 `http://localhost` 開發時可設為 `false` |
 | `COOKIE_SAMESITE` | `lax` | — | 重新整理權杖 Cookie 的 `SameSite` 屬性。網頁檔預覽 Cookie 固定為 `Strict`，此值為 `none` 時改為 `None` |
 
-存取與重新整理權杖一律以 RS256 簽署，沒有其他演算法可選。RSA 金鑰對存放在 `backend/keys/jwt_private.pem` 與 `jwt_public.pem`，首次啟動時若不存在會自動產生（2048 位元，已列入 `.gitignore`；私鑰建立當下即為 `0600`，新建立的 `backend/keys/` 為 `0700`），因此後端帳號需能寫入 `backend/keys/`；金鑰無法載入或產生時，後端在任何 `ENVIRONMENT` 下都拒絕啟動。多台後端共用同一組使用者時，請讓它們使用同一組金鑰。
+- **簽署**：存取與重新整理權杖都以 RS256 簽署，沒有其他演算法可選。
+- **RSA 金鑰對**：存放在 `backend/keys/jwt_private.pem` 與 `jwt_public.pem`（2048 位元，已列入 `.gitignore`），首次啟動時若不存在會自動產生，因此後端帳號需能寫入 `backend/keys/`。私鑰建立當下即為 `0600`，新建立的 `backend/keys/` 為 `0700`。金鑰無法載入或產生時，後端在任何 `ENVIRONMENT` 下都拒絕啟動。多台後端共用同一組使用者時，請讓它們使用同一組金鑰。
+- **每次請求**：把存取權杖對應回資料庫中的帳號。帳號必須存在且啟用，`is_admin` 與角色取自資料庫而非權杖內容，簽發時間早於帳號 `tokens_valid_after` 的權杖無效（見 [變更密碼與權杖撤銷](#變更密碼與權杖撤銷)）。
+- **換發**：重新整理權杖只能使用一次，換發新權杖時舊的立即撤銷。已換發的權杖在 30 秒後又被使用時，該次登入的整個工作階段結束，需要重新登入。
+- **登出**：同一個工作階段的所有權杖一併失效。
 
-每次請求都會把存取權杖對應回資料庫中的帳號：帳號必須存在且啟用，`is_admin` 與角色取自資料庫而非權杖內容，簽發時間早於帳號 `tokens_valid_after` 的權杖一律無效（見 [變更密碼與權杖撤銷](#變更密碼與權杖撤銷)）。重新整理權杖只能使用一次，換發新權杖時舊的立即撤銷；已換發的權杖在 30 秒後又被使用時，該次登入的整個工作階段結束，需要重新登入。登出時，同一個工作階段的所有權杖一併失效。兩者都不影響其他裝置上的登入。
+工作階段結束與登出都不影響其他裝置上的登入。
 
 ### 登入失敗節流
 
@@ -335,29 +385,33 @@ docker compose exec postgres bash /docker-entrypoint-initdb.d/20-app-role.sh
 - **來源位址**：連線的來源 IP；設定 `FORWARDED_ALLOW_IPS` 時為反向代理轉送的用戶端 IP，見 [網路存取控制](#網路存取控制)。
 - **變更密碼與電子郵件**：`POST /api/auth/change-password` 與 `PUT /api/auth/me` 輸入錯誤的目前密碼，也計入同樣的計數。
 
-暫停期間的登入、變更密碼與變更電子郵件請求不檢查密碼，直接回傳 `429` 與 `Retry-After`（剩餘秒數），正確的密碼也不接受，並以 `LOGIN_THROTTLED` 寫入安全日誌；到期後自動解除並重新計數。登入成功只清除這個位址對這個帳號的失敗紀錄，兩種合計要等時間視窗過去才減少。已簽發的權杖不受暫停影響。
+暫停期間與之後：
+
+- 登入、變更密碼與變更電子郵件請求不檢查密碼，直接回傳 `429` 與 `Retry-After`（剩餘秒數），正確的密碼也不接受，並以 `LOGIN_THROTTLED` 寫入安全日誌。已簽發的權杖不受影響。
+- 到期後自動解除並重新計數。
+- 登入成功只清除這個位址對這個帳號的失敗紀錄，兩種合計要等時間視窗過去才減少。
 
 經由反向代理或 Vite 開發代理連線、又沒有設定 `FORWARDED_ALLOW_IPS` 時，所有使用者共用代理的位址，因此依位址的門檻要設得比依帳號的寬（範本為 `20` 與 `5`）。
 
-計數保存在每個後端行程的記憶體中：後端重新啟動後歸零，多個後端行程之間也不共用，各自計數。追蹤的帳號數與位址數有上限（見 [資源上限](#資源上限)）；達到上限時只清除已過期的紀錄，仍有效的計數與暫停都保留，有空位後才開始追蹤新的帳號或位址。存在的帳號的合計次數不受筆數限制。
+計數保存在每個後端行程的記憶體中：重新啟動後歸零，多個後端行程各自計數。追蹤的帳號數與位址數有上限（見 [資源上限](#資源上限)）；達到上限時只清除已過期的紀錄，仍有效的計數與暫停都保留，有空位後才開始追蹤新的帳號或位址。存在的帳號的合計次數不受筆數限制。
 
 ### 註冊與建立帳號
 
-自行註冊的帳號只能使用自己設定的 API 連線與管理員開放給它的共用連線，不會用到 `.env` 的金鑰（見 [API 連線](#api-連線)）。但所有帳號仍共用整個知識庫與已啟用的工具（自訂 API 工具與 MCP 以營運者的憑證呼叫），部署在可公開連線的環境時，請確認這些內容可以讓任何註冊者使用後再開放。
+自行註冊的帳號只能使用自己設定的 API 連線與管理員開放給它的共用連線（見 [API 連線](#api-連線)），但所有帳號共用整個知識庫與已啟用的工具（自訂 API 工具與 MCP 以營運者的憑證呼叫）。部署在可公開連線的環境時，請確認這些內容可以讓任何註冊者使用後再開放。
 
-- `true`：任何能連到 API 的人都能註冊一般使用者帳號。`EMAIL_ENABLED=false` 時以 `POST /api/auth/register` 直接建立，不確認電子郵件是否屬於本人；`EMAIL_ENABLED=true` 時先收驗證信，再從信中的連結設定使用者名稱與密碼（見 [寄信](#寄信)）。每個來源位址每小時最多註冊 100 次，失敗的嘗試也計入，超過回傳 `429`；申請驗證信另外計數，同樣是 100 次。
+- `true`：任何能連到 API 的人都能註冊一般使用者帳號，次數上限見 [資源上限](#資源上限)。`EMAIL_ENABLED=false` 時以 `POST /api/auth/register` 直接建立，不確認電子郵件是否屬於本人；`EMAIL_ENABLED=true` 時先收驗證信，再從信中的連結設定使用者名稱與密碼（見 [寄信](#寄信)）。
 - `false`：註冊回傳 `403`，並以 `REGISTER_REJECTED` 寫入安全日誌。前端依 `GET /api/auth/registration`（不需登入，`enabled` 為 `false`）隱藏登入頁的註冊入口，註冊頁改為顯示說明。
 
 使用者名稱與電子郵件不分大小寫都不能和其他帳號重複；登入時要輸入建立帳號時的大小寫。
 
-有了第一位管理員之後，其他帳號可以在「管理後台 → 使用者管理」新增，也可以在那裡替帳號重設密碼。第一位管理員（或沒有登入介面時）由管理員在 `backend/` 執行 `scripts/create_user.py` 建立：
+有了第一位管理員之後，其他帳號可以在「管理後台 → 使用者管理」新增與重設密碼。第一位管理員（或沒有登入介面時）在 `backend/` 執行 `scripts/create_user.py` 建立：
 
 ```bash
 python scripts/create_user.py --username alice --email alice@example.com
 python scripts/create_user.py --username root --email root@example.com --admin
 ```
 
-密碼以互動方式輸入兩次，不經命令列參數，因此不會留在殼層歷史與行程清單中；使用者名稱、電子郵件與密碼套用與自行註冊相同的規則，`--admin` 建立管理員。腳本以同一份 `backend/.env` 連線資料庫，資料表不存在時會先建立。
+`--admin` 建立管理員。密碼以互動方式輸入兩次，不經命令列參數，因此不會留在殼層歷史與行程清單中；使用者名稱、電子郵件與密碼的規則與自行註冊相同。腳本以同一份 `backend/.env` 連線資料庫，資料表不存在時會先建立。
 
 ### 寄信
 
@@ -406,23 +460,36 @@ python scripts/send_test_email.py you@example.com
 
 ### 變更密碼與權杖撤銷
 
-簽發時間早於帳號 `users.tokens_valid_after` 的存取與重新整理權杖一律無效。這個欄位在建立帳號時等於建立時間（帳號刪除後 id 被重用時，舊權杖不能沿用），變更密碼時更新為當下：`POST /api/auth/change-password` 成功後，該帳號先前簽發的所有權杖（含目前這一個與其他裝置上的）立即失效，被盜的重新整理權杖也無法再換發；回應會清除重新整理權杖 Cookie，所有工作階段都要以新密碼重新登入。既有資料庫在後端啟動時自動補上此欄位，並以 `created_at` 回填。
+簽發時間早於帳號 `users.tokens_valid_after` 的存取與重新整理權杖都無效。這個欄位的值：
+
+- **建立帳號時**：等於建立時間，帳號刪除後 id 被重用時，舊權杖不能沿用。
+- **變更密碼時**：更新為當下。`POST /api/auth/change-password` 成功後，該帳號先前簽發的所有權杖（含目前這一個與其他裝置上的）立即失效，被盜的重新整理權杖也無法再換發。回應會清除重新整理權杖 Cookie，所有工作階段都要以新密碼重新登入。
+- **既有資料庫**：後端啟動時自動補上此欄位，並以 `created_at` 回填。
 
 ## 工具憑證加密
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `TOOL_SECRETS_KEY` | —（必填） | 佔位字串（不是有效的金鑰） | 加密自訂 API 工具與 MCP 伺服器憑證的 Fernet 金鑰，每個部署各自產生 |
+| `TOOL_SECRETS_KEY` | —（必填） | 佔位字串（不是有效的金鑰） | 加密自訂 API 工具與 MCP 伺服器憑證，以及 API 連線金鑰的 Fernet 金鑰，每個部署各自產生 |
 
-啟動時驗證金鑰格式：必須是 Fernet 金鑰（以 URL-safe base64 編碼的 32 位元組，共 44 個字元）。範本的佔位字串無法通過驗證，沒換掉時後端拒絕啟動。產生金鑰：
+啟動時驗證金鑰格式：必須是 Fernet 金鑰（以 URL-safe base64 編碼的 32 位元組，共 44 個字元）。範本的佔位字串無法通過驗證，沒換掉時後端拒絕啟動。在已安裝後端相依套件的環境產生金鑰：
 
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 - **加密範圍**：自訂 API 工具的 `headers`、`auth_config` 與 MCP 伺服器的 `env_vars`、`headers`、`oauth_config`、`oauth_tokens` 寫入資料庫前以此金鑰加密（存成 `fernet:` 開頭的內容），資料庫或備份外流時不會直接暴露憑證。舊版以明文存放的值在後端啟動時自動改為加密，不是 JSON 物件的舊值會被清空，需要重新輸入。
-- **管理 API 的遮蔽**：工具與 MCP 伺服器的回應以 `••••••••` 取代秘密值，憑證寫入後不會再從 API 讀出。秘密值包括 `Accept`、`Accept-Encoding`、`Accept-Language`、`Cache-Control`、`Content-Type`、`User-Agent` 以外的標頭，`auth_config` 中的 `token`、`key_value`、`password`、`client_secret`，MCP 伺服器的所有環境變數與 OAuth `client_secret`（OAuth 權杖不會出現在回應中）；`key_name`、`key_in`、`username` 等設定照常顯示。更新時送出的內容取代整個欄位，其中仍為 `••••••••` 的項目沿用已儲存的值；沒有已儲存的值可沿用時回傳 `400`。自訂 API 工具改到不同的協定、主機或連接埠時，已儲存的憑證不會沿用：仍為 `••••••••` 的項目回傳 `400`，沒有送出的欄位則清除其中的秘密值，都要重新輸入。只改變 OAuth2 的 token URL 時，`auth_config` 中仍為 `••••••••` 的項目同樣回傳 `400`。
-- **更換或遺失金鑰**：已儲存的憑證無法以其他金鑰解密。管理 API 對這些工具與 MCP 伺服器回傳 `credentials_unreadable: true`，無法解密的欄位為 `null`，請重新輸入憑證；在此之前，Agent 呼叫這些工具會失敗。不再需要的憑證，在編輯畫面留空並儲存即可清除；如果只是金鑰設定錯誤，請先改回原本的金鑰再編輯，否則留空的憑證會被清除。請把 `TOOL_SECRETS_KEY` 與資料庫備份一起妥善保存：只還原資料庫而沒有原本的金鑰時，所有工具憑證都要重新輸入。
+- **管理 API 的遮蔽**：工具與 MCP 伺服器的回應以 `••••••••` 取代秘密值，憑證寫入後不會再從 API 讀出。`key_name`、`key_in`、`username` 等設定照常顯示，OAuth 權杖不會出現在回應中。秘密值包括：
+  - `Accept`、`Accept-Encoding`、`Accept-Language`、`Cache-Control`、`Content-Type`、`User-Agent` 以外的標頭。
+  - `auth_config` 中的 `token`、`key_value`、`password`、`client_secret`。
+  - MCP 伺服器的所有環境變數與 OAuth `client_secret`。
+- **更新憑證**：送出的內容取代整個欄位，其中仍為 `••••••••` 的項目沿用已儲存的值。下列情況不沿用：
+  - 沒有已儲存的值可沿用：回傳 `400`。
+  - 自訂 API 工具改到不同的協定、主機或連接埠：仍為 `••••••••` 的項目回傳 `400`，沒有送出的欄位則清除其中的秘密值，都要重新輸入。
+  - 只改變 OAuth2 的 token URL：`auth_config` 中仍為 `••••••••` 的項目回傳 `400`。
+- **更換或遺失金鑰**：已儲存的憑證無法以其他金鑰解密。管理 API 對這些工具與 MCP 伺服器回傳 `credentials_unreadable: true`，無法解密的欄位為 `null`；重新輸入憑證前，Agent 呼叫這些工具會失敗。如果只是金鑰設定錯誤，請先改回原本的金鑰再編輯，否則留空的憑證會被清除。
+- **清除憑證**：不再需要的憑證，在編輯畫面留空並儲存即可清除。
+- **備份**：請把 `TOOL_SECRETS_KEY` 與資料庫備份一起妥善保存。只還原資料庫而沒有原本的金鑰時，所有工具憑證都要重新輸入。
 
 ## 網路存取控制
 
@@ -432,28 +499,43 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `DEVTUNNEL_URL` | 空 | 空 | 額外加入 CORS 白名單的一個來源，例如 Dev Tunnels 網址 |
 | `RATE_LIMIT_ENABLED` | `true` | `true` | 是否啟用速率限制 |
 | `RATE_LIMIT_PER_MINUTE` | `300` | `300` | 每個來源 IP 在 60 秒內的請求上限，超過回傳 `429` 與 `Retry-After`；每頁載入會呼叫 6～10 個 API，設得太低時正常瀏覽也會收到 `429` |
-| `FORWARDED_ALLOW_IPS` | 空 | 註解範例 `127.0.0.1` | 反向代理的位址，後端信任這些位址送來的 `X-Forwarded-For`（交給 uvicorn 的 `forwarded_allow_ips`）；未設定時 uvicorn 不處理代理標頭 |
+| `FORWARDED_ALLOW_IPS` | 空 | 註解範例 `127.0.0.1` | 反向代理的位址，後端信任這些位址送來的 `X-Forwarded-For`（交給 uvicorn 的 `forwarded_allow_ips`）；未設定時 uvicorn 不處理代理標頭（`proxy_headers`）。只在以 `python main.py` 啟動時生效 |
 
 > [!NOTE]
 > 速率限制與 [登入失敗節流](#登入失敗節流) 的依位址計數都以連線的來源 IP 計算。未設定 `FORWARDED_ALLOW_IPS` 時，用戶端送來的 `X-Forwarded-For` 一律不採信，經由 Vite 開發代理或反向代理連線的所有使用者來源 IP 相同，會共用同一個額度、同一個登入失敗計數與同一個註冊次數。
 >
-> 只有在後端前方的反向代理會「覆寫」`X-Forwarded-For`（例如 nginx 的 `proxy_set_header X-Forwarded-For $remote_addr;`）時，才把該代理的位址設為 `FORWARDED_ALLOW_IPS`，速率限制與登入失敗節流才會以真實用戶端 IP 計算。Vite 開發代理會原樣轉送用戶端送來的標頭，**不可**為它設定此值，否則任何人都能偽造來源 IP 繞過速率限制與依位址的登入失敗節流。此設定只在以 `python main.py` 啟動時生效。以 `deploy/` 部署時這個值由 `gen-env.sh` 設為容器內 nginx 的位址，前方還有反向代理時另外設定 `FRONT_PROXY_IP`，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv)。
+> `FORWARDED_ALLOW_IPS` 的設定方式：
+> - **反向代理**：只有在後端前方的反向代理會「覆寫」`X-Forwarded-For`（例如 nginx 的 `proxy_set_header X-Forwarded-For $remote_addr;`）時，才設為該代理的位址，之後以真實用戶端 IP 計算。
+> - **Vite 開發代理**：**不可**為它設定此值。它原樣轉送用戶端送來的標頭，任何人都能偽造來源 IP 繞過速率限制與依位址的登入失敗節流。
+> - **`deploy/` 部署**：`gen-env.sh` 設為容器內 nginx 的位址；前方還有反向代理時另外設定 `FRONT_PROXY_IP`，見 [Docker Compose 部署（deploy/.env）](#docker-compose-部署deployenv)。
 
-速率限制在每個後端行程的記憶體中計數，追蹤的位址數有上限（見 [資源上限](#資源上限)）。速率限制超過時一律回傳 `429`，不會以 `403` 拒絕位址（舊版從未被填入的 IP 封鎖名單已移除）。同一個來源 IP 在一個視窗（60 秒）內只在第一次被擋時寫一筆警告（含路徑），視窗結束時再寫一筆被擋次數與各路徑的次數；每個被擋的請求仍會出現在存取日誌（`status=429`）。
+速率限制在每個後端行程的記憶體中計數，追蹤的位址數有上限（見 [資源上限](#資源上限)）。超過時一律回傳 `429`，不會以 `403` 拒絕位址（舊版從未被填入的 IP 封鎖名單已移除）。
+
+同一個來源 IP 在一個視窗（60 秒）內只在第一次被擋時寫一筆警告（含路徑），視窗結束時再寫一筆被擋次數與各路徑的次數；每個被擋的請求仍會出現在存取日誌（`status=429`）。
 
 ## 伺服器與執行環境
 
 | 變數 | 程式預設值 | 範本值 | 說明 |
 |---|---|---|---|
-| `ENVIRONMENT` | `development` | `development` | 目前只改變啟動日誌中 CORS 模式的說明文字；Cookie 的 `Secure` 不再依此推導，改由必填的 `COOKIE_SECURE` 設定（RSA 金鑰無法載入時，任何環境都拒絕啟動） |
+| `ENVIRONMENT` | `development` | `development` | 目前只改變啟動日誌中 CORS 模式的說明文字（`backend/app/middleware.py`）；Cookie 的 `Secure` 不依此推導，由 `COOKIE_SECURE` 設定 |
 | `HOST` | —（必填） | `127.0.0.1` | `python main.py` 的監聽位址（可用 `--host` 覆寫）。只有本機或同一台主機上的反向代理連入時保持 `127.0.0.1`；容器或其他主機上的反向代理需要連入時才改為 `0.0.0.0` |
 | `PORT` | `8001` | `8001` | 預設埠號（可用 `--port` 覆寫） |
 | `RELOAD` | —（必填） | `false` | 程式碼變更時自動重新載入，只在開發時設為 `true`（可用 `--reload` 或 `--no-reload` 覆寫） |
 | `ENABLE_API_DOCS` | —（必填） | `false` | 是否提供 `/docs`、`/redoc` 與 `/openapi.json` 互動式文件；這些頁面列出所有端點與參數，對外服務時請保持 `false`，此時三個路徑都不提供 |
-| `LOG_LEVEL` | `INFO` | `INFO` | 日誌層級，可填 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`（不分大小寫），其他值會讓後端拒絕啟動。這個層級套用在主控台與 `app.log` 的輸出上，自行把層級設成 `DEBUG` 的第三方套件（例如 jieba）也一樣受限。`INFO` 會記錄每個 `/api` 請求的存取紀錄、模型呼叫與工具呼叫，設為 `WARNING` 時只剩失敗、逾時與速率限制等警告。應用程式日誌寫入 `LOG_DIR/app.log`；安全事件不受這個層級影響，管理操作寫入 `LOG_DIR/security-admin.log`，其他寫入 `LOG_DIR/security.log`（三者格式相同、各自依大小輪替）。`httpx`、`httpcore`、`httpx2` 與 `httpcore2` 固定為 `WARNING`，完整請求網址（可能含查詢字串型 API 金鑰）不會寫進日誌。格式與欄位見 [架構說明：日誌與請求追蹤](architecture.md#日誌與請求追蹤) |
-| `LOG_DIR` | —（必填） | `logs` | 日誌目錄，相對路徑以 `backend/` 為基準，不存在時自動建立；`app.log`、`security.log` 與 `security-admin.log` 都在第一筆紀錄寫入時才開啟。安全日誌寫入失敗時，事件改寫到主控台與 `app.log`，`GET /health` 的 `security_log` 由 `ok` 變成 `failing`（狀態碼仍為 `200`）。後端測試（pytest）的安全事件一律寫到該次測試的暫存目錄，不會寫進這裡。Windows 上正在開啟的檔案無法改名，同時執行多個後端（例如另一組測試用的後端）時請各自設定不同的 `LOG_DIR`，否則到達輪替大小時無法輪替，紀錄會遺失 |
+| `LOG_LEVEL` | `INFO` | `INFO` | 主控台與 `app.log` 的日誌層級，可填 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`（不分大小寫），其他值會讓後端拒絕啟動。`INFO` 記錄每個 `/api` 請求的存取紀錄、模型呼叫與工具呼叫；`WARNING` 只剩失敗、逾時與速率限制等警告 |
+| `LOG_DIR` | —（必填） | `logs` | 日誌目錄，不存在時自動建立 |
 
-`HOST`、`PORT`、`RELOAD` 與 `FORWARDED_ALLOW_IPS` 只在以 `python main.py` 啟動時套用；以其他方式啟動（例如直接執行 `uvicorn main:app`）時不會套用，但 `HOST` 與 `RELOAD` 仍是必填。`python main.py` 啟動的 uvicorn 只在設定 `FORWARDED_ALLOW_IPS` 時處理代理標頭（`proxy_headers`），見 [網路存取控制](#網路存取控制)。停止服務時，進行中的請求最多再等 5 秒（`SHUTDOWN_GRACE_SECONDS`）就取消，還沒產生完的回答不會保存。
+日誌（格式與欄位見 [架構說明：日誌與請求追蹤](architecture.md#日誌與請求追蹤)）：
+
+- **檔案**：應用程式日誌寫入 `LOG_DIR/app.log`；安全事件不受 `LOG_LEVEL` 影響，管理操作寫入 `LOG_DIR/security-admin.log`，其他寫入 `LOG_DIR/security.log`。三者格式相同、各自依大小輪替，都在第一筆紀錄寫入時才開啟。
+- **第三方套件**：自行把層級設成 `DEBUG` 的套件（例如 jieba）同樣受 `LOG_LEVEL` 限制。`httpx`、`httpcore`、`httpx2` 與 `httpcore2` 固定為 `WARNING`，完整請求網址（可能含查詢字串型 API 金鑰）不會寫進日誌。
+- **安全日誌寫入失敗**：事件改寫到主控台與 `app.log`，`GET /health` 的 `security_log` 由 `ok` 變成 `failing`（狀態碼仍為 `200`）。
+- **同時執行多個後端**（例如另一組測試用的後端）：請各自設定不同的 `LOG_DIR`。Windows 上正在開啟的檔案無法改名，共用時到達輪替大小就無法輪替，紀錄會遺失。
+- **後端測試（pytest）**：安全事件一律寫到該次測試的暫存目錄，不會寫進 `LOG_DIR`。
+
+`HOST`、`PORT`、`RELOAD` 與 `FORWARDED_ALLOW_IPS` 只在以 `python main.py` 啟動時套用；以其他方式啟動（例如直接執行 `uvicorn main:app`）時不會套用，但 `HOST` 與 `RELOAD` 仍是必填。
+
+停止服務時，進行中的請求最多再等 5 秒（`SHUTDOWN_GRACE_SECONDS`）就取消，還沒產生完的回答不會保存。
 
 ### Docker Compose 部署（deploy/.env）
 
@@ -476,7 +558,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 變數 | 寫入的值 |
 |---|---|
 | `HOST` | `0.0.0.0`，讓 nginx 容器連入 |
-| `ENVIRONMENT` | `production`；目前只改變啟動日誌中 CORS 模式的說明文字（`backend/app/middleware.py`） |
+| `ENVIRONMENT` | `production` |
 | `COOKIE_SECURE` | `PUBLIC_ORIGIN` 以 `https://` 開頭時為 `true`，否則為 `false` |
 | `TOOL_SECRETS_KEY` | 隨機產生的 Fernet 金鑰 |
 | `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD` | 隨機產生的兩組密碼；帳號為 `askmiao_app` |
@@ -485,7 +567,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `SEARXNG_SECRET` | 隨機產生的 64 個十六進位字元 |
 | `ALLOWED_ORIGINS` | `PUBLIC_ORIGIN` |
 | `PUBLIC_URL` | `PUBLIC_ORIGIN`；`EMAIL_ENABLED=true` 時才會用到，見 [寄信](#寄信) |
-| `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`；容器內的 nginx 以 `X-Forwarded-For: $remote_addr` 覆寫該標頭，速率限制與登入失敗節流因此以真實用戶端 IP 計算；前方還有反向代理時，需要設定 `FRONT_PROXY_IP` 才會是真實用戶端 IP |
+| `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`；容器內的 nginx 以 `X-Forwarded-For: $remote_addr` 覆寫該標頭，速率限制與登入失敗節流因此以真實用戶端 IP 計算（前方還有反向代理時，需要設定 `FRONT_PROXY_IP`） |
 | `FRONT_PROXY_IP` | 輸入的值，沒有提供時為空 |
 | `WEB_PORT`、`WEB_CONTAINER_IP`、`NETWORK_SUBNET`、`BACKEND_MEMORY_LIMIT` | 輸入的值 |
 
@@ -493,7 +575,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## 資源上限
 
-下列上限是保護單一後端行程可用性與操作者付費用量的程式常數，**不是** `.env` 設定；集中定義在 [`backend/app/core/limits.py`](../backend/app/core/limits.py)（少數與單一模組綁定的常數定義在該模組中，表中註明）。調整時請修改原始碼並同步更新本節。
+這些程式常數保護單一後端行程的可用性與操作者的付費用量，**不是** `.env` 設定。集中定義在 [`backend/app/core/limits.py`](../backend/app/core/limits.py)，少數定義在單一模組中，表中註明檔案。調整時請修改原始碼並同步更新本節。
 
 **請求與聊天**
 
@@ -501,10 +583,10 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 |---|---|---|
 | `MAX_REQUEST_BODY_BYTES` | 1 MiB | 一般 API 請求的本文上限，超過回傳 `413`；`Content-Length` 超過時直接拒絕，分塊傳輸邊讀邊計數。`POST /api/chat/send`、`/api/documents/upload`、`/api/skills/upload`、`/api/skills/upload-folder` 另有較大的上限，讀取本文前先依資料庫中帳號的現況檢查：沒有有效的登入回傳 `401`，後三個路徑的非管理員回傳 `403` |
 | `MAX_CHAT_REQUEST_BODY_BYTES` | 約 27.7 MiB | `POST /api/chat/send` 的本文上限（附件總量 20 MiB 經 base64 膨脹 4/3 後再加 1 MiB） |
-| 文件上傳本文上限 | `MAX_FILES_PER_UPLOAD` × `MAX_FILE_SIZE_MB` MiB + 1 MiB | `POST /api/documents/upload` 的本文上限（範本值 `MAX_FILE_SIZE_MB=10` 時為 101 MiB）。以 `deploy/` 部署時另受 nginx 的 120 MiB 限制，`MAX_FILE_SIZE_MB` 大於 11 時以 nginx 為準 |
+| 文件上傳本文上限 | `MAX_FILES_PER_UPLOAD` × `MAX_FILE_SIZE_MB` MiB + 1 MiB | `POST /api/documents/upload` 的本文上限（範本值 `MAX_FILE_SIZE_MB=10` 時為 101 MiB）。以 `deploy/` 部署時另受 nginx 的 120 MiB 限制 |
 | `MAX_FILES_PER_UPLOAD` | 10 | 單次上傳的檔案數 |
 | `LARGE_BODY_GRACE_SECONDS`、`LARGE_BODY_MIN_BYTES_PER_SECOND` | 60 秒、每秒 32 KiB | 上述四個路徑傳完本文的時限：60 秒，再依 `Content-Length` 每 32 KiB 加 1 秒（沒有 `Content-Length` 時以該路徑的本文上限計算），例如 27.7 MiB 約 16 分鐘；超過回傳 `408` |
-| `MAX_HELD_CHAT_BODY_BYTES_PER_USER`、`MAX_HELD_CHAT_BODY_BYTES` | 64 MiB、512 MiB | 處理中的 `POST /api/chat/send` 本文占用的記憶體，每位使用者合計與整個行程合計；以本文大小加上每個 `,`、`[`、`{` 各 128 位元組（`JSON_ITEM_BYTES`）估算，回應結束才釋放。超過回傳 `429` 與 `Retry-After: 5`；單一請求就超過 64 MiB 時回傳 `413`。估算不到 1 MiB 的請求不受整個行程的上限限制。整個行程用滿時，連同處理時的副本估計合計約 0.7 GiB（附件都是文件）至 1.7 GiB（附件都是圖片），不含解析行程；設定 `BACKEND_MEMORY_LIMIT` 時請計入 |
+| `MAX_HELD_CHAT_BODY_BYTES_PER_USER`、`MAX_HELD_CHAT_BODY_BYTES` | 64 MiB、512 MiB | 處理中的 `POST /api/chat/send` 本文占用的記憶體，每位使用者合計與整個行程合計，回應結束才釋放。超過回傳 `429` 與 `Retry-After: 5`；單一請求就超過 64 MiB 時回傳 `413`。以本文大小加上每個 `,`、`[`、`{` 各 128 位元組（`JSON_ITEM_BYTES`）估算，不到 1 MiB 的請求不受整個行程的上限限制。設定 `BACKEND_MEMORY_LIMIT` 時請計入：整個行程用滿時，連同處理時的副本估計約 0.7 GiB（附件都是文件）至 1.7 GiB（附件都是圖片），不含解析行程 |
 | `MAX_REPORTED_VALIDATION_ERRORS`、`MAX_VALIDATION_MESSAGE_CHARS` | 20 項、500 字元 | `422` 回應最多列出的錯誤數，以及每項 `loc` 與 `msg` 中文字的長度，超過的部分截斷 |
 | `MAX_FILENAME_BYTES` | 255 位元組 | 檔名以 UTF-8 計算的長度（Linux 檔案系統的檔名上限）。知識庫上傳超過時該檔回報 `400`；聊天附件與對話檔案的檔名超過時截斷並保留副檔名。工具參數 `target_document`、`author` 也最多 255 字元 |
 | `MAX_CHAT_MESSAGE_CHARS` | 20,000 字元 | 單則聊天訊息長度，超過回傳 `422` |
@@ -583,20 +665,31 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_ARAZZO_NESTED_WORKFLOWS` | 5 層 | 工作流程以 `dependsOn`、步驟或動作的 `workflowId` 呼叫其他工作流程的巢狀層數 |
 | `MAX_REGEX_CONTEXT_CHARS`（`services/arazzo.py`）、`MAX_REGEX_CHARS`、`MAX_REGEX_STATES` | 20,000 字元、1,000 字元、2,000 個 | Arazzo `successCriteria` 的 regex 條件只比對內容的前 20,000 字元；樣式的長度與展開後的狀態數超過時工作流程失敗，JSONPath 的 `match()`、`search()` 也適用這兩項上限 |
 | `MAX_KB_CATALOG_CHARS`、`MAX_KB_CATALOG_SUMMARY_CHARS` | 4,000 字元、800 字元 | `search_knowledge_base` 工具說明中文件目錄（檔名與摘要）的長度，以及其中每份摘要轉義後的長度；目錄每次呼叫模型都會送出，超過時只列出前面的文件並告知其餘份數 |
-| `MAX_SEARCH_QUERY_CHARS`、`MAX_QUERY_DATES` | 500 字元、31 個 | `search_knowledge_base`、`web_search` 與 `web_fetch` 的 `query` 長度，超過的部分截斷；以及一次知識庫查詢最多比對的不同日期數，其餘忽略 |
-| `MAX_FILTER_KEYWORD_CHARS`、`MAX_FILTER_KEYWORDS`、`MAX_WEB_URL_CHARS` | 1,000 字元、50 個、8,192 字元 | `filter_and_count_records` 的 `keyword` 長度與其中的關鍵字數，以及 `web_fetch` 的 `url` 長度，超過時工具回傳錯誤 |
+| `MAX_SEARCH_QUERY_CHARS` | 500 字元 | `search_knowledge_base`、`web_search` 與 `web_fetch` 的 `query` 長度，超過的部分截斷 |
+| `MAX_QUERY_DATES` | 31 個 | 一次知識庫查詢最多比對的不同日期數，其餘忽略 |
+| `MAX_FILTER_KEYWORD_CHARS`、`MAX_FILTER_KEYWORDS` | 1,000 字元、50 個 | `filter_and_count_records` 的 `keyword` 長度與其中的關鍵字數，超過時工具回傳錯誤 |
+| `MAX_WEB_URL_CHARS` | 8,192 字元 | `web_fetch` 的 `url` 長度，超過時工具回傳錯誤 |
 | `MAX_MCP_CATALOG_CHARS` | 8,000 字元 | `read_mcp_resource`、`get_mcp_prompt` 工具說明中各自列出的 MCP resources 或 prompts 清單長度；放不下的伺服器不列出並寫入警告日誌 |
 | `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 字元 | 讀取網頁時，抽取文字前先截斷 HTML 的長度 |
 | `WEB_SEARCH_TIMEOUT_SECONDS`、`MAX_WEB_SEARCH_RESULTS` | 15 秒、10 筆 | 呼叫 SearXNG 的逾時；`web_search` 的 `max_results` 超過時夾到 10 筆 |
 | `WEB_SEARCH_READ_PAGES`、`WEB_SEARCH_READ_DEADLINE_SECONDS`、`WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 頁、5 秒、1,000 字元 | `web_search` 同時讀取前 3 筆在白名單內的結果網頁；5 秒內沒讀完的頁面略過，照常回傳結果；每頁附上的相關段落合計不超過 1,000 字元 |
-| `WEB_PASSAGE_CHARS`、`MAX_WEB_PAGE_PASSAGE_CHARS` | 500 字元、30,000 字元 | 網頁內文切成段落的長度（相鄰的短區塊合併，過長的區塊切開），以及每頁最多拿前多少字元的內文來挑段落；斷詞與排名不受 `WEB_SEARCH_READ_DEADLINE_SECONDS` 限制，30,000 字元約 0.3 秒，100,000 字元約 1.1 秒 |
-| `WEB_FETCH_TIMEOUT_SECONDS`、`WEB_FETCH_MAX_REDIRECTS`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS` | 12 秒、5 次、5 MiB、3,500 字元 | 讀取網頁的逾時、轉址次數（每一跳都重新做 SSRF 檢查並比對 `WEB_FETCH_ALLOWED_DOMAINS`）與回應大小；`web_search` 自動讀取時只接受 `text/html`、`application/xhtml+xml`、`text/plain`，`web_fetch` 另外接受其他 `text/*`、JSON、XML 與沒有標示類型的回應，PDF 等二進位內容都回傳錯誤。`web_fetch` 回傳的內文最多 3,500 字元 |
-| `MAX_LINKED_PAGE_FETCHES`、`MAX_WEB_TITLE_CHARS` | 20 次、200 字元 | 每次提問中，`web_fetch` 讀取「只在網頁內容、知識庫片段、搜尋摘要、技能內容或附件的文字中出現的網址」的次數，重複讀取也計入，主代理與子代理合計；以及網頁標題的長度，超過的部分截斷 |
-| `MAX_OUTBOUND_FETCH_SECONDS`、`MAX_INFLATED_CHUNK_BYTES` | 60 秒、64 KiB | 讀取網頁或從網址取得規格時，每個網址（含轉址）的總時間；以及壓縮的回應每次解壓縮的大小，解壓後的內容同樣計入各項大小上限。壓縮格式只接受 gzip 與 deflate |
-| `MAX_DATE_RANGE_CHARS`、`MAX_TARGET_DATES`、`MAX_FILTER_RANGE_DAYS`、`MAX_FILTER_RECORDS`（`rag/tools.py`） | 200 字元、31 個、31 天、50 筆 | `filter_and_count_records` 的 `date_range` 長度、展開後的日期或月份數（每個都比對西元與民國年的多種寫法）、日期區間最多逐日展開幾天（更長的區間請改用月份）與回傳筆數（`limit` 超過時夾到 50） |
+| `WEB_PASSAGE_CHARS` | 500 字元 | 網頁內文切成段落的長度（相鄰的短區塊合併，過長的區塊切開） |
+| `MAX_WEB_PAGE_PASSAGE_CHARS` | 30,000 字元 | 每頁最多拿前多少字元的內文來挑段落；斷詞與排名不受 `WEB_SEARCH_READ_DEADLINE_SECONDS` 限制，30,000 字元約 0.3 秒，100,000 字元約 1.1 秒 |
+| `WEB_FETCH_TIMEOUT_SECONDS` | 12 秒 | 讀取網頁的逾時 |
+| `WEB_FETCH_MAX_REDIRECTS` | 5 次 | 讀取網頁的轉址次數，每一跳都重新做 SSRF 檢查並比對 `WEB_FETCH_ALLOWED_DOMAINS` |
+| `WEB_FETCH_MAX_BYTES` | 5 MiB | 讀取網頁的回應大小。`web_search` 自動讀取時只接受 `text/html`、`application/xhtml+xml`、`text/plain`；`web_fetch` 另外接受其他 `text/*`、JSON、XML 與沒有標示類型的回應。PDF 等二進位內容都回傳錯誤 |
+| `WEB_FETCH_MAX_CHARS` | 3,500 字元 | `web_fetch` 回傳的內文長度 |
+| `MAX_LINKED_PAGE_FETCHES` | 20 次 | 每次提問中，`web_fetch` 讀取「只在網頁內容、知識庫片段、搜尋摘要、技能內容或附件的文字中出現的網址」的次數，重複讀取也計入，主代理與子代理合計 |
+| `MAX_WEB_TITLE_CHARS` | 200 字元 | 網頁標題的長度，超過的部分截斷 |
+| `MAX_OUTBOUND_FETCH_SECONDS` | 60 秒 | 讀取網頁或從網址取得規格時，每個網址（含轉址）的總時間 |
+| `MAX_INFLATED_CHUNK_BYTES` | 64 KiB | 壓縮的回應每次解壓縮的大小，解壓後的內容同樣計入各項大小上限。壓縮格式只接受 gzip 與 deflate |
+| `MAX_DATE_RANGE_CHARS`（`rag/tools.py`） | 200 字元 | `filter_and_count_records` 的 `date_range` 長度 |
+| `MAX_TARGET_DATES`（`rag/tools.py`） | 31 個 | `date_range` 展開後的日期或月份數，每個都比對西元與民國年的多種寫法 |
+| `MAX_FILTER_RANGE_DAYS`（`rag/tools.py`） | 31 天 | 日期區間最多逐日展開幾天，更長的區間請改用月份 |
+| `MAX_FILTER_RECORDS`（`rag/tools.py`） | 50 筆 | `filter_and_count_records` 的回傳筆數，`limit` 超過時夾到 50 |
 | `MAX_API_TOOL_RESPONSE_BYTES`（`api/api_tools.py`） | 1 MiB | 自訂 API 工具的回應本文上限，超過即中止讀取並回傳 `502` |
 | `MAX_API_TOOL_TEXT_CHARS`（`api/api_tools.py`） | 4,000 字元 | 自訂 API 工具的回應不是 JSON（`Content-Type` 不含 `application/json`，或內容無法解析）時，回傳給模型的文字長度 |
-| `MAX_API_TOOL_REDIRECTS`（`api/api_tools.py`）、`MAX_MCP_HTTP_REDIRECTS`（`services/mcp_service.py`） | 5 次、5 次 | 自訂 API 工具與 HTTP MCP 手動跟隨轉址的次數上限：轉址回應的本文不讀取，每一跳都重新做 SSRF 檢查；HTTP MCP 與自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 以外的方法只跟隨同一來源的轉址，自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 轉址到其他來源時不轉送憑證標頭。整個呼叫（含轉址）另以該工具或伺服器的 `timeout` 設定為總時限，自訂 API 工具逾時回傳 `504` |
+| `MAX_API_TOOL_REDIRECTS`（`api/api_tools.py`）、`MAX_MCP_HTTP_REDIRECTS`（`services/mcp_service.py`） | 5 次、5 次 | 自訂 API 工具與 HTTP MCP 手動跟隨轉址的次數上限：轉址回應的本文不讀取，每一跳都重新做 SSRF 檢查。HTTP MCP 與自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 以外的方法只跟隨同一來源的轉址；自訂 API 工具的 `GET`、`HEAD`、`OPTIONS` 轉址到其他來源時不轉送憑證標頭。整個呼叫（含轉址）的總時限是該工具或伺服器的 `timeout` 設定，自訂 API 工具逾時回傳 `504` |
 | `MAX_OAUTH_RESPONSE_BYTES`、`OAUTH_TIMEOUT_SECONDS`、`OAUTH_MAX_REDIRECTS`（`services/oauth_client.py`） | 256 KiB、15 秒、3 次 | OAuth 請求（自訂 API 工具的 OAuth2 client credentials 權杖端點，MCP OAuth 的中繼資料、用戶端註冊與權杖端點）的回應大小、整個請求（含轉址）的時限，以及只跟隨同一來源轉址的次數；連線一律經 SSRF 驗證 |
 | `MAX_CACHED_TOKENS`（`services/oauth_client.py`） | 1,000 | 行程內快取的 OAuth2 client credentials 權杖數，滿了以後整個清空 |
 | `MAX_MCP_HTTP_RESPONSE_BYTES`（`services/mcp_service.py`） | 4 MiB | HTTP 傳輸 MCP 伺服器的單次回應上限 |
@@ -609,15 +702,21 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_MCP_TOOLS`、`MAX_MCP_TOOL_CHARS`、`MAX_MCP_SERVER_TOOLS_CHARS` | 128 項、32,000 字元、1,048,576 字元 | 每台 MCP 伺服器的工具數、單項工具定義的長度與所有工具定義的合計長度；超過的工具不儲存，探索結果的訊息會列出略過的項數 |
 | `MAX_TOOL_SCHEMA_EXPANDED_CHARS`、`MAX_MCP_SERVER_EXPANDED_CHARS` | 1,048,576 字元、8,388,608 字元 | MCP 工具的參數定義展開 `$ref` 後的長度，分別是單項工具與同一台伺服器合計；超過的工具同樣略過 |
 | `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 字元 | 所有已啟用的 MCP 伺服器交給模型的工具定義合計長度；放不下的工具不提供給模型，並寫入警告日誌。單項工具的參數定義展開後就超過此值時，探索時直接略過 |
-| `MAX_MCP_CATALOG_ITEMS`、`MAX_MCP_URI_CHARS`、`MAX_MCP_CATALOG_DESCRIPTION_CHARS`（`services/mcp_service.py`） | 200 個、2,048 字元、500 字元 | 每個伺服器的 resources 與 prompts 各只取前 200 個；URI 超過 2,048 字元的 resource 略過；resource、prompt 與 prompt 參數的說明截斷為 500 字元 |
+| `MAX_MCP_CATALOG_ITEMS`（`services/mcp_service.py`） | 200 個 | 每個伺服器的 resources 與 prompts 各只取前 200 個 |
+| `MAX_MCP_URI_CHARS`（`services/mcp_service.py`） | 2,048 字元 | resource 的 URI 長度，超過的 resource 略過 |
+| `MAX_MCP_CATALOG_DESCRIPTION_CHARS`（`services/mcp_service.py`） | 500 字元 | resource、prompt 與 prompt 參數的說明長度，超過的部分截斷 |
 | `AUTHORIZATION_STATE_TTL_SECONDS`、`MAX_PENDING_AUTHORIZATIONS`（`services/mcp_oauth.py`） | 600 秒、1,000 個 | MCP OAuth 授權從開始到回呼的時限，以及行程內同時保留的待完成授權數（滿了以後先淘汰最早開始的） |
-| `PROBE_TIMEOUT_SECONDS`（`services/mcp_oauth.py`）、`MAX_MCP_AUTH_CHALLENGE_CHARS` | 15 秒、4,096 字元 | 開始 MCP OAuth 授權時，向 MCP 伺服器探測 `WWW-Authenticate` 的逾時；以及這個標頭的長度，超過時忽略整個標頭 |
+| `PROBE_TIMEOUT_SECONDS`（`services/mcp_oauth.py`） | 15 秒 | 開始 MCP OAuth 授權時，向 MCP 伺服器探測 `WWW-Authenticate` 的逾時 |
+| `MAX_MCP_AUTH_CHALLENGE_CHARS` | 4,096 字元 | `WWW-Authenticate` 標頭的長度，超過時忽略整個標頭 |
 | `APPROVAL_TIMEOUT_SECONDS`（`rag/tool_approval.py`） | 300 秒 | 等待使用者核准工具呼叫的時間，逾時視為拒絕 |
-| `DNS_RESOLVE_TIMEOUT_SECONDS`、`DNS_RESOLVER_MAX_WORKERS`（`core/ssrf_protection.py`）、`MAX_DNS_LOOKUPS_PER_USER` | 5 秒；32、32 與 4 條執行緒；4 個 | SSRF 驗證在三個專用執行緒池中查詢 DNS：`web_fetch` 與 `web_search` 讀取的網址用 32 條（`DnsPool.USER_URL`），非管理員的個人 API 連線用 32 條（`DnsPool.PERSONAL_LLM`），管理員設定的端點（自訂 API 工具、HTTP MCP、OAuth 與 OpenAPI 規格網址）用 4 條（`DnsPool.CONFIGURED_ENDPOINT`），彼此不影響。前兩個池中每位使用者各最多同時 4 個查詢，等待名額的時間也算在 5 秒內；逾時視為無法解析 |
+| `DNS_RESOLVER_MAX_WORKERS`（`core/ssrf_protection.py`） | 32、32 與 4 條執行緒 | SSRF 驗證在三個專用執行緒池中查詢 DNS，彼此不影響：`web_fetch` 與 `web_search` 讀取的網址用 32 條（`DnsPool.USER_URL`），非管理員的個人 API 連線用 32 條（`DnsPool.PERSONAL_LLM`），管理員設定的端點（自訂 API 工具、HTTP MCP、OAuth 與 OpenAPI 規格網址）用 4 條（`DnsPool.CONFIGURED_ENDPOINT`） |
+| `MAX_DNS_LOOKUPS_PER_USER` | 4 個 | 前兩個執行緒池中，每位使用者各最多同時幾個查詢 |
+| `DNS_RESOLVE_TIMEOUT_SECONDS`（`core/ssrf_protection.py`） | 5 秒 | DNS 查詢的逾時，等待名額的時間也算在內；逾時視為無法解析 |
 | `LLM_POOL_ACQUIRE_TIMEOUT_SECONDS`（`core/llm_client.py`） | 15 秒 | 等待 LLM 連線池名額的上限，與 `LLM_TIMEOUT` 分開，池被占滿時很快失敗 |
 | `LLM_KEEPALIVE_EXPIRY_SECONDS`（`core/llm_client.py`） | 2 秒 | LLM 連線池的閒置連線保留多久；要比模型伺服器的 keep-alive（vLLM 等 uvicorn 伺服器預設 5 秒）短，否則請求可能送到伺服器正在關閉的連線。非管理員的個人連線不重用連線，每次呼叫都重新建立 |
 | `MAX_DISCOVERED_MODELS` | 500 | 「從 API 取得模型」回傳的模型數，依名稱排序後取前 500 個 |
-| `MAX_PERSONAL_LLM_CONNECTIONS`、`MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER` | 20 個、2 個 | 每個帳號的個人 API 連線數，超過時新增回傳 `400`；以及每位使用者同時進行的連線測試與「從 API 取得模型」數，超過回傳 `429` |
+| `MAX_PERSONAL_LLM_CONNECTIONS` | 20 個 | 每個帳號的個人 API 連線數，超過時新增回傳 `400` |
+| `MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER` | 2 個 | 每位使用者同時進行的連線測試與「從 API 取得模型」數，超過回傳 `429` |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | vLLM 模型上下文長度的快取秒數，過期後重新讀取 `/models` |
 | `MAX_REPLY_TEXT_CHARS`、`MAX_TOOL_CALLS_PER_REPLY` | 2,000,000 字元、128 個 | 模型一次回覆的文字、思考內容與工具呼叫參數合計長度，以及工具呼叫數，所有連線都適用，超過時這次呼叫失敗 |
 | `MAX_REPLY_EXTRA_CHARS`、`MAX_REPLY_EXTRA_FIELDS` | 2,000,000 字元、10,000 個 | 一次回覆中上述文字以外的資料合計長度，以及 Chat Completions 格式的一筆串流資料最多能改變幾個這類欄位，所有連線都適用，超過時這次呼叫失敗 |
@@ -643,7 +742,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 像素 | OCR 時單頁點陣化的像素上限，圖片檔也一樣，超過時降低解析度。圖片在解析行程中解碼，像素太多而超過該行程的記憶體上限時，當作解析超過上限 |
 | `OCR_PAGE_TIMEOUT_SECONDS` | 120 秒 | 每頁 OCR 最多等多久；超過時取消這次模型呼叫，當作辨識失敗。`LLM_TIMEOUT` 只算多久沒收到資料，模型不停輸出時不會觸發 |
-| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS`、`MAX_DOCUMENT_SUMMARY_CHARS` | 120 秒、600 字元 | 文件摘要（AI 智慧大綱）的模型呼叫最多等多久，超過時取消呼叫，改用規則產生的摘要；以及模型摘要的長度，超過的部分截斷，提供給模型的知識庫目錄中每份摘要也只取前 600 字元 |
+| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 秒 | 文件摘要（AI 智慧大綱）的模型呼叫最多等多久，超過時取消呼叫，改用規則產生的摘要 |
+| `MAX_DOCUMENT_SUMMARY_CHARS` | 600 字元 | 模型摘要的長度，超過的部分截斷；提供給模型的知識庫目錄中，每份摘要也只取前 600 字元 |
 | `OCR_SPARSE_PAGE_MAX_CHARS`、`OCR_IMAGE_COVERAGE_RATIO` | 200 字元、0.5 | PDF 頁面的文字（不含空白）少於 200 字、圖片又蓋住至少一半版面時，視為蓋了文字章的掃描頁，送 OCR |
 | `MAX_SECTION_PATH_CHARS` | 120 字元 | 片段章節路徑（`section`）的長度，超過時只留後段 |
 | `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 筆 | `search_knowledge_base` 沒指定 `top_k` 時回傳的片段數（上限是 `FINAL_K`） |
@@ -662,9 +762,22 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_IDLE_PARSE_WORKERS`、`MAX_IDLE_PARSE_WORKER_BYTES` | 4 個、256 MiB | 解析行程做完一個檔案後會留著，只給同一位使用者的下一個檔案用，最多留 4 個，超過時結束最舊的；記憶體超過 256 MiB 的改為結束。另外在背景備好 1 個沒有處理過檔案的行程，換人時直接使用 |
 | `PARSE_WATCH_INTERVAL_SECONDS` | 0.1 秒 | 每隔多久檢查一次解析行程的時間與記憶體 |
 
-文件的解析、預覽與修改都在獨立的解析行程中進行（`app/services/parse_sandbox.py`），由後端監看，超過時間或記憶體上限就強制結束，後端本身不受影響。超過上限時，管理員上傳的該檔案上傳失敗，聊天附件改告知模型未讀取內容，預覽顯示無法預覽的原因。匯入的 OpenAPI 與 Arazzo 規格也在這種行程中解析，上限是 `OPENAPI_PARSE_LIMITS`。OCR 由後端呼叫模型，不在解析行程中進行。解析行程只拿到系統與 AskMiao 設定用的環境變數，其中 `DATABASE_URL` 與 `TOOL_SECRETS_KEY` 換成無效的值；在支援 Landlock 的 Linux 核心上，它也只讀得到程式與交給它的檔案（見 [安全設計：其他防護](security-design.md#其他防護)）。`read_conversation_file` 讀取純文字檔時的解碼，以及網頁檔以 iframe 開啟時的處理，在後端進行。
+文件的解析、預覽與修改都在獨立的解析行程中進行（`app/services/parse_sandbox.py`），由後端監看，後端本身不受影響：
 
-OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python-docx 與 python-pptx 會把 XML 部件整份建成 DOM（記憶體約為 XML 大小的 15 至 30 倍），哪些成員算進 XML 總量依 `[Content_Types].xml` 判定（另含 `.rels` 與該檔本身），改副檔名無法繞過；`.xlsx` 以串流讀取，不套用此項。超過任一項 OOXML 預算時，管理員上傳的該檔案上傳失敗；聊天附件則不解析，改告知模型附件超過解析上限、未讀取內容。超過長度的 JSON、JSONL、YAML 與 JS 宣告附件不解析成結構化記錄，只做線性的雜訊清除。CSV 與 XLSX 不套用這個長度上限；含有別名（`*名稱`）、`%TAG` 宣告，或以 `!!int`、`!!float` 標記 60 進位數字的 YAML 一律不解析成記錄，改以純文字處理；沒有加引號的 `12:30` 這類值保留為文字，不影響解析。
+- **超過上限**：超過時間或記憶體上限就強制結束行程。管理員上傳的該檔案上傳失敗，聊天附件改告知模型未讀取內容，預覽顯示無法預覽的原因。
+- **OpenAPI 與 Arazzo 規格**：匯入時也在這種行程中解析，上限是 `OPENAPI_PARSE_LIMITS`。
+- **權限**：解析行程只拿到系統與 AskMiao 設定用的環境變數，其中 `DATABASE_URL` 與 `TOOL_SECRETS_KEY` 換成無效的值；在支援 Landlock 的 Linux 核心上，它也只讀得到程式與交給它的檔案（見 [安全設計：其他防護](security-design.md#其他防護)）。
+- **仍在後端進行**：OCR 的模型呼叫、`read_conversation_file` 讀取純文字檔時的解碼，以及網頁檔以 iframe 開啟時的處理。
+
+OOXML 在解析前檢查，依 ZIP 成員宣告的大小計算：
+
+- **XML 總量**：python-docx 與 python-pptx 把 XML 部件整份建成 DOM，記憶體約為 XML 大小的 15 至 30 倍。哪些成員算進總量依 `[Content_Types].xml` 判定（另含 `.rels` 與該檔本身），改副檔名無法繞過。`.xlsx` 以串流讀取，不套用此項。
+- **超過任一項 OOXML 預算**：管理員上傳的該檔案上傳失敗；聊天附件則不解析，改告知模型附件超過解析上限、未讀取內容。
+
+結構化資料：
+
+- **超過長度**：JSON、JSONL、YAML 與 JS 宣告附件不解析成結構化記錄，只做線性的雜訊清除。CSV 與 XLSX 不套用這個長度上限。
+- **YAML**：含有別名（`*名稱`）、`%TAG` 宣告，或以 `!!int`、`!!float` 標記 60 進位數字時，一律不解析成記錄，改以純文字處理。沒有加引號的 `12:30` 這類值保留為文字，不影響解析。
 
 **Agent Skills**
 
@@ -703,7 +816,10 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 | `MAX_USERNAME_CHARS_IN_LETTERS` | 20 字元 | 申請使用某個電子郵件時，寄到該信箱的信中使用者名稱最多顯示的長度，超過的部分以 `…` 表示 |
 | `REFRESH_REUSE_GRACE_SECONDS` | 30 秒 | 重新整理權杖換發後，在這段時間內再次使用只回傳 `401`；超過後再次使用時，整個工作階段結束 |
 | `MAX_LOG_FIELD_CHARS` | 200 字元 | 安全日誌中單一字串欄位（例如帳號名稱、User-Agent），以及存取、模型、工具與速率限制日誌中單一欄位（例如路徑、錯誤訊息）的長度上限 |
-| `MAX_LOGGED_MESSAGE_CHARS`、`MAX_LOGGED_SECURITY_EVENT_CHARS`、`MAX_LOGGED_TRACEBACK_LINES`、`MAX_LOGGED_TRACEBACK_LINE_CHARS` | 20,000 字元、1,000,000 字元、200 行、2,000 字元 | 一筆日誌的長度上限（含時間與模組名稱，不含例外堆疊）；一筆安全日誌的長度上限；例外堆疊的行數上限，超過時只留開頭與結尾各 100 行；以及堆疊每一行的長度上限。省略的字數以 `…(+N)`、行數以 `…(+N 行)` 註明 |
+| `MAX_LOGGED_MESSAGE_CHARS` | 20,000 字元 | 一筆日誌的長度上限（含時間與模組名稱，不含例外堆疊）。這一項與下面三項省略的字數以 `…(+N)`、行數以 `…(+N 行)` 註明 |
+| `MAX_LOGGED_SECURITY_EVENT_CHARS` | 1,000,000 字元 | 一筆安全日誌的長度上限 |
+| `MAX_LOGGED_TRACEBACK_LINES` | 200 行 | 例外堆疊的行數上限，超過時只留開頭與結尾各 100 行 |
+| `MAX_LOGGED_TRACEBACK_LINE_CHARS` | 2,000 字元 | 例外堆疊每一行的長度上限 |
 | `LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT` | 10 MiB、5 份 | `app.log`、`security.log` 與 `security-admin.log` 各自的輪替大小與保留份數 |
 | `REPEATED_EVENT_WINDOW_SECONDS`、`MAX_REPEATED_EVENT_TARGETS`、`REPEATED_EVENT_PROGRESS_COUNTS` | 60 秒、10 筆、10／100／1,000／10,000 次 | 可以反覆觸發的安全事件在這段時間內，每個帳號或來源位址的同一種事件最多逐筆寫入幾筆不同的內容；內容相同的與其餘的只計入彙總，時間到時寫出一筆，次數到達 10、100、1,000、10,000 時另寫一筆進度（見 [安全設計：日誌雙層遮蔽](security-design.md#日誌雙層遮蔽)） |
 | `MAX_TRACKED_ADDRESSES` | 10,000 | 速率限制、登入失敗節流與註冊次數各自同時追蹤的位址數、修改電子郵件次數同時追蹤的帳號數，以及完成註冊與寄信次數各自同時追蹤的電子郵件數。速率限制超過時最久未活動的先淘汰，其他各項達到上限時只清除已過期的紀錄；寄信次數沒有空位時，不寄信給新的收件人 |
@@ -712,7 +828,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 
 ## 已移除的設定
 
-留在 `.env` 中會被忽略，可以直接刪除：
+留在 `.env` 中會忽略，可以直接刪除：
 
 | 變數 | 移除版本 | 替代方式 |
 |---|---|---|
@@ -731,7 +847,7 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 
 ## 領域設定檔
 
-`DOMAIN_PROFILE_PATH`（必填）指向的 JSON 檔（範本值 `config/domain_profile.json`，即 `backend/config/domain_profile.json`）收納部署領域專屬的資料，啟動時以嚴格格式驗證：缺少欄位、多出未知欄位或出現空字串都會讓後端無法啟動。
+`DOMAIN_PROFILE_PATH` 指向的 JSON 檔（範本值即 `backend/config/domain_profile.json`）收納部署領域專屬的資料，啟動時以嚴格格式驗證：缺少欄位、多出未知欄位或出現空字串都會讓後端無法啟動。
 
 ```json
 {
@@ -792,7 +908,10 @@ OOXML 的檢查在解析前進行，依 ZIP 成員宣告的大小計算。python
 python scripts/evaluate_retrieval.py --corpus eval/corpus --golden eval/corpus_golden.jsonl --k 1 3 5
 ```
 
-**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈，依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [文件處理與檢索：答案評估](retrieval.md#混合檢索與重排)。模型連線由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。每題重跑幾次、同時問幾題、評分用哪個模型、可不可以上網（`--allow-web`）與讀過內部資料後是否停用聯網（`--block-web-after-kb`）都要明確指定，不沿用 `.env`：
+**評估最後的回答**：`scripts/evaluate_answers.py` 同樣以 `--corpus` 在暫存環境建立知識庫，再用你指定的模型跑完整的研究迴圈，依答案事實、引用、有沒有查知識庫與評分模型判分，判分方式見 [文件處理與檢索：答案評估](retrieval.md#混合檢索與重排)。
+
+- **模型連線**：由參數指定，不讀資料庫中的 API 連線；需要金鑰時，把金鑰放在環境變數，再以 `--api-key-env` 傳入變數名稱。
+- **必須明確指定**：每題重跑幾次、同時問幾題、評分用哪個模型、可不可以上網（`--allow-web`）與讀過內部資料後是否停用聯網（`--block-web-after-kb`），都不沿用 `.env`。
 
 ```bash
 python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_golden.jsonl \
@@ -804,7 +923,9 @@ python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_gol
 
 評估上網的行為時，`.env` 或環境變數要有 `WEB_SEARCH_ENDPOINT`（SearXNG 的 `/search` 網址），改用網路題組 `eval/answer_web_golden.jsonl` 並設 `--allow-web true`；要讓模型先查知識庫、查不到再上網，`--block-web-after-kb` 設為 `false`。網路題的結果會隨搜尋引擎變動，請在同一次執行中比較改動前後。
 
-`--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。報表另外列出耗時與輪數的最大值、第一個字出現的時間、網路搜尋與重複搜尋的次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例；後者也會列出句子，用到計算的句子同樣會被列出，請人工判斷。報表的「時過時不過」代表同一題重跑結果不一致，數字、期限這類硬事實建議跑 10 次以上再下結論。
+`--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。
+
+報表另外列出耗時與輪數的最大值、第一個字出現的時間、網路搜尋與重複搜尋的次數、知識庫題也上網的比例，以及回答中有數字不在引用原文的比例。最後一項也列出句子，用到計算的句子同樣會列出，請人工判斷。「時過時不過」代表同一題重跑結果不一致，數字、期限這類硬事實建議跑 10 次以上再下結論。
 
 **評估代理模式**：`scripts/evaluate_agent.py` 用同樣的方式建立知識庫，跑 `eval/agent_golden.jsonl` 的代理題組。題型有：
 - 需要計畫與建檔的多步任務、適合交給子代理的比較、資訊不足要追問的請求；
@@ -839,8 +960,8 @@ python scripts/evaluate_agent.py --corpus eval/corpus --golden eval/agent_golden
 
 | 變數 | 未設定時 | 說明 |
 |---|---|---|
-| `VITE_API_BASE` | `/api` | API 位址。設為絕對網址（例如 `http://localhost:8001`）時，瀏覽器直接呼叫後端，後端的 `ALLOWED_ORIGINS` 必須包含前端來源；此值同時是 Vite `/api` 代理的目標。路徑結尾會自動補上 `/api`。它的來源會在建置時寫入 CSP 的 `connect-src` 與 `frame-src`，變更後需要重新建置。主機名稱含 `devtunnels.ms` 時，請求網址與寫入 CSP 的來源都會去掉連接埠（`frontend/src/services/api.ts`、`frontend/vite.config.js`） |
-| `VITE_API_URL` | — | `VITE_API_BASE` 未設定時才使用，格式相同；為絕對網址時，它的來源同樣在建置時寫入 `connect-src` 與 `frame-src` |
+| `VITE_API_BASE` | `/api` | API 位址，路徑結尾自動補上 `/api`。設為絕對網址（例如 `http://localhost:8001`）時，瀏覽器直接呼叫後端，後端的 `ALLOWED_ORIGINS` 必須包含前端來源；此值同時是 Vite `/api` 代理的目標。它的來源在建置時寫入 [CSP](#建置時的-csp)，變更後需要重新建置。主機名稱含 `devtunnels.ms` 時，請求網址去掉連接埠（`frontend/src/services/api.ts`） |
+| `VITE_API_URL` | — | `VITE_API_BASE` 未設定時才使用，格式相同；為絕對網址時，它的來源同樣在建置時寫入 CSP |
 | `PORT` | `3000` | Vite 開發伺服器埠號（`bun run preview` 固定為 3000） |
 | `GENERATE_SOURCEMAP` | 輸出 | 建置時是否輸出 source map，設為 `false` 才關閉 |
 
@@ -850,6 +971,11 @@ Vite 開發與預覽伺服器固定只監聽 `localhost`（`frontend/vite.config
 
 ### 建置時的 CSP
 
-`bun run build` 把 CSP 以 `<meta http-equiv="Content-Security-Policy">` 寫入 `index.html`（`frontend/vite.config.js`；開發伺服器需要內嵌的 HMR 腳本，因此只在建置時套用）：`default-src 'self'`；腳本與樣式只允許同源檔案，以及 `index.html` 內嵌腳本與樣式（反框架守衛、主題初始化）的 SHA-256 雜湊；圖片只允許 `'self'`、`data:` 與 `blob:`；`connect-src` 與 `frame-src`（網頁檔預覽的 iframe）為 `'self'` 加上 `VITE_API_BASE`、`VITE_API_URL` 中絕對網址的來源（主機名稱含 `devtunnels.ms` 時去掉連接埠）；另有 `object-src 'none'`、`base-uri 'none'` 與 `form-action 'self'`。網頁伺服器沒有設定 CSP 時，被注入的 HTML 也無法執行腳本。
+`bun run build` 把 CSP 以 `<meta http-equiv="Content-Security-Policy">` 寫入 `index.html`（`frontend/vite.config.js`），網頁伺服器沒有設定 CSP 時，被注入的 HTML 也無法執行腳本。開發伺服器需要內嵌的 HMR 腳本，因此只在建置時套用。內容：
+
+- **預設**：`default-src 'self'`、`object-src 'none'`、`base-uri 'none'` 與 `form-action 'self'`。
+- **腳本與樣式**：只允許同源檔案，以及 `index.html` 內嵌腳本與樣式（反框架守衛、主題初始化）的 SHA-256 雜湊。
+- **圖片**：只允許 `'self'`、`data:` 與 `blob:`。
+- **`connect-src` 與 `frame-src`（網頁檔預覽的 iframe）**：`'self'` 加上 `VITE_API_BASE`、`VITE_API_URL` 中絕對網址的來源，主機名稱含 `devtunnels.ms` 時去掉連接埠。
 
 `<meta>` 無法設定 `frame-ancestors`，因此提供建置產物的網頁伺服器仍要送出反框架標頭（`X-Frame-Options: DENY` 或 `Content-Security-Policy: frame-ancestors 'none'`）。

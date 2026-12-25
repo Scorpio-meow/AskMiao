@@ -2,7 +2,7 @@
 
 [繁體中文](CONTRIBUTING.md) | [English](CONTRIBUTING_en.md)
 
-Thank you for helping improve AskMiao! This document explains how to report problems, suggest changes, and submit pull requests. Please read the [Code of Conduct](CODE_OF_CONDUCT_en.md) before taking part.
+Thank you for helping improve AskMiao! Please read the [Code of Conduct](CODE_OF_CONDUCT_en.md) before taking part.
 
 ## Contents
 
@@ -32,7 +32,7 @@ Before reporting:
 - Check [Troubleshooting](../docs/troubleshooting_en.md). For problems after an upgrade, check the [Upgrade Guide](../docs/upgrading_en.md) first; most startup failures come from a missing required setting.
 - Redact passwords, tokens, API keys, `TOOL_SECRETS_KEY`, and personal data.
 
-The backend only returns an error code to clients; the full stack trace is written to the server log. When reporting a bug, include the error code shown in the UI or API response and the matching lines from the log.
+When reporting a bug, include the error code shown in the UI or API response and the matching lines from the server log; the full stack trace is only in the log.
 
 ## Development environment
 
@@ -44,7 +44,7 @@ Install the backend and frontend by following [Quick Start](../README_en.md#quic
 
 ## Before you start
 
-- **Read the system constraints**: the "System constraints" section of [llms_en.txt](../llms_en.txt) lists the rules every code change must follow, such as routing outbound requests through the SSRF protection, admin checks on management endpoints, the SSE event contract, keeping resource limits in `core/limits.py`, and encrypting tool credentials. They apply to human contributors too.
+- **Read the system constraints**: the "System constraints" section of [llms_en.txt](../llms_en.txt) lists the rules every code change must follow, from human contributors too. Examples are routing outbound requests through the SSRF protection, admin checks on management endpoints, the SSE event contract, keeping resource limits in `core/limits.py`, and encrypting tool credentials.
 - **Discuss large changes first**: open an issue before working on new features or changes to the API, database tables, or index format.
 - **Record major design decisions**: when you change the architecture, a security boundary, or how data is stored, add an architecture decision record as described in [When to write an ADR](../docs/adr/README_en.md#when-to-write-an-adr).
 
@@ -64,7 +64,12 @@ Install the backend and frontend by following [Quick Start](../README_en.md#quic
 
 ## Tests and checks
 
-Pushes to `New` and pull requests against `New` run the GitHub Actions [CI](workflows/ci.yml): backend tests, frontend lint, unit tests, type check, and build. They also build both Docker images, start every container with `deploy/docker-compose.yml`, and check the container permissions, the nginx configuration, and the isolation of document parsing (`.github/scripts/check_containers.sh`). Run the checks below locally as well before opening a pull request, and list the results in its description.
+Before opening a pull request, run the checks below locally and list the results in its description.
+
+Pushes to `New` and pull requests against `New` also run the GitHub Actions [CI](workflows/ci.yml):
+
+- Backend tests, and frontend lint, unit tests, type check, and build.
+- Building both Docker images, starting every container with `deploy/docker-compose.yml`, and checking the container permissions, the nginx configuration, and the isolation of document parsing (`.github/scripts/check_containers.sh`).
 
 **Backend**:
 
@@ -74,7 +79,7 @@ python -m pytest
 ```
 
 - The repository has no `backend/.env`. The required settings and test values are listed in the "Verification" section of [llms_en.txt](../llms_en.txt).
-- The tests use the configured `DATABASE_URL` directly and empty tables such as `agent_skills`; point it at a throwaway SQLite database, never at a development or production database.
+- The tests use the configured `DATABASE_URL` directly and empty tables such as `agent_skills`. Point it at a throwaway SQLite database, never at a development or production database.
 - Some tests load the real embedding and reranker models; a full run takes several minutes.
 - On Windows, if your user name contains non-ASCII characters, add an ASCII path such as `--basetemp=C:\pytest-tmp`; otherwise FAISS fails to write temporary indexes.
 
@@ -105,7 +110,8 @@ When fixing a bug, add a test that reproduces it and passes after the fix whenev
 
 - **Bilingual documents**: the README, CHANGELOG, `docs/`, ADRs, and this document each have an English `_en` twin. Update both versions together.
 - **Changelog**: record your change under `[Unreleased]` in both `CHANGELOG.md` and `CHANGELOG_en.md`, using the Keep a Changelog categories (Added, Changed, Removed, Fixed, Security).
-- **Version numbers**: `__version__` in `backend/app/__init__.py` and `version` in `frontend/package.json` are updated by the maintainer at release time; pull requests do not need to change them. Versions are year.month.number, with no leading zero in the month and the number starting at 0 each month. When the maintainer pushes the version as a tag (such as `v2026.12.0`), the [release workflow](workflows/release.yml) runs the full CI, checks that the tag matches `__version__`, and creates a GitHub Release from that version's entries in both changelogs.
+- **Version numbers**: `__version__` in `backend/app/__init__.py` and `version` in `frontend/package.json` are updated by the maintainer at release time; pull requests do not need to change them. Versions are year.month.number, with no leading zero in the month and the number starting at 0 each month.
+- **Releases**: when the maintainer pushes the version as a tag (such as `v2026.12.0`), the [release workflow](workflows/release.yml) runs the full CI, checks that the tag matches `__version__`, and creates a GitHub Release from that version's entries in both changelogs.
 - **Taiwanese terms**: user-facing text uses Traditional Chinese as written in Taiwan, for example 使用者名稱, 電子郵件, 權杖, and 字元.
 - **Intro site sync**: the intro site's interactive demos reproduce backend rules in the browser. When you change the rules in these files (under `backend/app/`), update `site/index.html` and `site/main.js` as well:
   - `rag/research_session.py`: citation numbering and URL provenance
@@ -113,8 +119,8 @@ When fixing a bug, add a test that reproduces it and passes after the fix whenev
   - `rag/tools.py`, `core/config.py`: `WEB_FETCH_ALLOWED_DOMAINS`
   - `core/ssrf_protection.py`: SSRF check order and block lists
   - `services/mcp_service.py`: `INHERITED_ENV_VARS`
-  - `rag/tool_approval.py`, `rag/agent.py`: HTTP methods that need no approval by default, the approval timeout, and the SSE events
-  - `core/limits.py`: the numbers in the site's resource-limit table
+  - `rag/tool_approval.py`, `rag/agent.py`: HTTP methods that need approval by default, the approval timeout, and the SSE events
+  - `core/limits.py`: the numbers under 「每個入口都有上限」 (every entry point has limits) on the site
   - `core/login_throttle.py`, `api/auth.py`: login-failure thresholds, time window, lockout seconds, and the `429` response
   - `core/jwt_auth.py`: how `tokens_valid_after` decides whether a token is revoked
   - `core/tool_secrets.py`: the encrypted format of tool credentials and how the admin API masks them

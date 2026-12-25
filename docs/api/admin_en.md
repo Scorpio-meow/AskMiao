@@ -22,19 +22,63 @@ Security events for admin actions (names starting with `ADMIN_`) go to `LOG_DIR/
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/admin/users` | All users, each as a `UserProfile` (`id`, `username`, `email`, `role`, `is_active`, `is_admin`, `created_at`, `last_login`, `email_verified`) without `hashed_password`; `email_verified` tells whether the email address was verified, and is `null` with `EMAIL_ENABLED=false` |
-| PUT | `/api/admin/users/{user_id}` | Update `username`, `email`, `is_active`, or `is_admin` (send only what changes); duplicate names or emails (compared case-insensitively) return `400` (`使用者名稱已存在`, `電子郵件已存在`, or `使用者名稱或電子郵件已被使用` when another request took the same value at the same time). A changed `email` applies at once without a verification letter, and the account becomes unverified |
-| POST | `/api/admin/users` | Add a user: body `username`, `email`, `password`, `is_admin`, with the same rules as self-registration; invalid or duplicate values return `400` with the reason, values over the length limits (`username` 50, `email` 254, `password` 256 characters) return `422`, and success returns `201` with the `UserProfile`. The new account's email address is unverified; the account works as usual, and its user can send a verification letter from the profile page |
-| PUT | `/api/admin/users/{user_id}/password` | Reset a password: body `{"new_password": "..."}`, which must meet the password rules; every token already issued to that account stops working. It cannot change your own password (`400`; use [`POST /api/auth/change-password`](auth_en.md#post-apiauthchange-password)) |
-| GET | `/api/admin/users/{user_id}/llm-connections` | `{"personal": [...], "shared": [...]}`: the account's personal connections, and every shared connection with `all_users` (granted to all accounts) and `allowed` (whether this account may use it) |
-| PUT | `/api/admin/users/{user_id}/llm-connections` | Body `{"shared_connection_ids": [...]}`: adds the account to the listed restricted shared connections and removes it from the other restricted ones; connections granted to all accounts are unaffected, and unknown connection IDs return `400`. Returns the same shape as GET |
-| DELETE | `/api/admin/users/{user_id}` | Delete a user with all their conversations and personal API connections; documents they uploaded and tools they created stay, with the creator field set to null; the account is removed from skills' `allowed_user_ids` and from shared connection lists (see [`PATCH /api/skills/{skill_id}/settings`](skills_en.md#patch-apiskillsskill_idsettings)) |
+| GET | `/api/admin/users` | All users, each as a `UserProfile` |
+| PUT | `/api/admin/users/{user_id}` | Update `username`, `email`, `is_active`, or `is_admin`; send only what changes |
+| POST | `/api/admin/users` | Add a user: body `username`, `email`, `password`, `is_admin` |
+| PUT | `/api/admin/users/{user_id}/password` | Reset a password: body `{"new_password": "..."}` |
+| GET | `/api/admin/users/{user_id}/llm-connections` | The account's personal connections and the shared connections: `{"personal": [...], "shared": [...]}` |
+| PUT | `/api/admin/users/{user_id}/llm-connections` | Set which restricted shared connections the account may use: body `{"shared_connection_ids": [...]}` |
+| DELETE | `/api/admin/users/{user_id}` | Delete a user with all their conversations and personal API connections |
 
-Admins cannot deactivate or delete their own account or remove their own admin rights; such requests return `400`. In `PUT`, `username` must be 3–50 characters of Chinese characters, ASCII letters, digits, underscores, and hyphens (as in registration) and `email` must be a valid address, otherwise `422`; toggling `is_admin` sets `role` to `admin` or `user` accordingly.
+**`UserProfile`**: `id`, `username`, `email`, `role`, `is_active`, `is_admin`, `created_at`, `last_login`, `email_verified`, without `hashed_password`. `email_verified` tells whether the email address was verified, and is `null` with `EMAIL_ENABLED=false`.
 
-`PUT` returns `{"message": "使用者更新成功", "user": {...}}`, where `user` is the updated `UserProfile`, and `DELETE` returns `{"message": "使用者刪除成功"}`. Both return `404` `使用者不存在` (user not found) for an unknown user and clear the statistics cache on success. Deactivation, deletion, and removal of admin rights apply from the next request: tokens already issued to a deactivated or deleted account stop working and the account can no longer sign in, and an account that lost admin rights gets `403` from admin endpoints.
+**Updating a user**
 
-Account changes and deletions are written to the security log along with the acting admin: `PUT` writes `ADMIN_USER_UPDATED` when something actually changed (the target account id and the before and after values of `username`, `email`, `is_active`, and `is_admin`), and `DELETE` writes `ADMIN_USER_DELETED` (the target account id, the username, and whether it was an admin); adding an account, resetting a password, and setting shared connections write `ADMIN_USER_CREATED`, `ADMIN_PASSWORD_RESET`, and `ADMIN_USER_LLM_ACCESS_UPDATED`. A non-admin calling any admin endpoint gets `403`, recorded as `ADMIN_ACCESS_DENIED`.
+- Returns `{"message": "使用者更新成功", "user": {...}}`, where `user` is the updated `UserProfile`.
+- `username` must be 3–50 characters of Chinese characters, ASCII letters, digits, underscores, and hyphens (as in registration) and `email` must be a valid address, otherwise `422`.
+- Duplicate names or emails (compared case-insensitively) return `400`: `使用者名稱已存在` (username taken) or `電子郵件已存在` (email taken), or `使用者名稱或電子郵件已被使用` (username or email in use) when another request took the same value at the same time.
+- A changed `email` applies at once without a verification letter, and the account becomes unverified.
+- Toggling `is_admin` sets `role` to `admin` or `user` accordingly.
+
+**Adding a user**
+
+- The rules are the same as for self-registration; invalid or duplicate values return `400` with the reason, and values over the length limits (`username` 50, `email` 254, `password` 256 characters) return `422`.
+- Success returns `201` with the `UserProfile`. The new account's email address is unverified; the account works as usual, and its user can send a verification letter from the profile page.
+
+**Resetting a password**
+
+- The new password must meet the registration rules (at least 8 characters, not a common password); on success every token already issued to that account stops working.
+- It cannot change your own password (`400`; use [`POST /api/auth/change-password`](auth_en.md#post-apiauthchange-password)).
+
+**An account's API connections**
+
+- `shared` lists every shared connection, with `all_users` (granted to all accounts) and `allowed` (whether this account may use it).
+- `PUT` adds the account to the listed restricted shared connections and removes it from the other restricted ones; connections granted to all accounts are unaffected, and unknown connection IDs return `400`. It returns the same shape as `GET`.
+
+**Deleting a user**
+
+- Returns `{"message": "使用者刪除成功"}`.
+- Documents they uploaded and tools they created stay, with the creator field set to null.
+- The account is removed from skills' `allowed_user_ids` and from shared connection lists (see [`PATCH /api/skills/{skill_id}/settings`](skills_en.md#patch-apiskillsskill_idsettings)).
+
+**Common rules**
+
+- **Your own account**: admins cannot deactivate or delete their own account or remove their own admin rights; such requests return `400`.
+- **Unknown user**: endpoints with `{user_id}` return `404` `使用者不存在` (user not found).
+- **Statistics cache**: cleared when an update or deletion succeeds.
+- **When changes apply**: deactivation, deletion, and removal of admin rights apply from the next request. Tokens already issued to a deactivated or deleted account stop working and the account can no longer sign in; an account that lost admin rights gets `403` from admin endpoints.
+
+These actions write to the security log, with the admin who performed them:
+
+| Event | When | Content |
+|---|---|---|
+| `ADMIN_USER_UPDATED` | A user was updated and something actually changed | Target account id, and the before and after values of `username`, `email`, `is_active`, and `is_admin` |
+| `ADMIN_USER_DELETED` | A user was deleted | Target account id, username, and whether it was an admin |
+| `ADMIN_USER_CREATED` | A user was added | Target account id, username, and whether it is an admin |
+| `ADMIN_PASSWORD_RESET` | A password was reset | Target account id |
+| `ADMIN_USER_LLM_ACCESS_UPDATED` | An account's shared connections were set | Target account id and the IDs of the shared connections it may use |
+
+A non-admin calling any admin endpoint gets `403`, recorded as `ADMIN_ACCESS_DENIED`.
 
 ## Statistics
 
@@ -58,11 +102,14 @@ Account changes and deletions are written to the security log along with the act
 |---|---|---|
 | GET | `/api/admin/conversations` | The 50 most recently updated conversations system-wide |
 | GET | `/api/admin/conversations/{conversation_id}/messages` | All messages of any conversation, oldest first; the table is serialized directly, including the raw `context_used` |
-| DELETE | `/api/admin/conversations/{conversation_id}` | Delete any conversation and its messages |
+| DELETE | `/api/admin/conversations/{conversation_id}` | Delete any conversation with its messages and files; `404` `對話不存在` (conversation not found) when it does not exist |
 | GET | `/api/admin/documents` | All documents, newest first, with the same fields as `GET /api/documents/` and no full text |
 | DELETE | `/api/admin/documents/{document_id}` | Same as [`DELETE /api/documents/{document_id}`](documents_en.md#delete-apidocumentsdocument_id): deletes the record, its chunks and indexes, and the uploaded file |
 
-When an admin views or deletes other users' conversations, a security event records the admin: `ADMIN_CONVERSATIONS_LISTED` (how many were listed), `ADMIN_CONVERSATION_READ`, and `ADMIN_CONVERSATION_DELETED` (the conversation id, its owner, and the message count). Titles and content are not recorded.
+When an admin views or deletes other users' conversations, a security event records the admin, but not titles or content:
+
+- `ADMIN_CONVERSATIONS_LISTED`: how many were listed.
+- `ADMIN_CONVERSATION_READ`, `ADMIN_CONVERSATION_DELETED`: the conversation id, its owner, and the message count.
 
 ## Retrieval and index maintenance
 
@@ -110,7 +157,10 @@ When an admin views or deletes other users' conversations, a security event reco
 
 `total_documents` counts chunks. `GET /api/admin/vector-store/statistics` returns `total_documents` (also a chunk count), `total_vectors`, `embedding_dimension`, `bm25_status` (`Available` or `Not Available`), `chunk_size`, `chunk_overlap`, and `last_reindex`; it has no `index_type`, `vector_index_exists`, or `bm25_index_exists`.
 
-`POST /api/admin/vector-store/reindex` returns `{"message": "索引重建已觸發", "ok": true, "info": {...}}`; `DELETE /api/admin/vector-store/clear` returns `{"message": "向量庫已清空"}`. Both write to the security log: `ADMIN_VECTOR_STORE_REINDEXED` (`ADMIN_VECTOR_STORE_REINDEX_FAILED` on failure) and `ADMIN_VECTOR_STORE_CLEARED`.
+Responses and the events written to the security log:
+
+- `POST /api/admin/vector-store/reindex`: `{"message": "索引重建已觸發", "ok": true, "info": {...}}`; `ADMIN_VECTOR_STORE_REINDEXED`, or `ADMIN_VECTOR_STORE_REINDEX_FAILED` on failure.
+- `DELETE /api/admin/vector-store/clear`: `{"message": "向量庫已清空"}`; `ADMIN_VECTOR_STORE_CLEARED`.
 
 ## Shared API connections
 
@@ -121,14 +171,18 @@ Connections created by admins and granted to accounts; the fields match the [con
 - `PUT /api/admin/llm-connections/{connection_id}`: updates only the fields sent, with the same rules as `PUT` in [API connections](llm-connections_en.md) (fields cannot be set to `null`, `api_key` cannot be an empty string, and changing `provider` or `api_base` clears the stored key); `allowed_user_ids` follows the same rule as above.
 - `DELETE /api/admin/llm-connections/{connection_id}`: deletes the connection for every account.
 
-The API address of a shared connection is not limited to public addresses and may point at the internal network (for example a local Ollama or vLLM). Creating, updating, and deleting one writes `ADMIN_LLM_CONNECTION_*` to the security log: creations and updates record the API address (`api_base`), updates also list the names of the changed fields (`changed`), and none of them contain the key. When an update drops the model a system model uses, or the connection is deleted, that purpose is cleared as well (see [System models](#system-models)).
+- **API address**: not limited to public addresses; it may point at the internal network (for example a local Ollama or vLLM).
+- **Security log**: creating, updating, and deleting write `ADMIN_LLM_CONNECTION_*`. Creations and updates record the API address (`api_base`), updates also list the names of the changed fields (`changed`), and none of them contain the key.
+- **System models**: when an update drops the model a system model uses, or the connection is deleted, that purpose is cleared as well (see [System models](#system-models)).
 
 ## System models
 
 Document summaries and OCR of scanned PDFs call a model on the system's behalf; each purpose names one shared connection and one of its models (see [Configuration: system models](../configuration_en.md#system-models)).
 
 - `GET /api/admin/system-models`: `{"document_summary": choice, "pdf_ocr": choice}`, where a choice is `{"connection_id": 1, "model_name": "gemma3:12b", "reasoning_effort": "none"}` or `null` (not chosen).
-- `PUT /api/admin/system-models`: the body has the same shape as the response, and both keys are required (`422` when one is missing); `null` clears that purpose. All three fields of a choice are required, and `reasoning_effort` must be one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (`422` otherwise). If a connection does not exist, is not a shared connection, or does not offer the model, the request returns `400` and neither purpose changes. On success it returns the new choices and writes `ADMIN_SYSTEM_MODELS_UPDATED` to the security log.
+- `PUT /api/admin/system-models`: the body has the same shape as the response, and `null` clears that purpose; on success it returns the new choices and writes `ADMIN_SYSTEM_MODELS_UPDATED` to the security log.
+  - `422`: either key is missing, a choice lacks any of its three fields, or `reasoning_effort` is not one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+  - `400`: a connection does not exist, is not a shared connection, or does not offer the model; neither purpose changes.
 
 ```json
 {"document_summary": {"connection_id": 3, "model_name": "qwen3:8b", "reasoning_effort": "none"}, "pdf_ocr": null}
