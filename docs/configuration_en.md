@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **2026.12.0** (to upgrade from 12.0.0, see the [upgrade guide](upgrading_en.md#upgrading-from-1200-to-2026120)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **2026.12.1** (to upgrade from 2026.12.0, see the [upgrade guide](upgrading_en.md#upgrading-from-2026120-to-2026121)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -29,34 +29,35 @@
 
 - **Source**: the backend reads `backend/.env` regardless of the startup directory, and process environment variables take precedence over `.env`. Unknown keys are ignored, so removed settings left in `.env` cause no errors.
 - **Required settings have no defaults**: if any is missing, the backend stops at startup with a `Field required` error that names the missing fields.
-- **Value ranges and formats**: `CONVERSATION_HISTORY_MESSAGES ≥ 0`, `RRF_K ≥ 1`, `TOP_K`, `RERANK_TOP_K`, `FINAL_K`, and `CHUNK_SIZE` ≥ 1, `CHUNK_OVERLAP ≥ 0`, `0 ≤ RERANK_WEIGHT ≤ 1`, `0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`, and `0 ≤ RERANK_BEST_RELEVANCE_THRESHOLD ≤ 1`; `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, and `LOGIN_LOCKOUT_SECONDS` must all be ≥ 1, `OLLAMA_NUM_CTX` and `RERANKER_OPENVINO_MAX_LENGTH` must also be ≥ 1 when set, and `TOOL_SECRETS_KEY` must be a valid Fernet key; out-of-range or malformed values also stop startup.
+- **Value ranges and formats**: `CONVERSATION_HISTORY_MESSAGES ≥ 0`, `RRF_K ≥ 1`, `TOP_K`, `RERANK_TOP_K`, `FINAL_K`, and `CHUNK_SIZE` ≥ 1, `CHUNK_OVERLAP ≥ 0`, `0 ≤ RERANK_WEIGHT ≤ 1`, `0 ≤ RERANK_RELEVANCE_THRESHOLD ≤ 1`, and `0 ≤ RERANK_BEST_RELEVANCE_THRESHOLD ≤ 1`; `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_ADDRESS`, `LOGIN_FAILURE_WINDOW_SECONDS`, and `LOGIN_LOCKOUT_SECONDS` must all be ≥ 1, `OLLAMA_NUM_CTX` and `RERANKER_OPENVINO_MAX_LENGTH` must also be ≥ 1 when set, and `TOOL_SECRETS_KEY` must be a valid Fernet key, and the email settings follow the rules under [Sending email](#sending-email); out-of-range or malformed values also stop startup.
 - **Booleans**: `true` / `false`, `1` / `0`, and `yes` / `no` all work.
 - **Relative paths**: relative values of `DATA_DIR`, `UPLOAD_DIR`, `FAISS_INDEX_PATH`, `BM25_INDEX_DIR`, `METADATA_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `SENTENCE_TRANSFORMERS_HOME`, `DOMAIN_PROFILE_PATH`, `JIEBA_DICTIONARY`, `SKILLS_DIR`, and `LOG_DIR` always resolve against `backend/`. `DATABASE_URL` is not one of them: a relative SQLite path depends on the startup directory.
 - **Code default versus template value**: in the tables below, "Code default" applies when `.env` does not set the key, and "Template" is the value suggested by `backend/.env.example`; your `.env` wins whenever they differ.
 
 ## Required settings
 
-These 27 settings have no default; the backend does not start if any is missing. `ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`.
+These 28 settings have no default; the backend does not start if any is missing. `ENABLE_WEB_SEARCH=true` also requires `WEB_SEARCH_ENDPOINT`, and `EMAIL_ENABLED=true` also requires the mail server settings (see [Sending email](#sending-email)).
 
 | Variable | Template | Description |
 |---|---|---|
 | `DATABASE_URL` | `postgresql+psycopg2://askmiao_app:your_app_db_password_here@localhost:5432/chatbot` | Database connection string; see [Database](#database) |
 | `TOOL_SECRETS_KEY` | `your_tool_secrets_key_here` | Fernet key that encrypts tool credentials, validated at startup; the template value is not a valid key and must be replaced with one you generate (command below); see [Tool credential encryption](#tool-credential-encryption) |
 | `ALLOW_REGISTRATION` | `false` | Allow self-registration; see [Registration and account creation](#registration-and-account-creation) |
-| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `5` | Login failure threshold per login identifier (≥ 1); see [Login throttling](#login-throttling) |
+| `EMAIL_ENABLED` | `false` | Send letters that verify users' email addresses; see [Sending email](#sending-email) |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `5` | Threshold for login failures against one account from one source address (≥ 1); see [Login throttling](#login-throttling) |
 | `LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Login failure threshold per source address (≥ 1) |
 | `LOGIN_FAILURE_WINDOW_SECONDS` | `900` | Window in seconds for counting login failures (≥ 1) |
 | `LOGIN_LOCKOUT_SECONDS` | `900` | Seconds logins pause once a threshold is reached (≥ 1) |
-| `COOKIE_SECURE` | `false` | Whether the refresh token cookie carries the `Secure` attribute; must be `true` when serving over HTTPS |
+| `COOKIE_SECURE` | `false` | Whether the refresh token cookie and the web page preview cookie carry the `Secure` attribute; must be `true` when serving over HTTPS |
 | `HOST` | `127.0.0.1` | Bind address of `python main.py`; see [Server and runtime](#server-and-runtime) |
 | `RELOAD` | `false` | Reload on code changes; set `true` only for development |
 | `ENABLE_API_DOCS` | `false` | Serve the interactive documentation at `/docs`, `/redoc`, and `/openapi.json` |
-| `LOG_DIR` | `logs` | Directory of `app.log` and `security.log`; see [Server and runtime](#server-and-runtime) |
+| `LOG_DIR` | `logs` | Directory of `app.log`, `security.log`, and `security-admin.log`; see [Server and runtime](#server-and-runtime) |
 | `ENABLE_WEB_SEARCH` | `true` | Offer the web tools |
 | `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG search URL, required when `ENABLE_WEB_SEARCH=true` |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | Prior messages loaded as context |
 | `WEB_FETCH_ALLOWED_DOMAINS` | `*` | Domain allowlist for reading pages |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | Disable web tools after knowledge-base content was read |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | Disable web tools after internal data was read |
 | `RRF_K` | `60` | RRF fusion constant |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | Reranker probability threshold |
 | `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | No-data floor |
@@ -81,7 +82,7 @@ Chat only uses the [API connections](#api-connections) available to the account,
 
 | Variable | Code default | Template | Description |
 |---|---|---|---|
-| `LLM_TIMEOUT` | `120` | `120` | LLM call timeout in seconds: the longest wait to connect or between two pieces of data; every call reads its reply as a stream, so a model that keeps writing does not time out. Applies to chat, connection tests, document summaries, and PDF OCR; waiting for a connection-pool slot has a separate fixed 15-second limit (see [resource limits](#resource-limits)) |
+| `LLM_TIMEOUT` | `120` | `120` | LLM call timeout in seconds: the longest wait to connect or between two pieces of data; every call reads its reply as a stream, so a model that keeps writing does not time out. Applies to chat, connection tests, document summaries, and PDF OCR. It is also the limit on the total time of a connection test and of "Fetch models from API"; waiting for a connection-pool slot has a separate fixed 15-second limit (see [resource limits](#resource-limits)) |
 | `LLM_TAGS_TIMEOUT` | `10` | — | Timeout in seconds for "Fetch models from API" |
 | `OLLAMA_TEMPERATURE` | empty | `0.3` | `temperature` for every Ollama connection; the model default when unset |
 | `OLLAMA_NUM_PREDICT` | empty | `2048` | `num_predict` for every Ollama connection; the model default when unset |
@@ -91,7 +92,7 @@ Chat only uses the [API connections](#api-connections) available to the account,
 
 Each account can only chat through two kinds of connection, and the model menu groups models by connection:
 
-- **Personal connections**: created by the account itself under "Profile → My API connections"; only the owner sees and uses them.
+- **Personal connections**: created by the account itself under "Profile → My API connections"; only the owner sees and uses them. Each account can have up to 20.
 - **Shared connections**: created by an admin under "Admin → Shared API connections", granted to all accounts (including accounts that register later) or only to the checked accounts. Other accounts never see them in the model list.
 
 | Field | Description |
@@ -104,10 +105,10 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (2026.12.0) |
+| Provider | Prefilled models (2026.12.1) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
-| Anthropic | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
+| Anthropic | `claude-opus-5-6`, `claude-fable-5-2`, `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
 | Gemini | `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` |
 
 Members' personal connections may only point at addresses that resolve to the public internet: this is checked when the connection is saved, and every call goes through the SSRF check and is pinned to the approved IP (the same as custom API tools; see [ADR-0002](adr/0002-external-tools-and-outbound-safety_en.md)). Services on the internal network (such as a local Ollama or vLLM) should be set up by an admin as shared connections. Admins' personal connections and shared connections are not restricted.
@@ -170,14 +171,14 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 | `WEB_SEARCH_ENDPOINT` | none | `http://127.0.0.1:18888/search` | The `/search` URL of a self-hosted [SearXNG](https://docs.searxng.org/); `web_search` queries it with `format=json`. Required when `ENABLE_WEB_SEARCH=true`, and it must be a full `http` or `https` URL, otherwise the backend does not start. With the `deploy/` setup it is `http://searxng:8080/search`; see [SearXNG](#searxng) below |
 | `CONVERSATION_HISTORY_MESSAGES` | — (required, ≥ 0) | `6` | Prior messages loaded from the database as context (user and assistant messages combined; history always starts with a user message); `0` disables history |
 | `WEB_FETCH_ALLOWED_DOMAINS` | — (required) | `*` | Pages read by `web_fetch` and by `web_search` are limited to these domains, including subdomains, comma-separated; only an explicit `*` means unrestricted. Search results outside the allowlist still come back with their title, URL, and snippet; their pages are just not read |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `true` | Within one question, refuse `web_search` and `web_fetch` once internal data has been read: a knowledge-base tool has returned content, `read_conversation_file` has read text, or the question carries an attachment with extractable text or an image (attachments and answers from earlier questions in the history do not count). When it blocks a call in research mode, the model is asked to answer right away; subagents in agent mode keep their own record, starting from the main agent's value at that moment |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `true` | Within one question, refuse `web_search` and `web_fetch` once internal data has been read. That means: a knowledge-base tool has returned content; a custom API tool, an MCP tool, resource, or prompt, or a skill script has returned a result; `read_conversation_file` has read text, `edit_conversation_file` has been called (even if it failed), or `list_conversation_files` has listed files; or the question carries an attachment with extractable text or an image (attachments and answers from earlier questions in the history do not count). The file names and summaries in the knowledge-base catalog are given to the model with every question and do not count as reading internal data. When it blocks a call in research mode, the model is asked to answer right away; subagents in agent mode keep their own record, starting from the main agent's value at that moment |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | Placeholder title of a new conversation; replaced by the first 50 characters of the first user message, followed by `...` when the message is longer |
 
 Format rules for `WEB_FETCH_ALLOWED_DOMAINS`:
 
 - It cannot be empty; write `*` explicitly for no restriction, and `*` cannot be combined with other domains.
 - List bare domains only (lowercase letters, digits, hyphens, and dots) without `https://` or paths, for example `gov.tw,example.com`.
-- Whatever the allowlist says, `web_fetch` only reads URLs that appeared as a whole URL in the user's message or in this question's tool results (both sides normalized to httpx's form and compared exactly), and every fetch passes SSRF validation. Pages that `web_search` reads on its own pass the same allowlist and SSRF validation.
+- Whatever the allowlist says, `web_fetch` only reads URLs that appeared as a whole URL in the user's messages (attachment text included) or in the results of this question's built-in tools (both sides normalized to httpx's form and compared exactly), and every fetch passes SSRF validation. URLs that appear only in the text of pages, knowledge-base passages, search snippets, skills, or attachments can be read 20 times in total per question, and once the question has read internal data, the user has to approve each of those reads; URLs the user typed (earlier messages in the history included), search results, and the links attached to knowledge-base records do not count and are not asked about. Pages that `web_search` reads on its own pass the same allowlist and SSRF validation.
 
 ### SearXNG
 
@@ -255,7 +256,7 @@ These settings are exported to the environment before any model loads (booleans 
 | `FAISS_INDEX_PATH` | `data/faiss_index.bin` | same | FAISS vector index (`IndexIDMap2`, ids are chunk_ids) |
 | `BM25_INDEX_DIR` | `data/bm25_index` | same | Whoosh BM25 index directory (including `tokenizer_signature.json`) |
 | `METADATA_PATH` | `data/index_metadata.json` | same | Index metadata (JSON) such as the last rebuild time |
-| `MAX_FILE_SIZE_MB` | `10` | `10` | Per-file upload limit for the knowledge base (MB); also sets the upload request body limit, see [Resource limits](#resource-limits). With the Docker Compose deployment in `deploy/`, nginx accepts request bodies up to 120 MiB only, so above 11 any upload larger than 120 MiB is rejected by nginx with `413` first; see [Docker Compose deployment (deploy/.env)](#docker-compose-deployment-deployenv) |
+| `MAX_FILE_SIZE_MB` | `10` | `10` | Per-file upload limit for the knowledge base (MB); also sets the upload request body limit, see [Resource limits](#resource-limits). It limits the text extracted from a document as well, counting 1 MB as 1,048,576 characters; a longer document gets `400` for that file, except data files split into records (JSON, CSV, and so on). With the Docker Compose deployment in `deploy/`, nginx accepts uploads up to 120 MiB only, so above 11 any upload larger than 120 MiB is rejected by nginx with `413` first; see [Docker Compose deployment (deploy/.env)](#docker-compose-deployment-deployenv) |
 | `UPLOADS_WATCHER_INTERVAL` | `30` | `30` | Seconds between checks for missing uploads; a missing file is logged once and nothing is deleted |
 
 ## Database
@@ -277,7 +278,7 @@ Common `DATABASE_URL` values:
 | PostgreSQL 17 from `backend/docker-compose.yml` | `postgresql+psycopg2://<POSTGRES_APP_USER>:<POSTGRES_APP_PASSWORD>@localhost:7690/chatbot` (the container binds `127.0.0.1:7690` only) |
 | Your own PostgreSQL | `postgresql+psycopg2://<user>:<password>@<host>:5432/<database>` (a non-superuser account is recommended; see the next section) |
 
-At startup the backend creates the tables, adds and backfills missing new columns (such as `custom_api_tools.requires_approval`, `mcp_servers.requires_approval`, and `users.tokens_valid_after`), and encrypts tool credentials that older versions stored in plaintext (see [Tool credential encryption](#tool-credential-encryption)). New SQLite databases create `users`, `documents`, `rag_chunks`, and `llm_connections` with `AUTOINCREMENT`, so deleted ids are never reused; existing SQLite tables are not rewritten. `init_db.py` is a compatibility script that adds columns and indexes to older PostgreSQL databases; SQLite does not need it (SQLite does not support its `ADD COLUMN IF NOT EXISTS` statement).
+At startup the backend creates the tables, adds and backfills missing new columns (such as `custom_api_tools.requires_approval`, `mcp_servers.requires_approval`, `users.tokens_valid_after`, and `documents.index_attempts`), and encrypts tool credentials that older versions stored in plaintext (see [Tool credential encryption](#tool-credential-encryption)). Tools whose `requires_approval` has no value get one at startup: API tools with methods other than `GET`, `HEAD`, and `OPTIONS`, and every MCP server, require approval. User names and emails each get a case-insensitive unique index; when existing accounts differ only in case, the index for that column is not created and the log lists their ids, and it is added at the next start after they are renamed. Personal API connections whose owner no longer exists are deleted at startup. New SQLite databases create `users`, `conversations`, `messages`, `conversation_files`, `documents`, `rag_chunks`, `llm_connections`, and `agent_instructions` with `AUTOINCREMENT`, so deleted ids are never reused; existing SQLite tables are not rewritten. `init_db.py` is a compatibility script that adds columns and indexes to older PostgreSQL databases; SQLite does not need it (SQLite does not support its `ADD COLUMN IF NOT EXISTS` statement).
 
 ### PostgreSQL non-superuser account
 
@@ -305,39 +306,49 @@ For your own PostgreSQL, follow `backend/init-app-role.sh` as well and connect t
 
 | Variable | Code default | Template | Description |
 |---|---|---|---|
-| `ALLOW_REGISTRATION` | — (required) | `false` | Allow self-registration through `POST /api/auth/register`; with `false`, registration returns `403` and accounts are created with `scripts/create_user.py`; see [Registration and account creation](#registration-and-account-creation) |
+| `ALLOW_REGISTRATION` | — (required) | `false` | Allow self-registration; with `false`, registration returns `403` and accounts are created with `scripts/create_user.py`; see [Registration and account creation](#registration-and-account-creation) |
+| `EMAIL_ENABLED` | — (required) | `false` | Send letters that verify email addresses; with `true`, registering and changing an email address are completed only by opening the link in a letter, and `PUBLIC_URL`, `SMTP_*`, and `EMAIL_FROM` must be set; see [Sending email](#sending-email) |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | `30` | Access token lifetime in minutes |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | `7` | Refresh token lifetime in days, also the cookie `max-age` |
-| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | — (required, ≥ 1) | `5` | Once one login identifier fails this many times within the window, logins for that identifier pause; see [Login throttling](#login-throttling) |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | — (required, ≥ 1) | `5` | Once one source address fails this many times against one account within the window, logins to that account from that address pause; once the failures against one account reach 5 times this value across all addresses, logins to it pause for every address. See [Login throttling](#login-throttling) |
 | `LOGIN_MAX_FAILURES_PER_ADDRESS` | — (required, ≥ 1) | `20` | Once one source address fails this many times within the window (whatever accounts it tries), logins from that address pause |
 | `LOGIN_FAILURE_WINDOW_SECONDS` | — (required, ≥ 1) | `900` | Sliding window in seconds for counting failures |
 | `LOGIN_LOCKOUT_SECONDS` | — (required, ≥ 1) | `900` | How long logins pause, in seconds; the pause lifts automatically |
-| `COOKIE_SECURE` | — (required) | `false` | `Secure` attribute of the refresh token cookie; with `true` the browser sends the cookie over HTTPS only. Must be `true` when serving over HTTPS, and `false` is fine for local development on `http://localhost`; no longer derived from `ENVIRONMENT` |
-| `COOKIE_SAMESITE` | `lax` | — | `SameSite` attribute of the refresh token cookie |
+| `COOKIE_SECURE` | — (required) | `false` | `Secure` attribute of the refresh token cookie and of the web page preview cookie (`askmiao_file_viewer`); with `true` the browser sends these cookies over HTTPS only. Must be `true` when serving over HTTPS, and `false` is fine for local development on `http://localhost`; no longer derived from `ENVIRONMENT` |
+| `COOKIE_SAMESITE` | `lax` | — | `SameSite` attribute of the refresh token cookie. The web page preview cookie always uses `Strict`, or `None` when this value is `none` |
 
 Access and refresh tokens are always signed RS256; there is no other algorithm to choose. The RSA key pair lives in `backend/keys/jwt_private.pem` and `jwt_public.pem` and is generated on first start if missing (2048-bit, ignored by git; the private key is created with mode `0600`, and a newly created `backend/keys/` is `0700`), so the backend account must be able to write to `backend/keys/`; if the keys cannot be loaded or generated, the backend refuses to start in every `ENVIRONMENT`. When several backends serve the same users, give them the same key pair.
 
-Every request maps the access token back to the account in the database: the account must exist and be active, `is_admin` and the role come from the database rather than the token, and tokens issued before the account's `tokens_valid_after` are rejected (see [Password changes and token revocation](#password-changes-and-token-revocation)). Refresh tokens are single-use: issuing a new pair revokes the old one immediately.
+Every request maps the access token back to the account in the database: the account must exist and be active, `is_admin` and the role come from the database rather than the token, and tokens issued before the account's `tokens_valid_after` are rejected (see [Password changes and token revocation](#password-changes-and-token-revocation)). Refresh tokens are single-use: issuing a new pair revokes the old one immediately. If a token that has already been exchanged is used again more than 30 seconds later, the whole session of that sign-in ends and the user must sign in again. Signing out invalidates every token of the same session. Neither affects sign-ins on other devices.
 
 ### Login throttling
 
-Every failed `POST /api/auth/login` counts against two keys:
+Every failed `POST /api/auth/login` counts in the three counters below. Reaching the number of failures within `LOGIN_FAILURE_WINDOW_SECONDS` starts a pause of `LOGIN_LOCKOUT_SECONDS`:
 
-- **Login identifier**: the user name or email typed at login, case-insensitive and with surrounding whitespace ignored; signing in to one account by name and by email counts separately. Unknown accounts are counted too, with the same response as existing ones.
+| Counter | Failures | Logins that pause |
+|---|---|---|
+| One source address against one account | `LOGIN_MAX_FAILURES_PER_ACCOUNT` | To this account from this address; other addresses are not affected |
+| One account, total over all source addresses | 5 times `LOGIN_MAX_FAILURES_PER_ACCOUNT` | To this account from every address |
+| One source address, total over all accounts | `LOGIN_MAX_FAILURES_PER_ADDRESS` | To any account from this address |
+
+- **Account**: signing in to one account by user name and by email shares the counters. Unknown accounts are counted by the text that was typed, separately when case or whitespace differs, with the same response as existing accounts.
 - **Source address**: the connecting IP; with `FORWARDED_ALLOW_IPS` set, the client IP forwarded by the reverse proxy (see [Network access control](#network-access-control)).
+- **Password and email changes**: a wrong current password in `POST /api/auth/change-password` or `PUT /api/auth/me` counts in the same counters.
 
-Once one identifier fails `LOGIN_MAX_FAILURES_PER_ACCOUNT` times, or one address fails `LOGIN_MAX_FAILURES_PER_ADDRESS` times, within `LOGIN_FAILURE_WINDOW_SECONDS`, logins for that identifier or address pause for `LOGIN_LOCKOUT_SECONDS`. During the pause, login requests get `429` with `Retry-After` (the remaining seconds) without the password being checked, so even the right password is refused, and each one is written to the security log as `LOGIN_THROTTLED`; when the pause ends, counting starts over. A successful login clears only that identifier's failures; failures from the same address against other accounts still count. The pause affects logins only; tokens already issued keep working.
+During the pause, login, password change, and email change requests get `429` with `Retry-After` (the remaining seconds) without the password being checked, so even the right password is refused, and they are written to the security log as `LOGIN_THROTTLED`; when the pause ends, counting starts over. A successful login clears only the failures of this address against this account; both totals go down only as the window passes. Tokens already issued keep working during a pause.
 
 When users connect through a reverse proxy or the Vite dev proxy and `FORWARDED_ALLOW_IPS` is not set, they all share the proxy's address, so set the per-address threshold higher than the per-account one (the template uses `20` and `5`).
 
-The counters live in each backend process's memory: they reset when the backend restarts, and separate backend processes do not share them but count independently. The number of tracked identifiers and addresses is capped (see [Resource limits](#resource-limits)); beyond the cap, the entry with the oldest last failure is evicted together with its failures and any pause.
+The counters live in each backend process's memory: they reset when the backend restarts, and separate backend processes do not share them but count independently. The number of tracked accounts and addresses is capped (see [Resource limits](#resource-limits)); at the cap only expired entries are removed, live counts and pauses are kept, and new accounts or addresses are tracked once there is room. The totals of existing accounts are not subject to the cap.
 
 ### Registration and account creation
 
 Self-registered accounts can only use their own API connections and the shared connections granted to them, never the keys in `.env` (see [API connections](#api-connections)). All accounts still share the whole knowledge base and the enabled tools, though (custom API tools and MCP servers are called with the operator's credentials), so on deployments reachable from the public internet, open registration only once anyone who registers may use them.
 
-- `true`: anyone who can reach the API can create a regular account with `POST /api/auth/register`.
-- `false`: `POST /api/auth/register` returns `403` and writes `REGISTER_REJECTED` to the security log. The frontend checks `GET /api/auth/registration` (no login required; it returns `{"enabled": false}`), hides the sign-up link on the login page, and shows an explanation on the sign-up page.
+- `true`: anyone who can reach the API can register a regular account. With `EMAIL_ENABLED=false`, `POST /api/auth/register` creates it directly, without checking that the email address belongs to the person. With `EMAIL_ENABLED=true`, the person first receives a verification letter and then sets the user name and password from the link in it (see [Sending email](#sending-email)). Each source address may register 100 times per hour, failed attempts included; beyond that it gets `429`. Requests for verification letters are counted separately, also up to 100.
+- `false`: registration returns `403` and writes `REGISTER_REJECTED` to the security log. The frontend checks `GET /api/auth/registration` (no login required; `enabled` is `false`), hides the sign-up link on the login page, and shows an explanation on the sign-up page.
+
+User names and emails must be unique regardless of case; signing in requires the same case as when the account was created.
 
 Once the first admin exists, other accounts can be added, and their passwords reset, under "Admin → User management". The first admin (or any account when no admin can sign in) is created by running `scripts/create_user.py` in `backend/`:
 
@@ -347,6 +358,51 @@ python scripts/create_user.py --username root --email root@example.com --admin
 ```
 
 The password is typed twice interactively and never passed as a command-line argument, so it stays out of the shell history and the process list; user names, emails, and passwords follow the same rules as self-registration, and `--admin` creates an admin. The script connects to the database with the same `backend/.env` and creates the tables first if they do not exist.
+
+### Sending email
+
+This feature is optional and off in the template. When it is on, AskMiao sends letters through your mail server (SMTP) to check that users receive mail at the address they entered:
+
+- **Registration** (with `ALLOW_REGISTRATION=true`): the person enters an email address first, then sets the user name and password from the link in the letter. `POST /api/auth/register` returns `400` instead.
+- **Changing the email address**: the user enters the new address and the current password on the profile page. The change applies only after the user opens the link sent to the new address and confirms it, and the previous address gets a notice.
+
+Letters are plain text in Traditional Chinese. Links are valid for 60 minutes. A forgotten password cannot be reset by email; an admin still resets it under "Admin → User management".
+
+| Variable | Code default | Template | Description |
+|---|---|---|---|
+| `EMAIL_ENABLED` | — (required) | `false` | Turn on email |
+| `PUBLIC_URL` | empty | commented example `http://localhost:3001` | The full address users open the site at; links in letters start with it. It must be an `http` or `https` URL and may contain a path, but no user name or password, query string, fragment, or comma; a trailing `/` is removed |
+| `SMTP_HOST` | empty | commented example `smtp.example.com` | Host name of the mail server |
+| `SMTP_PORT` | empty | commented example `587` | Port of the mail server (1–65535) |
+| `SMTP_SECURITY` | empty | commented example `starttls` | How to connect: `starttls` (connect, then encrypt; usually port 587), `tls` (encrypted from the start; usually port 465), or `none` (not encrypted) |
+| `SMTP_USERNAME` | empty | commented example | Account for signing in to the mail server; leave it empty if the server needs no sign-in |
+| `SMTP_PASSWORD` | empty | commented example | Password for signing in to the mail server; leave it empty if the server needs no sign-in |
+| `EMAIL_FROM` | empty | commented example `askmiao@example.com` | The sender address; the mail server must allow this account to use it |
+
+With `EMAIL_ENABLED=true`, `PUBLIC_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, and `EMAIL_FROM` must all be set; the backend does not start if any is missing. It also refuses to start when:
+
+- Only one of `SMTP_USERNAME` and `SMTP_PASSWORD` is set.
+- `SMTP_SECURITY=none` is combined with a user name and password, because the password would be sent in clear text.
+- `PUBLIC_URL`, `SMTP_PORT`, `SMTP_SECURITY`, or `EMAIL_FROM` is malformed. This is checked with `EMAIL_ENABLED=false` too; an empty value counts as not set.
+
+`starttls` and `tls` both verify the mail server's certificate; nothing is sent when the certificate is invalid or the server does not support encryption. `none` sends letters and the links in them in clear text, so use it only when the mail server is on the same host or on a trusted internal network.
+
+With `deploy/`, put values that contain `$` or `#` in single quotes in `deploy/.env`, for example `SMTP_PASSWORD='pa$s#word'`; otherwise Docker Compose changes them.
+
+What to know before and after turning it on:
+
+- **Existing accounts** are marked as unverified and keep working as before. Users can verify their address with "寄驗證信" (send verification letter) on the profile page. Accounts created by an admin or with `scripts/create_user.py` are unverified too; when an admin changes a user's address, the change applies at once and the account becomes unverified again.
+- **Delivery**: letters are sent in the background and do not slow down requests, so a letter may not have reached the mail server yet when the page says it was sent. A failed letter is only written to the backend log and is not sent again automatically. Letters waiting to be sent are kept in memory and are lost when the backend restarts; users then have to ask for a new one.
+- **Limits**: one address gets at most 5 letters of the same kind per hour, and letters that could not be sent count too. If letters still do not arrive after the mail server is back, wait an hour or restart the backend. The other limits are under [Resource limits](#resource-limits).
+- **Turning it off**: after changing back to `false`, links that were already sent stop working at once, and registering or changing an address no longer needs verification.
+
+When the settings are in place, run this command in `backend/` to send a test letter; it prints the reason if it fails:
+
+```bash
+python scripts/send_test_email.py you@example.com
+```
+
+For the steps with `deploy/`, see [deployment guide: turn on email](deployment_en.md#6-turn-on-email-optional); if no letter arrives, see [troubleshooting](troubleshooting_en.md#accounts-sign-in-and-rate-limits).
 
 ### Password changes and token revocation
 
@@ -365,8 +421,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ```
 
 - **What is encrypted**: custom API tools' `headers` and `auth_config` and MCP servers' `env_vars`, `headers`, `oauth_config`, and `oauth_tokens` are encrypted with this key before they reach the database (stored with a `fernet:` prefix), so a leaked database or backup does not expose the credentials directly. Values stored in plaintext by older versions are encrypted automatically at backend startup; old values that are not JSON objects are cleared and must be entered again.
-- **Masking in the admin API**: tool and MCP server responses show `••••••••` in place of secret values, so saved credentials can no longer be read back through the API. Secret values are headers other than `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type`, and `User-Agent`; the `token`, `key_value`, `password`, and `client_secret` keys of `auth_config`; and every MCP server environment variable and OAuth `client_secret` (MCP OAuth tokens never appear in responses). Settings such as `key_name`, `key_in`, and `username` are shown as before. On update, the submitted value replaces the whole field, and entries still set to `••••••••` keep their stored value; with no stored value to keep, the update returns `400`.
-- **Changing or losing the key**: stored credentials cannot be decrypted with another key. The admin API marks the affected tools and MCP servers with `credentials_unreadable: true` and returns `null` for the fields it cannot decrypt; enter those credentials again. Until then, the agent's calls to those tools fail. Keep `TOOL_SECRETS_KEY` safe together with your database backups: restoring the database without the original key means re-entering every tool credential.
+- **Masking in the admin API**: tool and MCP server responses show `••••••••` in place of secret values, so saved credentials can no longer be read back through the API. Secret values are headers other than `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type`, and `User-Agent`; the `token`, `key_value`, `password`, and `client_secret` keys of `auth_config`; and every MCP server environment variable and OAuth `client_secret` (MCP OAuth tokens never appear in responses). Settings such as `key_name`, `key_in`, and `username` are shown as they are. On update, the submitted value replaces the whole field, and entries still set to `••••••••` keep their stored value; with no stored value to keep, the update returns `400`. When a custom API tool moves to a different protocol, host, or port, stored credentials are not carried over: entries still set to `••••••••` return `400`, secret values in fields that were not sent are cleared, and the credentials must be entered again. When only the OAuth2 token URL changes, entries of `auth_config` still set to `••••••••` return `400` as well.
+- **Changing or losing the key**: stored credentials cannot be decrypted with another key. The admin API marks the affected tools and MCP servers with `credentials_unreadable: true` and returns `null` for the fields it cannot decrypt; enter those credentials again. Until then, the agent's calls to those tools fail. To remove a credential that is no longer needed, leave it empty in the edit form and save; if the key was only configured wrongly, restore the original key before editing, because credentials left empty are cleared. Keep `TOOL_SECRETS_KEY` safe together with your database backups: restoring the database without the original key means re-entering every tool credential.
 
 ## Network access control
 
@@ -379,9 +435,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `FORWARDED_ALLOW_IPS` | empty | commented example `127.0.0.1` | Reverse proxy addresses whose `X-Forwarded-For` is trusted (passed to uvicorn's `forwarded_allow_ips`); when unset, uvicorn ignores proxy headers |
 
 > [!NOTE]
-> Rate limiting and the per-address count of [login throttling](#login-throttling) both use the connecting IP. Without `FORWARDED_ALLOW_IPS`, a client-supplied `X-Forwarded-For` is never trusted, so behind the Vite dev proxy or a reverse proxy every user shares the proxy's IP and therefore one quota and one login failure count.
+> Rate limiting and the per-address count of [login throttling](#login-throttling) both use the connecting IP. Without `FORWARDED_ALLOW_IPS`, a client-supplied `X-Forwarded-For` is never trusted, so behind the Vite dev proxy or a reverse proxy every user shares the proxy's IP and therefore one quota, one login failure count, and one registration count.
 >
-> Set `FORWARDED_ALLOW_IPS` to the proxy's address only when the reverse proxy in front of the backend *overwrites* `X-Forwarded-For` (for example nginx with `proxy_set_header X-Forwarded-For $remote_addr;`); rate limiting and login throttling then count real client IPs. The Vite dev proxy forwards client-supplied headers unchanged, so **never** set it for Vite, or anyone could forge their source IP to evade rate limiting and per-address login throttling. The setting only takes effect when the backend is started with `python main.py`.
+> Set `FORWARDED_ALLOW_IPS` to the proxy's address only when the reverse proxy in front of the backend *overwrites* `X-Forwarded-For` (for example nginx with `proxy_set_header X-Forwarded-For $remote_addr;`); rate limiting and login throttling then count real client IPs. The Vite dev proxy forwards client-supplied headers unchanged, so **never** set it for Vite, or anyone could forge their source IP to evade rate limiting and per-address login throttling. The setting only takes effect when the backend is started with `python main.py`. With the `deploy/` setup, `gen-env.sh` sets it to the address of the nginx in the container; when there is another reverse proxy in front, set `FRONT_PROXY_IP` as well, see [Docker Compose deployment (deploy/.env)](#docker-compose-deployment-deployenv).
 
 Rate limiting counts in each backend process's memory, and the number of tracked addresses is capped (see [Resource limits](#resource-limits)). Exceeding the rate limit always returns `429`, never a `403` that blocks the address (the IP blocklist of earlier versions, which was never populated, has been removed). Within one window (60 seconds), a client IP gets a single warning (with the path) when it is first blocked, and another when the window ends with the number of blocked requests and the count per path; every blocked request still appears in the access log (`status=429`).
 
@@ -394,10 +450,10 @@ Rate limiting counts in each backend process's memory, and the number of tracked
 | `PORT` | `8001` | `8001` | Default port (override with `--port`) |
 | `RELOAD` | — (required) | `false` | Reload on code changes; set `true` only for development (override with `--reload` or `--no-reload`) |
 | `ENABLE_API_DOCS` | — (required) | `false` | Serve the interactive documentation at `/docs`, `/redoc`, and `/openapi.json`. These pages list every endpoint and parameter, so keep `false` for public deployments; with `false`, none of the three paths is served |
-| `LOG_LEVEL` | `INFO` | `INFO` | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive); any other value stops the backend from starting. The level applies to the console and `app.log` output, so third-party packages that set their own logger to `DEBUG` (such as jieba) are limited too. `INFO` records an access entry for every `/api` request plus every model and tool call; `WARNING` keeps only warnings such as failures, timeouts, and rate limiting. Application logs go to `LOG_DIR/app.log` and security events only to `LOG_DIR/security.log` (same format, both rotate by size). `httpx` and `httpcore` are pinned to `WARNING`, so full request URLs (which may carry query-string API keys) are not logged. See [Architecture: logging and request tracing](architecture_en.md#logging-and-request-tracing) for the format and fields |
-| `LOG_DIR` | — (required) | `logs` | Log directory; a relative path resolves against `backend/` and the directory is created if missing; `app.log` and `security.log` are each opened when their first entry is written. Security events from the backend tests (pytest) always go to that test run's temporary directory, never here. Windows cannot rename a file another process has open, so give each backend running at the same time (such as a separate test backend) its own `LOG_DIR`; otherwise rotation fails once the size limit is reached and entries are lost |
+| `LOG_LEVEL` | `INFO` | `INFO` | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive); any other value stops the backend from starting. The level applies to the console and `app.log` output, so third-party packages that set their own logger to `DEBUG` (such as jieba) are limited too. `INFO` records an access entry for every `/api` request plus every model and tool call; `WARNING` keeps only warnings such as failures, timeouts, and rate limiting. Application logs go to `LOG_DIR/app.log`. Security events are not affected by this level: admin operations go to `LOG_DIR/security-admin.log` and all others to `LOG_DIR/security.log` (the three files share one format, and each rotates by size). `httpx`, `httpcore`, `httpx2`, and `httpcore2` are pinned to `WARNING`, so full request URLs (which may carry query-string API keys) are not logged. See [Architecture: logging and request tracing](architecture_en.md#logging-and-request-tracing) for the format and fields |
+| `LOG_DIR` | — (required) | `logs` | Log directory; a relative path resolves against `backend/` and the directory is created if missing; `app.log`, `security.log`, and `security-admin.log` are each opened when their first entry is written. When a security log cannot be written, its events go to the console and `app.log` instead, and `security_log` in `GET /health` changes from `ok` to `failing` (the status code stays `200`). Security events from the backend tests (pytest) always go to that test run's temporary directory, never here. Windows cannot rename a file another process has open, so give each backend running at the same time (such as a separate test backend) its own `LOG_DIR`; otherwise rotation fails once the size limit is reached and entries are lost |
 
-`HOST`, `PORT`, `RELOAD`, and `FORWARDED_ALLOW_IPS` apply only when the backend is started with `python main.py`; started any other way (for example by running `uvicorn main:app` directly), they are not applied, although `HOST` and `RELOAD` are still required. The uvicorn server started by `python main.py` processes proxy headers (`proxy_headers`) only when `FORWARDED_ALLOW_IPS` is set; see [Network access control](#network-access-control).
+`HOST`, `PORT`, `RELOAD`, and `FORWARDED_ALLOW_IPS` apply only when the backend is started with `python main.py`; started any other way (for example by running `uvicorn main:app` directly), they are not applied, although `HOST` and `RELOAD` are still required. The uvicorn server started by `python main.py` processes proxy headers (`proxy_headers`) only when `FORWARDED_ALLOW_IPS` is set; see [Network access control](#network-access-control). When it shuts down, requests in progress get at most 5 more seconds (`SHUTDOWN_GRACE_SECONDS`) before they are cancelled, and an answer that is not finished is not saved.
 
 ### Docker Compose deployment (deploy/.env)
 
@@ -411,10 +467,11 @@ With `deploy/docker-compose.yml`, both the compose variables and the backend con
 | `WEB_PORT` | Host port mapped to port 80 of the `web` (nginx) container |
 | `WEB_CONTAINER_IP` | Fixed IP of the `web` container on the compose network |
 | `NETWORK_SUBNET` | Subnet of the compose network `askmiao-net`; pick a range that does not overlap the company network, a VPN, or other Docker networks on the host |
+| `FRONT_PROXY_IP` | Source address the reverse proxy in front uses to connect to the `web` container. When set, nginx trusts the `X-Forwarded-For` and `X-Forwarded-Proto` headers from this address, so that proxy must overwrite both. Leave it empty when no reverse proxy is in front, but keep the line (`FRONT_PROXY_IP=`); see [Serving over HTTPS](deployment_en.md#serving-over-https) |
 | `SEARXNG_SECRET` | Secret key of the `searxng` container; see [SearXNG](#searxng) |
 | `BACKEND_MEMORY_LIMIT` | Memory limit of the backend container, for example `6g`; see the [deployment guide](deployment_en.md#2-generate-deployenv) for how to size it |
 
-`deploy/gen-env.sh` generates the file: `PUBLIC_ORIGIN`, `WEB_PORT`, `NETWORK_SUBNET`, `WEB_CONTAINER_IP`, and `BACKEND_MEMORY_LIMIT` must be given as environment variables, and the script refuses to overwrite an existing `deploy/.env`. It copies `backend/.env.example` and appends these values at the end:
+`deploy/gen-env.sh` generates the file: `PUBLIC_ORIGIN`, `WEB_PORT`, `NETWORK_SUBNET`, `WEB_CONTAINER_IP`, and `BACKEND_MEMORY_LIMIT` must be given as environment variables, plus `FRONT_PROXY_IP` when `PUBLIC_ORIGIN` starts with `https://`, and the script refuses to overwrite an existing `deploy/.env`. It copies `backend/.env.example` and appends these values at the end:
 
 | Variable | Value written |
 |---|---|
@@ -427,10 +484,12 @@ With `deploy/docker-compose.yml`, both the compose variables and the backend con
 | `WEB_SEARCH_ENDPOINT` | `http://searxng:8080/search` |
 | `SEARXNG_SECRET` | 64 randomly generated hexadecimal characters |
 | `ALLOWED_ORIGINS` | `PUBLIC_ORIGIN` |
-| `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`; the nginx in the container overwrites the header with `X-Forwarded-For: $remote_addr`, so rate limiting and login throttling count real client IPs |
+| `PUBLIC_URL` | `PUBLIC_ORIGIN`; used only with `EMAIL_ENABLED=true`, see [Sending email](#sending-email) |
+| `FORWARDED_ALLOW_IPS` | `WEB_CONTAINER_IP`; the nginx in the container overwrites the header with `X-Forwarded-For: $remote_addr`, so rate limiting and login throttling count real client IPs; with another reverse proxy in front, this requires `FRONT_PROXY_IP` |
+| `FRONT_PROXY_IP` | The value given, or empty |
 | `WEB_PORT`, `WEB_CONTAINER_IP`, `NETWORK_SUBNET`, `BACKEND_MEMORY_LIMIT` | The values given |
 
-The nginx in the container accepts request bodies up to 120 MiB only (`client_max_body_size 120m` in `deploy/nginx.conf`). With `MAX_FILE_SIZE_MB` above 11, the backend's document upload body limit (see [Resource limits](#resource-limits)) exceeds 120 MiB, and uploads larger than 120 MiB are rejected by nginx with `413` first.
+The nginx in the container (`deploy/nginx.conf`) accepts request bodies up to 120 MiB only on the four paths that send messages, upload documents, and upload skills, and passes them on to the backend as they arrive; every other path accepts 1 MiB, and larger bodies get the same `413` as from the backend. With `MAX_FILE_SIZE_MB` above 11, the backend's document upload body limit (see [Resource limits](#resource-limits)) exceeds 120 MiB, and uploads larger than 120 MiB are rejected by nginx with `413` first.
 
 ## Resource limits
 
@@ -440,18 +499,23 @@ The limits below protect a single backend process and the operator's paid usage.
 
 | Constant | Value | Description |
 |---|---|---|
-| `MAX_REQUEST_BODY_BYTES` | 1 MiB | Body limit for general API requests and for every request without a valid access token; larger bodies get `413`. An oversized `Content-Length` is rejected up front, and chunked bodies are counted as they arrive |
-| `MAX_CHAT_REQUEST_BODY_BYTES` | about 27.7 MiB | Body limit of `POST /api/chat/send` (20 MiB of attachments inflated 4/3 by base64, plus 1 MiB); applies only with a validly signed access token, otherwise the limit stays 1 MiB |
-| Document upload body limit | `MAX_FILES_PER_UPLOAD` × `MAX_FILE_SIZE_MB` MiB + 1 MiB | Body limit of `POST /api/documents/upload` (101 MiB with the template's `MAX_FILE_SIZE_MB=10`); raised only when the access token is validly signed and its `is_admin` claim is `true`, otherwise the limit stays 1 MiB. With the deployment in `deploy/`, nginx also caps bodies at 120 MiB, which wins when `MAX_FILE_SIZE_MB` is above 11 |
+| `MAX_REQUEST_BODY_BYTES` | 1 MiB | Body limit for general API requests; larger bodies get `413`. An oversized `Content-Length` is rejected up front, and chunked bodies are counted as they arrive. `POST /api/chat/send`, `/api/documents/upload`, `/api/skills/upload`, and `/api/skills/upload-folder` have larger limits of their own, and check the account's current state in the database before reading the body: without a valid sign-in they return `401`, and the last three return `403` to non-admins |
+| `MAX_CHAT_REQUEST_BODY_BYTES` | about 27.7 MiB | Body limit of `POST /api/chat/send` (20 MiB of attachments inflated 4/3 by base64, plus 1 MiB) |
+| Document upload body limit | `MAX_FILES_PER_UPLOAD` × `MAX_FILE_SIZE_MB` MiB + 1 MiB | Body limit of `POST /api/documents/upload` (101 MiB with the template's `MAX_FILE_SIZE_MB=10`). With the deployment in `deploy/`, nginx also caps bodies at 120 MiB, which wins when `MAX_FILE_SIZE_MB` is above 11 |
 | `MAX_FILES_PER_UPLOAD` | 10 | Files per upload |
-| `MAX_FILENAME_BYTES` | 255 bytes | Length of an uploaded file name in UTF-8 (the Linux file-system limit); a longer name gets `400` for that file |
+| `LARGE_BODY_GRACE_SECONDS`, `LARGE_BODY_MIN_BYTES_PER_SECOND` | 60 seconds, 32 KiB per second | Time allowed to send the whole body on the four paths above: 60 seconds plus 1 second for every 32 KiB of `Content-Length` (without `Content-Length`, of that path's body limit), for example about 16 minutes for 27.7 MiB; past it the request gets `408` |
+| `MAX_HELD_CHAT_BODY_BYTES_PER_USER`, `MAX_HELD_CHAT_BODY_BYTES` | 64 MiB, 512 MiB | Memory held by the bodies of `POST /api/chat/send` requests in progress, in total per user and for the whole process; estimated as the body size plus 128 bytes (`JSON_ITEM_BYTES`) for every `,`, `[`, and `{`, and released when the response ends. Beyond it, requests get `429` with `Retry-After: 5`; a single request above 64 MiB gets `413`. Requests estimated at less than 1 MiB are not subject to the process-wide limit. When the process-wide limit is used up, the bodies and the copies made while handling them take an estimated 0.7 GiB (all attachments are documents) to 1.7 GiB (all are images) in total, parsing processes not included; allow for it in `BACKEND_MEMORY_LIMIT` |
+| `MAX_REPORTED_VALIDATION_ERRORS`, `MAX_VALIDATION_MESSAGE_CHARS` | 20 errors, 500 characters | Errors listed at most in a `422` response, and the length of the text in each `loc` and `msg`; the rest is cut |
+| `MAX_FILENAME_BYTES` | 255 bytes | Length of a file name in UTF-8 (the Linux file-system limit). A longer name in a knowledge-base upload gets `400` for that file; names of chat attachments and conversation files are cut, keeping the extension. The tool parameters `target_document` and `author` also take at most 255 characters |
 | `MAX_CHAT_MESSAGE_CHARS` | 20,000 characters | Length of one chat message; longer messages get `422` |
 | `MAX_CHAT_ATTACHMENTS` | 5 | Attachments per message |
 | `MAX_CHAT_ATTACHMENT_BYTES` | 15 MiB | Decoded size of one attachment; an attachment's `data_url` must be a base64 `data:` URL, and remote URLs are rejected |
 | `MAX_CHAT_ATTACHMENTS_TOTAL_BYTES` | 20 MiB | Decoded size of all attachments in one message |
 | `MAX_ATTACHMENT_TEXT_CHARS` | 50,000 characters | Text per attachment placed into the model context (the rest is truncated), and the length limit of an attachment's `content` field in the request and of the attachment text saved back to the database |
-| `MAX_USER_ATTACHMENT_STORAGE_BYTES` | 200 MiB | Attachment and conversation file storage per user in the database (the length of the user's messages' `context_used` plus the size of their conversation files); beyond it, sending a message returns `413` and the research assistant can no longer create files. Nothing is purged automatically; deleting conversation files or conversations with attachments frees the space |
+| `MAX_USER_ATTACHMENT_STORAGE_BYTES` | 200 MiB | Conversation data stored per user in the database: the content of all messages and answers, research steps, and attachment text, plus the size of the conversation files (PostgreSQL counts bytes; SQLite counts text in characters). Beyond it, sending a message returns `413` and the research assistant can no longer create files, but an answer already started is still saved. Nothing is purged automatically; deleting conversations or conversation files frees the space |
 | `MAX_CONCURRENT_CHAT_STREAMS_PER_USER` | 2 | Answers one user may have being generated at once; more get `429`. A slot is freed when the answer ends or is stopped, not when the client disconnects |
+| `MAX_GENERATION_FOLLOWERS` | 10 | Simultaneous connections that rejoin one answer being generated (`GET /api/chat/conversations/{conversation_id}/generation`); more get `429` |
+| `ACCESS_RECHECK_SECONDS` | 3 seconds | How often the account and the API connection are checked again while an answer is being generated. If the account is disabled or deleted or its password changes, or the connection or model is no longer available to it, the answer stops and is not saved; when an admin becomes a regular user, their answers on a personal connection stop too |
 | `MAX_LISTED_CONVERSATIONS` (`services/chat_service.py`) | 200 | `GET /api/chat/conversations` lists only the 200 most recently updated conversations |
 | `MAX_CONVERSATION_MESSAGES` (`services/chat_service.py`) | 500 | Messages returned at most by one call to `GET /api/chat/conversations/{conversation_id}/messages` (the cap on `limit`) |
 | `MAX_HISTORY_ATTACHMENT_CHARS` (`services/chat_service.py`) | 50,000 characters | Total attachment text from earlier user messages carried in the history, counted from the newest message back; equal to `MAX_ATTACHMENT_TEXT_CHARS` |
@@ -472,15 +536,17 @@ The limits below protect a single backend process and the operator's paid usage.
 | `FILE_PREVIEW_TEXT_CHARS` | 200,000 characters | Length of Markdown and text files shown in a file preview |
 | `FILE_PREVIEW_ITEMS` | 5,000 | Blocks in a Word preview, and text and table items in a presentation preview |
 | `FILE_PREVIEW_SHEET_ROWS`, `FILE_PREVIEW_SHEET_COLUMNS` | 500 rows, 50 columns | Size of previewed spreadsheets, CSV files, and tables inside documents |
+| `FILE_PREVIEW_SHEETS`, `FILE_PREVIEW_CELLS`, `FILE_PREVIEW_TOTAL_CHARS` | 100 sheets, 100,000 cells, 5,000,000 characters | Sheets in a spreadsheet preview, and the total table cells and total text in one Word, presentation, spreadsheet, or CSV preview; anything beyond is not shown. Every sheet except the last uses at most half of what is left |
 | `FILE_PREVIEW_PAGE_DPI`, `FILE_PREVIEW_PAGE_MAX_PIXELS` | 120 dpi, 2,000 pixels | Resolution at which each PDF page is rendered as an image for preview, and the cap on the image's longest side |
 | `FILE_PREVIEW_PDF_CACHE_ENTRIES` | 2 | PDF conversation files kept in memory for preview, so rendering page by page does not reread the whole file from the database for every page (about 2 × 15 MiB at most) |
-| `FILE_VIEW_TOKEN_SECONDS` | 300 seconds | Lifetime of the preview token for web page files |
+| `FILE_VIEW_TOKEN_SECONDS` | 300 seconds | Lifetime of the preview token for web page files. The token is also bound to the HttpOnly cookie `askmiao_file_viewer` set along with it, so it opens only in the same browser and, over HTTPS or on localhost, only in an iframe |
 
 **Tools and outbound requests**
 
 | Constant | Value | Description |
 |---|---|---|
 | `MAX_TOOL_RESULT_CHARS` | 20,000 characters | Each tool call's result is truncated to this length before it enters the model context |
+| `MAX_TOOL_CALLS_PER_ANSWER`, `MAX_TOOL_CALL_CHARS_PER_ANSWER` | 1,000 calls, 4,000,000 characters | Tool calls the model may request per question, and the combined length of the model replies that contain tool calls, subagents included; past either, no more tools run and the model is asked to answer directly |
 | `MAX_AGENT_TURNS` | 30 | Model calls allowed in agent mode before the model is asked to report its progress |
 | `MAX_RESEARCH_KNOWLEDGE_SEARCHES`, `MAX_RESEARCH_WEB_SEARCHES`, `MAX_RESEARCH_TURNS` | 6 searches, 4 searches, 12 calls | Knowledge-base searches, web searches, and model calls allowed per question in research mode; once any of them is used up, the model is asked to answer from what it has. A repeated web search returns the earlier results but still counts |
 | `MAX_AGENT_KNOWLEDGE_SEARCHES`, `MAX_AGENT_KNOWLEDGE_MISSES` | 12 calls, 8 misses | In agent mode, per question (the main agent and each subagent count separately): the most knowledge-base tool calls allowed, and after how many empty `search_knowledge_base` results the knowledge base is closed. Only knowledge-base searches stop; other tools keep working. See [Agent and tools](agent_en.md) |
@@ -492,6 +558,7 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_QUESTION_OPTION_CHARS` | 60 characters | Length of each option |
 | `MAX_QUESTION_ANSWER_CHARS` | 2,000 characters | Length of the user's answer |
 | `MAX_STEP_NOTE_CHARS` | 300 characters | Length of a research step's progress note; longer notes are cut |
+| `MAX_STEP_ARGUMENT_CHARS`, `MAX_STEP_ARGUMENTS` | 8,000 characters, 50 | Combined length of the tool arguments in a research step's record; beyond it only the first 50 arguments are listed, each shortened. The approval card and the tool still get the full arguments |
 | `FILE_CHECK_ITEMS` | 20 | Headings, sheets, or slide titles listed in a file structure check |
 | `MAX_AGENT_INSTRUCTIONS_CHARS` | 4,000 characters | Length of the organization instructions and of each account's personal instructions |
 | `MAX_SUBAGENT_TASKS` | 3 | Tasks per `delegate_research` call, which is also the number of subagents running at once |
@@ -502,21 +569,30 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_OPENAPI_SCHEMA_REFS` | 200 | `$ref`s expanded at most per parameter or request body schema when an OpenAPI spec is parsed; references past this count and cyclic references are replaced by an object schema holding only a description |
 | `MAX_OPENAPI_SCHEMA_DEPTH` | 32 | Nesting depth expanded per parameter or request body schema when an OpenAPI spec is parsed (each step into `$ref`, `properties`, `items`, `allOf`, and so on counts as one level); anything deeper is replaced by an object schema holding only a description |
 | `MAX_OPENAPI_DOCUMENT_BYTES` | 10 MiB | Size of each document on import: the spec (including Arazzo), Overlays, the spec an Overlay points to, Arazzo `sourceDescriptions`, and external reference documents, whether pasted or fetched from a URL |
-| `MAX_OPENAPI_EXTERNAL_DOCUMENTS`, `MAX_OPENAPI_TOTAL_BYTES` | 20 documents, 30 MiB | External reference documents downloaded at most while resolving external `$ref`s, and the combined size of the spec and its external documents; past either, the remaining documents are not loaded and are listed in the warnings |
+| `MAX_OPENAPI_EXTERNAL_DOCUMENTS`, `MAX_OPENAPI_TOTAL_BYTES` | 20 documents, 30 MiB | External reference documents downloaded at most while resolving external `$ref`s, and the combined size of the spec and its external documents; past either, the remaining documents are not loaded and are listed in the warnings. Arazzo `sourceDescriptions` are also limited to 20, and the content added by Overlays to 30 MiB in total; more return `400` |
 | `OPENAPI_FETCH_TIMEOUT_SECONDS`, `OPENAPI_FETCH_MAX_REDIRECTS` | 15 seconds, 5 | Timeout and redirect count for fetching those documents from a URL; every hop passes SSRF validation again |
-| `MAX_OVERLAY_ACTIONS` (`services/openapi_overlay.py`) | 500 | `actions` in one Overlay; more return `400` |
+| `OPENAPI_PARSE_LIMITS` | 120 seconds, 1 GiB, 128 MiB | Time, memory, and result size for parsing each spec in a separate process; a spec past any of them cannot be imported |
+| `MAX_OPENAPI_OPERATIONS`, `MAX_OPENAPI_EXPANDED_CHARS`, `MAX_OPENAPI_URI_CHARS` | 5,000 operations, 134,217,728 characters, 2,048 characters | Operations in one spec, its combined length once references are expanded (for each Arazzo source, this value divided by the number of `sourceDescriptions`), and the length of `$id`, `$self`, `$ref`, and server URLs; a spec past any of them cannot be imported, while an Arazzo source is not loaded and is listed in the warnings |
+| `MAX_OPENAPI_WARNINGS` | 100 | Warnings listed at most in an import result; the rest are only counted |
+| `MAX_OVERLAY_ACTIONS` (`services/openapi_overlay.py`), `MAX_OVERLAY_WORK` | 500, 20,000,000 steps | `actions` in one Overlay, and the JSONPath work of all Overlays in one import; more return `400` |
 | `MAX_JSONPATH_CHARS`, `MAX_JSONPATH_NODES` (`services/jsonpath.py`) | 2,000 characters, 100,000 nodes | Length of a JSONPath expression in Overlays and Arazzo workflows, and nodes visited by one query; past either, the query fails |
+| `MAX_ARAZZO_WORKFLOWS`, `MAX_ARAZZO_STEPS` | 200, 1,000 | Workflows in one Arazzo document and their steps in total; more return `400` on import |
+| `MAX_ARAZZO_VALUE_CHARS`, `MAX_ARAZZO_WORK` | 33,554,432 characters, 10,000,000 steps | Combined length of the data processed in one call to an Arazzo workflow tool, and the work spent on its conditions and selectors; past either, the call fails. Checking the regex conditions of a document on import has the same step limit; more returns `400` |
 | `MAX_ARAZZO_STEP_RUNS`, `MAX_ARAZZO_WORKFLOW_SECONDS` | 50 runs, 300 seconds | Total steps run (including `retry`, `goto`, and nested workflows) and total time for one call to an Arazzo workflow tool; past either the call fails, so `goto` or `retry` cannot loop forever |
 | `MAX_ARAZZO_RETRY_AFTER_SECONDS` | 30 seconds | Longest wait per `retry` action (`retryAfter`, or a `Retry-After` in seconds from the response), also bounded by the time left |
 | `MAX_ARAZZO_NESTED_WORKFLOWS` | 5 levels | Nesting depth of workflows calling other workflows through `dependsOn` or a step's or action's `workflowId` |
-| `MAX_REGEX_CONTEXT_CHARS` (`services/arazzo.py`) | 20,000 characters | Arazzo `successCriteria` regex conditions match only this many leading characters of the content |
-| `MAX_KB_CATALOG_CHARS` | 4,000 characters | Length of the document catalog (file names and summaries) in the `search_knowledge_base` tool description; it is sent on every model call, so past this length only the first documents are listed and the rest are counted |
+| `MAX_REGEX_CONTEXT_CHARS` (`services/arazzo.py`), `MAX_REGEX_CHARS`, `MAX_REGEX_STATES` | 20,000 characters, 1,000 characters, 2,000 | Arazzo `successCriteria` regex conditions match only the first 20,000 characters of the content; a pattern that is longer than 1,000 characters or expands to more than 2,000 states fails the workflow. The pattern limits also apply to `match()` and `search()` in JSONPath |
+| `MAX_KB_CATALOG_CHARS`, `MAX_KB_CATALOG_SUMMARY_CHARS` | 4,000 characters, 800 characters | Length of the document catalog (file names and summaries) in the `search_knowledge_base` tool description, and of each summary in it after escaping; the catalog is sent on every model call, so past its length only the first documents are listed and the rest are counted |
+| `MAX_SEARCH_QUERY_CHARS`, `MAX_QUERY_DATES` | 500 characters, 31 | Length of `query` in `search_knowledge_base`, `web_search`, and `web_fetch`, with the rest cut; and how many different dates one knowledge-base query matches, with the rest ignored |
+| `MAX_FILTER_KEYWORD_CHARS`, `MAX_FILTER_KEYWORDS`, `MAX_WEB_URL_CHARS` | 1,000 characters, 50, 8,192 characters | Length of `keyword` in `filter_and_count_records` and the number of keywords in it, and the length of `url` in `web_fetch`; past any of them the tool returns an error |
 | `MAX_MCP_CATALOG_CHARS` | 8,000 characters | Length of the MCP resource or prompt list in the `read_mcp_resource` and `get_mcp_prompt` tool descriptions (each tool separately); servers that do not fit are left out with a warning in the log |
 | `MAX_TEXT_CLEANUP_CHARS` | 2,000,000 characters | HTML is truncated to this length before text is extracted from a page |
 | `WEB_SEARCH_TIMEOUT_SECONDS`, `MAX_WEB_SEARCH_RESULTS` | 15 seconds, 10 results | Timeout for calls to SearXNG; a larger `max_results` on `web_search` is clamped to 10 |
 | `WEB_SEARCH_READ_PAGES`, `WEB_SEARCH_READ_DEADLINE_SECONDS`, `WEB_SEARCH_PAGE_PASSAGE_CHARS` | 3 pages, 5 seconds, 1,000 characters | `web_search` reads the pages of the first 3 results inside the allowlist at the same time; pages not read within 5 seconds are skipped and the results come back anyway; the relevant passages attached to each page total at most 1,000 characters |
 | `WEB_PASSAGE_CHARS`, `MAX_WEB_PAGE_PASSAGE_CHARS` | 500 characters, 30,000 characters | Length of the passages a page's text is cut into (short neighboring blocks are joined, long blocks are split), and how much of the start of each page's text is used to pick passages; tokenizing and ranking are not covered by `WEB_SEARCH_READ_DEADLINE_SECONDS`, and take about 0.3 seconds for 30,000 characters and 1.1 seconds for 100,000 |
 | `WEB_FETCH_TIMEOUT_SECONDS`, `WEB_FETCH_MAX_REDIRECTS`, `WEB_FETCH_MAX_BYTES`, `WEB_FETCH_MAX_CHARS` | 12 seconds, 5, 5 MiB, 3,500 characters | Timeout, redirect count (every hop passes SSRF validation again and is checked against `WEB_FETCH_ALLOWED_DOMAINS`), and response size for reading a page; pages that `web_search` reads on its own must be `text/html`, `application/xhtml+xml`, or `text/plain`, while `web_fetch` also accepts other `text/*`, JSON, XML, and responses without a content type; PDFs and other binary content return an error. `web_fetch` returns at most 3,500 characters of text |
+| `MAX_LINKED_PAGE_FETCHES`, `MAX_WEB_TITLE_CHARS` | 20 times, 200 characters | How often per question `web_fetch` may read URLs that appear only in the text of pages, knowledge-base passages, search snippets, skills, or attachments, repeated reads included and the main agent and subagents counted together; and the length of web page titles, with the rest cut |
+| `MAX_OUTBOUND_FETCH_SECONDS`, `MAX_INFLATED_CHUNK_BYTES` | 60 seconds, 64 KiB | Total time for one URL, redirects included, when reading a page or fetching a spec; and how much of a compressed response is decompressed at a time, with the decompressed content counting toward the size limits. Only gzip and deflate are accepted |
 | `MAX_DATE_RANGE_CHARS`, `MAX_TARGET_DATES`, `MAX_FILTER_RANGE_DAYS`, `MAX_FILTER_RECORDS` (`rag/tools.py`) | 200 characters, 31, 31 days, 50 records | Length of `filter_and_count_records`' `date_range`, the number of dates or months it may expand to (each matched in several Gregorian and ROC-year spellings), the most days a date range is expanded to one by one (use months for longer ranges), and the records returned (a larger `limit` is clamped to 50) |
 | `MAX_API_TOOL_RESPONSE_BYTES` (`api/api_tools.py`) | 1 MiB | Response body limit of custom API tools; reading stops and the call returns `502` |
 | `MAX_API_TOOL_TEXT_CHARS` (`api/api_tools.py`) | 4,000 characters | Text returned to the model when a custom API tool's response is not JSON (its `Content-Type` lacks `application/json`, or the content does not parse) |
@@ -529,19 +605,24 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_CONCURRENT_STDIO_PROCESSES` (`services/mcp_service.py`) | 4 | `stdio` MCP subprocesses alive at once; waiting for a free slot is bounded by the server's `timeout` setting, after which the call fails |
 | `MCP_DISCOVER_PROBE_TIMEOUT_SECONDS` (`services/mcp_service.py`) | 5 seconds | How long connecting waits for `server/discover` to negotiate the newer protocol (never longer than the server's `timeout`); on timeout the legacy `initialize` is used |
 | `MAX_MCP_ERROR_BODY_BYTES` (`services/mcp_service.py`) | 64 KiB | When an HTTP MCP response is not `200`, the body is read up to this size to extract a JSON-RPC error; larger bodies are not parsed |
-| `MAX_MCP_TOOL_PAGES` (`services/mcp_service.py`) | 50 pages | Pages read through `nextCursor` for `tools/list`, `resources/list`, and `prompts/list`; more pages fail the listing |
+| `MAX_MCP_TOOL_PAGES` (`services/mcp_service.py`), `MAX_MCP_LIST_CHARS`, `MAX_MCP_LIST_SECONDS` | 50 pages, 4,194,304 characters, 300 seconds | Pages read through `nextCursor`, combined length, and total time for each of `tools/list`, `resources/list`, and `prompts/list`; past any of them the listing fails |
+| `MAX_MCP_TOOLS`, `MAX_MCP_TOOL_CHARS`, `MAX_MCP_SERVER_TOOLS_CHARS` | 128 tools, 32,000 characters, 1,048,576 characters | Tools per MCP server, the length of one tool definition, and the combined length of a server's tool definitions; tools beyond them are not stored, and the discovery message gives the number skipped |
+| `MAX_TOOL_SCHEMA_EXPANDED_CHARS`, `MAX_MCP_SERVER_EXPANDED_CHARS` | 1,048,576 characters, 8,388,608 characters | Length of MCP tool parameter definitions once `$ref`s are expanded, for one tool and for one server in total; tools beyond them are skipped as well |
+| `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 characters | Combined length of the tool definitions given to the model from all enabled MCP servers; tools that do not fit are left out with a warning in the log. A single tool whose expanded parameter definition already exceeds this value is skipped at discovery |
 | `MAX_MCP_CATALOG_ITEMS`, `MAX_MCP_URI_CHARS`, `MAX_MCP_CATALOG_DESCRIPTION_CHARS` (`services/mcp_service.py`) | 200 items, 2,048 characters, 500 characters | Only the first 200 resources and the first 200 prompts of each server are kept; resources with a URI longer than 2,048 characters are skipped; descriptions of resources, prompts, and prompt arguments are cut to 500 characters |
 | `AUTHORIZATION_STATE_TTL_SECONDS`, `MAX_PENDING_AUTHORIZATIONS` (`services/mcp_oauth.py`) | 600 seconds, 1,000 | Time allowed between starting an MCP OAuth authorization and its callback, and pending authorizations kept in the process at once (when full, the oldest is evicted first) |
-| `PROBE_TIMEOUT_SECONDS` (`services/mcp_oauth.py`) | 15 seconds | Timeout for probing the MCP server's `WWW-Authenticate` when an MCP OAuth authorization starts |
+| `PROBE_TIMEOUT_SECONDS` (`services/mcp_oauth.py`), `MAX_MCP_AUTH_CHALLENGE_CHARS` | 15 seconds, 4,096 characters | Timeout for probing the MCP server's `WWW-Authenticate` when an MCP OAuth authorization starts, and the length of that header; a longer one is ignored entirely |
 | `APPROVAL_TIMEOUT_SECONDS` (`rag/tool_approval.py`) | 300 seconds | How long a tool call waits for the user's approval; a timeout counts as a denial |
-| `DNS_RESOLVE_TIMEOUT_SECONDS`, `DNS_RESOLVER_MAX_WORKERS` (`core/ssrf_protection.py`) | 5 seconds; 8 and 4 threads | SSRF validation resolves DNS in two dedicated thread pools: 8 threads for user-supplied URLs from `web_fetch` (`DnsPool.USER_URL`) and 4 for custom API tools, HTTP MCP, and OpenAPI spec URLs (`DnsPool.CONFIGURED_ENDPOINT`), so slow domains that fill the first pool do not affect the second; a timeout counts as unresolvable |
+| `DNS_RESOLVE_TIMEOUT_SECONDS`, `DNS_RESOLVER_MAX_WORKERS` (`core/ssrf_protection.py`), `MAX_DNS_LOOKUPS_PER_USER` | 5 seconds; 32, 32, and 4 threads; 4 | SSRF validation resolves DNS in three dedicated thread pools that do not affect each other: 32 threads for URLs read by `web_fetch` and `web_search` (`DnsPool.USER_URL`), 32 for non-admins' personal API connections (`DnsPool.PERSONAL_LLM`), and 4 for endpoints configured by an admin (custom API tools, HTTP MCP, OAuth, and OpenAPI spec URLs; `DnsPool.CONFIGURED_ENDPOINT`). In each of the first two pools a user can have 4 lookups at once, and waiting for a slot counts toward the 5 seconds; a timeout counts as unresolvable |
 | `LLM_POOL_ACQUIRE_TIMEOUT_SECONDS` (`core/llm_client.py`) | 15 seconds | Limit for waiting on an LLM connection pool slot, separate from `LLM_TIMEOUT`, so a saturated pool fails fast |
-| `LLM_KEEPALIVE_EXPIRY_SECONDS` (`core/llm_client.py`) | 2 seconds | How long idle LLM connections stay in the pool; it must be shorter than the model server's keep-alive (5 seconds by default on uvicorn servers such as vLLM), or a request may go out on a connection the server is closing |
+| `LLM_KEEPALIVE_EXPIRY_SECONDS` (`core/llm_client.py`) | 2 seconds | How long idle LLM connections stay in the pool; it must be shorter than the model server's keep-alive (5 seconds by default on uvicorn servers such as vLLM), or a request may go out on a connection the server is closing. Non-admins' personal connections are not reused; every call opens a new one |
 | `MAX_DISCOVERED_MODELS` | 500 | Models returned by "Fetch models from API": the first 500 after sorting by name |
+| `MAX_PERSONAL_LLM_CONNECTIONS`, `MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER` | 20, 2 | Personal API connections per account, with `400` when creating more; and connection tests and "Fetch models from API" requests one user may have running at once, with `429` for more |
 | `VLLM_MODEL_LENGTH_CACHE_SECONDS` | 300 | Seconds a vLLM model's context length is cached before `/models` is read again |
-| `MAX_REPLY_TEXT_CHARS`, `MAX_TOOL_CALLS_PER_REPLY` | 2,000,000 characters, 128 | Text length and tool calls in one model reply, for every connection; past either, the call fails |
+| `MAX_REPLY_TEXT_CHARS`, `MAX_TOOL_CALLS_PER_REPLY` | 2,000,000 characters, 128 | Combined length of the text, thinking, and tool call arguments in one model reply, and its number of tool calls, for every connection; past either, the call fails |
+| `MAX_REPLY_EXTRA_CHARS`, `MAX_REPLY_EXTRA_FIELDS` | 2,000,000 characters, 10,000 | Combined length of everything else in one reply, and how many such fields one streamed record in Chat Completions format may change, for every connection; past either, the call fails |
 | `MAX_PERSONAL_LLM_RESPONSE_BYTES`, `MAX_PERSONAL_LLM_RESPONSE_SECONDS` | 32 MiB, 1,800 seconds | Total size and time of one reply on a non-admin's personal connection. These connections also refuse compressed replies |
-| `MAX_PERSONAL_LLM_RECORD_BYTES`, `MAX_PERSONAL_LLM_RECORD_LINES` | 4 MiB, 1,000 lines | Size and line count of one record in the stream of a non-admin's personal connection; model lists and error replies are also limited to 4 MiB as a whole |
+| `MAX_PERSONAL_LLM_RECORD_BYTES`, `MAX_PERSONAL_LLM_RECORD_ITEMS`, `MAX_PERSONAL_LLM_ERROR_BYTES` | 4 MiB, 200,000, 4 KiB | Size of one record in the stream of a non-admin's personal connection, and the total number of `[`, `{`, and `,` in it; both also limit a model list as a whole. Only the first 4 KiB of an error response is read |
 
 **Document parsing**
 
@@ -562,31 +643,38 @@ Admin uploads to the knowledge base and chat attachments each use their own `Ext
 |---|---|---|
 | `MAX_OCR_PIXELS` | 25,000,000 pixels | Pixel budget for rasterizing one page for OCR, and for image files; anything larger is reduced to a lower resolution. Images are decoded in the parsing process, and one with so many pixels that it passes that process's memory limit counts as over the parsing limit |
 | `OCR_PAGE_TIMEOUT_SECONDS` | 120 seconds | How long OCR waits for one page; past it the model call is cancelled and the page counts as failed. `LLM_TIMEOUT` only counts time without new data, so it never fires while a model keeps generating |
-| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS` | 120 seconds | How long the document summary (AI outline) model call may take; past it the call is cancelled and the rule-based summary is used |
+| `DOCUMENT_SUMMARY_TIMEOUT_SECONDS`, `MAX_DOCUMENT_SUMMARY_CHARS` | 120 seconds, 600 characters | How long the document summary (AI outline) model call may take; past it the call is cancelled and the rule-based summary is used. Also the length of the model's summary, with the rest cut; the knowledge-base catalog given to the model uses only the first 600 characters of each summary too |
 | `OCR_SPARSE_PAGE_MAX_CHARS`, `OCR_IMAGE_COVERAGE_RATIO` | 200 characters, 0.5 | A PDF page with under 200 characters of text (not counting whitespace) whose images cover at least half the page is treated as a scan with a text stamp and sent to OCR |
 | `MAX_SECTION_PATH_CHARS` | 120 characters | Length of a chunk's section path (`section`); longer paths keep only their tail |
 | `KNOWLEDGE_SEARCH_DEFAULT_RESULTS` | 5 | Chunks `search_knowledge_base` returns when no `top_k` is given (capped at `FINAL_K`) |
-| `MAX_RECORD_LABEL_CHARS` | 80 characters | Length of the label value in a structured record header; longer values are cut and get "…", while the field value itself is never cut |
+| `MAX_RECORD_LABEL_CHARS` | 80 characters | Length of the label value, the group name, and the sheet name in a structured record header, each; longer ones are cut and get "…", while the field value itself is never cut |
 | `MAX_SUMMARY_FIELD_NAMES` | 8 | Most field names listed in the summary of structured data |
+| `MAX_STRUCTURED_TEXT_CHARS`, `MAX_STRUCTURED_TEXT_EXPANSION` | 20,000,000 characters, 8 times | Length of structured data once expanded into records: 20,000,000 characters or 8 times the file size, whichever is larger; beyond it the file is handled as plain text. The plain text extracted from XLSX and PPTX files has the same limit, and beyond it counts as going over the parsing limit |
+| `MAX_DOCUMENT_CHUNKS` | 50,000 | Record chunks one document may be split into; beyond it the file is handled as plain text. A document with more question-answer pairs or PDF pages than this is not split by pair or page but chunked as ordinary text |
+| `MAX_RECORD_CHUNK_LINKS`, `MAX_RECORD_CHUNK_LINK_CHARS`, `MAX_RECORD_LINK_CHARS` | 50, 3,000 characters, 60,000 characters | Links attached to each record chunk and their combined length; when a record is split into many parts, the length per part drops to 60,000 characters divided by the number of parts, but not below `CHUNK_SIZE`. Links beyond them are not attached |
+| `MAX_MERGED_CELL_REPEAT_CHARS` | 1,000,000 characters | Combined length of the text that merged cells repeat across rows and columns in one Word document; beyond it only the first occurrence is kept |
+| `MAX_STARTUP_INDEX_ATTEMPTS` | 3 | After startup, the backend finishes incomplete document indexes in the background; a document is no longer retried automatically after the backend has ended abnormally (for example, killed for lack of memory) 3 times in a row while indexing it. Use "Rebuild index" to try again, or delete and upload it again. Normal stops and restarts do not count |
 | `MAX_OOXML_COMPRESSION_RATIO` | 100 | Maximum compression ratio for a single member, or the whole file, larger than 10 MiB uncompressed (`OOXML_RATIO_CHECK_MIN_BYTES`); the same in both budgets |
-| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | Chat attachments (image decoding included) and conversation files (creation, reads, edits, and previews) processed at once across the whole process; multiplied by the parsing process's 1 GiB limit, this is the most memory attachment parsing can use |
+| `MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS` | 2 | Chat attachments (image decoding included), conversation files (creation, reads, edits, and previews), and knowledge-base document previews processed at once across the whole process, with one at a time per user; OCR is not included. The parsing process is limited to 1 GiB for chat attachments, conversation files, and PDF page images in previews, and to 2 GiB for other knowledge-base document previews |
+| `MAX_PENDING_EXTRACTIONS_PER_USER`, `EXTRACTION_SLOT_WAIT_SECONDS` | 8, 120 seconds | Files one user may have being processed or waiting, and how long to wait for a process-wide slot (waiting for the user's own previous file does not count). Past either, a preview returns `429`, the model is told that a chat attachment was not read, and a file tool returns the reason to the model |
+| `MAX_CONCURRENT_ATTACHMENT_OCR` | 2 | Chat attachments going through OCR at once across the whole process, with one at a time per user; the rest wait in line |
 | `MAX_PARSE_ERROR_BYTES` | 1 MiB | Room a parsing process's reply has for an error message and stack trace on top of the result limit above; a larger reply counts as going over the parsing limit |
-| `MAX_IDLE_PARSE_WORKER_BYTES` | 384 MiB | A parsing process is kept for the next file once it finishes one; if it uses more memory than this it is ended instead, and a new one starts when needed |
+| `MAX_IDLE_PARSE_WORKERS`, `MAX_IDLE_PARSE_WORKER_BYTES` | 4, 256 MiB | A parsing process is kept once it finishes a file, but only for the same user's next file; at most 4 are kept, and the oldest is ended beyond that. One that uses more than 256 MiB of memory is ended instead. One more process that has not handled any file is prepared in the background and used when another user comes |
 | `PARSE_WATCH_INTERVAL_SECONDS` | 0.1 seconds | How often a parsing process's time and memory are checked |
 
-Documents are parsed, previewed, and edited in separate parsing processes (`app/services/parse_sandbox.py`). The backend watches them and kills any that exceeds its time or memory limit, so the backend itself is not affected. Past a limit, an admin upload of that file fails, the model is told that a chat attachment was not read, and a preview shows why the file cannot be previewed. OCR models are called by the backend, not by the parsing process. A parsing process receives only the environment variables for the system and for AskMiao settings, with `DATABASE_URL` and `TOOL_SECRETS_KEY` replaced by unusable values; on Linux kernels with Landlock it can also read only the program and the files handed to it (see [Security design: other protections](security-design_en.md#other-protections)). Plain text files are decoded, and web page previews prepared, in the backend.
+Documents are parsed, previewed, and edited in separate parsing processes (`app/services/parse_sandbox.py`). The backend watches them and kills any that exceeds its time or memory limit, so the backend itself is not affected. Past a limit, an admin upload of that file fails, the model is told that a chat attachment was not read, and a preview shows why the file cannot be previewed. Imported OpenAPI and Arazzo specs are parsed in the same kind of process, with `OPENAPI_PARSE_LIMITS` as the limits. OCR models are called by the backend, not by the parsing process. A parsing process receives only the environment variables for the system and for AskMiao settings, with `DATABASE_URL` and `TOOL_SECRETS_KEY` replaced by unusable values; on Linux kernels with Landlock it can also read only the program and the files handed to it (see [Security design: other protections](security-design_en.md#other-protections)). Decoding plain text files for `read_conversation_file`, and preparing web page files that open in an iframe, happen in the backend.
 
-The OOXML checks run before parsing and use the sizes the ZIP members declare. python-docx and python-pptx build whole XML parts into a DOM (about 15 to 30 times the XML size in memory); which members count toward the XML total is decided from `[Content_Types].xml` (plus `.rels` files and `[Content_Types].xml` itself), so changing a part's file extension does not get around it. `.xlsx` files are read as a stream, so this item does not apply to them. When a file exceeds any OOXML budget, an admin upload of that file fails; a chat attachment is not parsed, and the model is told that the attachment exceeded the parsing limits and was not read. JSON, JSONL, YAML, and JS declaration attachments over the length limit are not parsed into structured records and get only the linear noise cleanup. CSV and XLSX are not subject to this length limit; YAML whose aliases expand to more nodes than the source has characters is never parsed and is handled as plain text.
+The OOXML checks run before parsing and use the sizes the ZIP members declare. python-docx and python-pptx build whole XML parts into a DOM (about 15 to 30 times the XML size in memory); which members count toward the XML total is decided from `[Content_Types].xml` (plus `.rels` files and `[Content_Types].xml` itself), so changing a part's file extension does not get around it. `.xlsx` files are read as a stream, so this item does not apply to them. When a file exceeds any OOXML budget, an admin upload of that file fails; a chat attachment is not parsed, and the model is told that the attachment exceeded the parsing limits and was not read. JSON, JSONL, YAML, and JS declaration attachments over the length limit are not parsed into structured records and get only the linear noise cleanup. CSV and XLSX are not subject to this length limit; YAML with aliases (`*name`), a `%TAG` declaration, or a sexagesimal number tagged `!!int` or `!!float` is never parsed into records and is handled as plain text; unquoted values such as `12:30` stay text and do not affect parsing.
 
 **Agent Skills**
 
 | Constant | Value | Description |
 |---|---|---|
-| `MAX_SKILL_ARCHIVE_BYTES` | 10 MiB | Size of an uploaded skill file (`.zip` or `SKILL.md`); the body limit of `POST /api/skills/upload` is this plus 1 MiB, raised only when the access token's `is_admin` claim is `true`, as for document uploads |
-| `MAX_SKILL_UNCOMPRESSED_BYTES` | 50 MiB | Total uncompressed size of a skill zip, counted from the bytes actually decompressed; also the total size of an uploaded folder (`POST /api/skills/upload-folder`), whose body limit is this plus 1 MiB, raised only for admins in the same way |
+| `MAX_SKILL_ARCHIVE_BYTES` | 10 MiB | Size of an uploaded skill file (`.zip` or `SKILL.md`); the body limit of `POST /api/skills/upload` is this plus 1 MiB, and only admins are accepted, as for document uploads |
+| `MAX_SKILL_UNCOMPRESSED_BYTES` | 50 MiB | Total uncompressed size of a skill zip, counted from the bytes actually decompressed; also the total size of an uploaded folder (`POST /api/skills/upload-folder`), whose body limit is this plus 1 MiB, again for admins only |
 | `MAX_SKILL_FILES` | 500 | Files in one skill; applied to each skill when a folder is uploaded |
 | `MAX_SKILL_FOLDER_FILES` | 1000 | Files in one folder upload (`POST /api/skills/upload-folder`), including skipped files such as `.git` |
-| `MAX_SKILL_MD_BYTES` | 256 KiB | Size of `SKILL.md` |
+| `MAX_SKILL_MD_BYTES`, `MAX_SKILL_FRONTMATTER_CHARS` | 256 KiB, 16,384 characters | Size of `SKILL.md`, and length of its YAML frontmatter; past either, the skill cannot be installed. A frontmatter that uses YAML aliases (`*name`) is refused as well |
 | `MAX_SKILL_NAME_CHARS`, `MAX_SKILL_DESCRIPTION_CHARS`, `MAX_SKILL_COMPATIBILITY_CHARS` (`services/agent_skills.py`) | 64, 1,024, 500 characters | Length of `name`, `description`, and `compatibility` in `SKILL.md`; a longer `name` rejects the install, while the other two only add a warning |
 | `MAX_SKILL_RESOURCE_LISTING` | 100 | Files listed to the model when a skill is activated |
 | `MAX_SKILL_RESOURCE_CHARS` | 20,000 characters | The `SKILL.md` body returned on activation and each `read_skill_resource` result; the rest is truncated |
@@ -605,11 +693,20 @@ The OOXML checks run before parsing and use the sizes the ZIP members declare. p
 | `MAX_PASSWORD_CHARS` | 256 characters | Password length limit for registration, login, and password changes (Argon2 cost grows with length) |
 | `MAX_LOGIN_IDENTIFIER_CHARS` | 254 characters | Length limit of the user name or email used to log in |
 | `MAX_CONCURRENT_PASSWORD_HASHES` | 4 | Argon2 hashes and verifications running at once, in worker threads |
-| `MAX_TRACKED_LOGIN_ACCOUNTS` | 10,000 | Login identifiers that [login throttling](#login-throttling) tracks at once; the one with the oldest last failure is evicted first |
+| `LOGIN_ACCOUNT_TOTAL_MULTIPLIER` | 5 times | In [login throttling](#login-throttling), the threshold for one account over all source addresses, as a multiple of `LOGIN_MAX_FAILURES_PER_ACCOUNT` (25 failures with the template value) |
+| `MAX_TRACKED_LOGIN_ACCOUNTS` | 10,000 | Counters for one source address on one account that login throttling keeps at once, 10,000 for existing accounts and 10,000 for unknown ones; the totals of unknown accounts are limited to 10,000 as well. At the limit only expired entries are removed |
+| `MAX_REGISTRATIONS_PER_ADDRESS`, `MAX_EMAIL_CHANGES_PER_USER`, `IDENTITY_CLAIM_WINDOW_SECONDS` | 100, 20, 3,600 seconds | Registrations per source address and email changes per account; reaching the limit within this time pauses them for the same length of time with `429`. Failed attempts count too, except registrations whose password does not meet the rules. With [email turned on](#sending-email), requests for verification letters from one source address are counted separately, with the same limit |
+| `MAX_REGISTRATION_ATTEMPTS_PER_EMAIL` | 20 | With email turned on, attempts per hour to complete a registration for one email address; more get `429` |
+| `MAX_EMAILS_PER_RECIPIENT` | 5 | Letters one email address gets per hour, counted separately for registering, verifying the current address, and changing to a new address. Beyond that nothing is sent, the response to the request stays the same, and the log gets one line. The notice sent to the previous address after a change is not limited |
+| `MAX_CONCURRENT_EMAILS`, `MAX_WAITING_EMAILS`, `SMTP_TIMEOUT_SECONDS` | 2, 100, 15 seconds | Letters sent at the same time, letters waiting to be sent, and how long to wait for the mail server to respond. When too many are waiting, new letters are dropped with a warning in the log; the notice to the previous address is still queued |
+| `EMAIL_LINK_VALID_MINUTES`, `MAX_EMAIL_LINK_TOKEN_CHARS` | 60 minutes, 4,096 characters | How long a link in a letter is valid, and the longest token accepted from one |
+| `MAX_USERNAME_CHARS_IN_LETTERS` | 20 characters | How much of a user name is shown in letters to an address that someone asked to use; the rest is replaced with `…` |
+| `REFRESH_REUSE_GRACE_SECONDS` | 30 seconds | Using a refresh token again within this time after it was exchanged only returns `401`; using it again later ends the whole session |
 | `MAX_LOG_FIELD_CHARS` | 200 characters | Length limit of one string field in the security log (such as the account name or User-Agent), and of one field in the access, model, tool, and rate-limit log lines (such as a path or error message) |
-| `LOG_FILE_MAX_BYTES`, `LOG_FILE_BACKUP_COUNT` | 10 MiB, 5 files | Rotation size and retained backups of `app.log` and `security.log` |
-| `REPEATED_EVENT_WINDOW_SECONDS`, `MAX_REPEATED_EVENT_TARGETS` | 60 seconds, 10 | For security events that can be triggered over and over: within this time, how many distinct targets per account or source address are written one by one; the rest only count toward a summary (see [Security design: two-layer log redaction](security-design_en.md#two-layer-log-redaction)) |
-| `MAX_TRACKED_ADDRESSES` | 10,000 | Addresses tracked at once by each of rate limiting and login throttling; the least recently active are evicted first |
+| `MAX_LOGGED_MESSAGE_CHARS`, `MAX_LOGGED_SECURITY_EVENT_CHARS`, `MAX_LOGGED_TRACEBACK_LINES`, `MAX_LOGGED_TRACEBACK_LINE_CHARS` | 20,000 characters, 1,000,000 characters, 200 lines, 2,000 characters | Length limit of one log entry (time and module name included, stack trace excluded); length limit of one security log entry; the number of stack trace lines, beyond which only the first and last 100 are kept; and the length limit of each stack trace line. Omitted characters are shown as `…(+N)` and omitted lines as `…(+N 行)` |
+| `LOG_FILE_MAX_BYTES`, `LOG_FILE_BACKUP_COUNT` | 10 MiB, 5 files | Rotation size and retained backups of each of `app.log`, `security.log`, and `security-admin.log` |
+| `REPEATED_EVENT_WINDOW_SECONDS`, `MAX_REPEATED_EVENT_TARGETS`, `REPEATED_EVENT_PROGRESS_COUNTS` | 60 seconds, 10 entries, 10 / 100 / 1,000 / 10,000 times | For security events that can be triggered over and over: within this time, how many entries with different content are written one by one for the same event from one account or source address; identical ones and the rest only count toward a summary, written when the time is up, with a progress entry when the count reaches 10, 100, 1,000, and 10,000 (see [Security design: two-layer log redaction](security-design_en.md#two-layer-log-redaction)) |
+| `MAX_TRACKED_ADDRESSES` | 10,000 | Addresses tracked at once by each of rate limiting, login throttling, and the registration count, accounts tracked at once by the email change count, and email addresses tracked at once by each of the counts of completed registrations and of letters. Rate limiting evicts the least recently active first; the others remove only expired entries at the limit, and while the letter count has no room, new recipients get no letters |
 | `MAX_RATE_LIMIT_LOGGED_PATHS` | 10 | Paths counted separately per client IP in the warning written when a rate-limit window ends; other paths only add to the total |
 | `MALFORMED_REQUEST_LOG_INTERVAL_SECONDS` | 60 seconds | How often, at most, a line is logged for HTTP requests that cannot be parsed (such as oversized headers), without a stack trace |
 
@@ -742,8 +839,8 @@ The frontend works without a `.env`: the API base defaults to the relative path 
 
 | Variable | When unset | Description |
 |---|---|---|
-| `VITE_API_BASE` | `/api` | API base. With an absolute URL (such as `http://localhost:8001`) the browser calls the backend directly, so the backend's `ALLOWED_ORIGINS` must include the frontend origin; the value is also the target of the Vite `/api` proxy. `/api` is appended to the path automatically. Its origin is written into the CSP `connect-src` at build time, so changing it requires a rebuild. When the host name contains `devtunnels.ms`, the port is dropped both from request URLs and from the origin written into `connect-src` (`frontend/src/services/api.ts`, `frontend/vite.config.js`) |
-| `VITE_API_URL` | — | Used only when `VITE_API_BASE` is unset; same format. When it is an absolute URL, its origin is likewise written into `connect-src` at build time |
+| `VITE_API_BASE` | `/api` | API base. With an absolute URL (such as `http://localhost:8001`) the browser calls the backend directly, so the backend's `ALLOWED_ORIGINS` must include the frontend origin; the value is also the target of the Vite `/api` proxy. `/api` is appended to the path automatically. Its origin is written into the CSP `connect-src` and `frame-src` at build time, so changing it requires a rebuild. When the host name contains `devtunnels.ms`, the port is dropped both from request URLs and from the origin written into the CSP (`frontend/src/services/api.ts`, `frontend/vite.config.js`) |
+| `VITE_API_URL` | — | Used only when `VITE_API_BASE` is unset; same format. When it is an absolute URL, its origin is likewise written into `connect-src` and `frame-src` at build time |
 | `PORT` | `3000` | Vite dev server port (`bun run preview` always uses 3000) |
 | `GENERATE_SOURCEMAP` | emitted | Emit source maps in builds; only `false` turns them off |
 
@@ -753,6 +850,6 @@ The Vite dev and preview servers always listen on `localhost` only (set in `fron
 
 ### Build-time CSP
 
-`bun run build` writes a CSP into `index.html` as a `<meta http-equiv="Content-Security-Policy">` tag (`frontend/vite.config.js`; the dev server needs inline HMR scripts, so this applies to builds only): `default-src 'self'`; scripts and styles only from same-origin files plus the SHA-256 hashes of the inline scripts and styles in `index.html` (the anti-framing guard and theme initialization); images only from `'self'`, `data:`, and `blob:`; `connect-src` set to `'self'` plus the origins of absolute URLs in `VITE_API_BASE` and `VITE_API_URL` (without the port when the host name contains `devtunnels.ms`); and `object-src 'none'`, `base-uri 'none'`, and `form-action 'self'`. Even when the web server sets no CSP, injected HTML cannot run scripts.
+`bun run build` writes a CSP into `index.html` as a `<meta http-equiv="Content-Security-Policy">` tag (`frontend/vite.config.js`; the dev server needs inline HMR scripts, so this applies to builds only): `default-src 'self'`; scripts and styles only from same-origin files plus the SHA-256 hashes of the inline scripts and styles in `index.html` (the anti-framing guard and theme initialization); images only from `'self'`, `data:`, and `blob:`; `connect-src` and `frame-src` (the iframe of web page previews) set to `'self'` plus the origins of absolute URLs in `VITE_API_BASE` and `VITE_API_URL` (without the port when the host name contains `devtunnels.ms`); and `object-src 'none'`, `base-uri 'none'`, and `form-action 'self'`. Even when the web server sets no CSP, injected HTML cannot run scripts.
 
 A `<meta>` CSP cannot set `frame-ancestors`, so the web server that serves the build must still send an anti-framing header (`X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`).

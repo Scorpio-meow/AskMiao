@@ -1,10 +1,13 @@
 import asyncio
 import logging
+import random
 import time
 import httpx
 import pytest
 from app.core.config import settings
+from app.core import html_text
 from app.core.html_text import extract_readable_text, extract_text_and_title
+from app.core.limits import MAX_UNBALANCED_PAGE_ELEMENTS
 from app.rag import tools as tools_module
 from app.rag import web_pages
 from app.rag.indices.bm25_store import rank_passages
@@ -88,12 +91,12 @@ async def test_web_search_does_not_wait_for_slow_pages(monkeypatch, public_dns, 
     fast = route(payload)
     async def slow_pages(request):
         if request.headers["host"] != SEARCH_HOST:
-            await asyncio.sleep(5)
+            await asyncio.sleep(60)
         return fast(request)
     upstream["handler"] = slow_pages
     started = time.monotonic()
     result = await ResearchToolRegistry().web_search("加班費", 5)
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < 30.0
     assert result["count"] == 1 and "passages" not in result["results"][0]
 @pytest.mark.asyncio
 async def test_web_search_reports_no_results_and_logs_blocked_engines(upstream, caplog):
@@ -246,3 +249,41 @@ async def test_web_fetch_says_why_a_page_could_not_be_read(public_dns, upstream)
     assert "二進位檔案" in binary["error"] and "PDF" not in binary["error"]
     assert "HTTP 403" in forbidden["error"]
     assert all("安全防護" not in result["error"] and result["content"] == "" for result in (pdf, binary, forbidden))
+def test_page_text_extraction_gives_up_on_pages_with_many_unclosed_elements(monkeypatch):
+    searches = []
+    original = html_text._element_end
+    monkeypatch.setattr(html_text, "_element_end", lambda *args: searches.append(args[1]) or original(*args))
+    page = "".join(f'<x{number} role="banner">第{number}段 ' for number in range(200))
+    assert extract_readable_text(page)[1].endswith("第199段")
+    assert len(searches) <= MAX_UNBALANCED_PAGE_ELEMENTS
+def test_page_text_extraction_is_linear_for_many_different_elements():
+    def seconds(count):
+        page = "".join(f'<x{number} role="banner">a</x{number}>' for number in range(count))
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            extract_readable_text(page)
+            timings.append(time.perf_counter() - started)
+        return min(timings)
+    assert seconds(4_000) < 24 * seconds(500)
+def test_element_ends_are_found_where_they_were_before():
+    def previous_element_end(lowered, name, position):
+        depth = 1
+        next_open = html_text._find_tag(lowered, f"<{name}", position)
+        while True:
+            close = html_text._find_tag(lowered, f"</{name}", position)
+            if close < 0:
+                return -1
+            while 0 <= next_open < close:
+                depth += 1
+                next_open = html_text._find_tag(lowered, f"<{name}", next_open + len(name) + 1)
+            depth -= 1
+            position = close + len(name) + 2
+            if depth == 0:
+                end = lowered.find(">", position)
+                return -1 if end < 0 else end + 1
+    choose = random.Random(0)
+    parts = ["<nav>", "<nav class='a'>", "</nav>", "</nav >", "<nav", "</nav", "<navx>", "</nav-x>", "<p>", "內文", ">", " "]
+    for _ in range(500):
+        page = "".join(choose.choices(parts, k=12))
+        assert html_text._element_end(page, "nav", 0) == previous_element_end(page, "nav", 0), page

@@ -213,6 +213,8 @@ class VectorStoreManager:
         self.chunks.update(zip(chunk_ids, chunks))
         logger.info(f"成功將 {len(chunk_ids)} 個片段寫入 FAISS 向量庫 (現有總向量數: {self.index.ntotal})")
     def remove(self, chunk_ids: List[int]) -> None:
+        for chunk_id in chunk_ids:
+            self.chunks.pop(chunk_id, None)
         ids = np.asarray(chunk_ids, dtype="int64")
         if self.use_faiss_gpu and self.gpu_resources:
             cpu_index = faiss.index_gpu_to_cpu(self.index)
@@ -220,8 +222,6 @@ class VectorStoreManager:
             self.index = faiss.index_cpu_to_gpu(self.gpu_resources, self.faiss_gpu_device, cpu_index)
         else:
             self.index.remove_ids(ids)
-        for chunk_id in chunk_ids:
-            self.chunks.pop(chunk_id, None)
     def ids(self) -> Set[int]:
         return set(faiss.vector_to_array(self.index.id_map).tolist())
     def embed_query(self, query: str) -> np.ndarray:

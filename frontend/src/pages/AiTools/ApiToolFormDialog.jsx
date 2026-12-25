@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { apiToolService } from '../../services/api';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogForm, DialogTitle, Icon } from '../../components/ui';
-import { BODY_CONTENT_TYPES, HTTP_METHODS, defaultRequiresApproval, toolFormToPayload, toolToForm } from './forms';
+import { BODY_CONTENT_TYPES, HTTP_METHODS, defaultRequiresApproval, toolChanges, toolFormToPayload, toolToForm } from './forms';
 import { CheckOption, Field, FormRow, FormSection } from './FormParts';
 import { CREDENTIALS_UNREADABLE_NOTICE, SECRET_FIELD_HINT, getRequestErrorMessage } from './shared';
 import styles from './AiTools.module.css';
@@ -46,15 +46,16 @@ export default function ApiToolFormDialog({ tool, onClose, onSaved }) {
     e.preventDefault();
     try {
       setError('');
-      const payload = toolFormToPayload(form);
-      setSaving(true);
-      if (tool) {
-        await apiToolService.updateTool(tool.id, payload);
-        onSaved('工具更新成功');
-      } else {
-        await apiToolService.createTool(payload);
-        onSaved('自訂 API 工具建立成功');
+      const payload = tool ? toolChanges(form, tool) : toolFormToPayload(form);
+      if (Object.keys(payload).length === 0) {
+        onClose();
+        return;
       }
+      setSaving(true);
+      const { message } = tool
+        ? await apiToolService.updateTool(tool.id, payload)
+        : await apiToolService.createTool(payload);
+      onSaved(message, form.display_name);
     } catch (err) {
       setError(getRequestErrorMessage(err, '儲存失敗，請檢查參數格式與必填欄位'));
     } finally {

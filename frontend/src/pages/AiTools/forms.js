@@ -1,3 +1,4 @@
+import { changedFields } from '../../utils/changedFields';
 const SAFE_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 export const defaultRequiresApproval = (method) => !SAFE_HTTP_METHODS.includes((method || 'GET').toUpperCase());
 export const AUTH_FIELDS = {
@@ -48,6 +49,7 @@ export const EMPTY_MCP_FORM = {
   oauth_client_id: '',
   oauth_client_secret: '',
   oauth_scope: '',
+  oauth_client_issuer: '',
   requires_approval: true,
   timeout: 30
 };
@@ -85,6 +87,17 @@ export const toolFormToPayload = (form) => ({
   timeout: Number(form.timeout) || 15,
   parameters_schema: parseJsonField(form.parameters_json, '參數 JSON Schema 定義') || {}
 });
+export const toolChanges = (form, tool) => {
+  const payload = toolFormToPayload(form);
+  const changes = changedFields(payload, toolFormToPayload(toolToForm(tool)));
+  if ('method' in changes) changes.requires_approval = payload.requires_approval;
+  if (tool.credentials_unreadable || 'url' in changes || 'auth_type' in changes || 'auth_config' in changes) {
+    changes.auth_type = payload.auth_type;
+    changes.auth_config = payload.auth_config;
+  }
+  if (tool.credentials_unreadable && !tool.headers) changes.headers = {};
+  return changes;
+};
 export const mcpServerToForm = (server) => (server ? {
   name: server.name,
   display_name: server.display_name,
@@ -98,6 +111,7 @@ export const mcpServerToForm = (server) => (server ? {
   oauth_client_id: server.oauth_client?.client_id || '',
   oauth_client_secret: server.oauth_client?.client_secret || '',
   oauth_scope: server.oauth_client?.scope || '',
+  oauth_client_issuer: server.oauth_client?.client_issuer || '',
   requires_approval: Boolean(server.requires_approval),
   timeout: server.timeout || 30
 } : EMPTY_MCP_FORM);
@@ -116,10 +130,19 @@ export const mcpFormToPayload = (form) => ({
       client_id: form.oauth_client_id,
       client_secret: form.oauth_client_secret,
       scope: form.oauth_scope,
+      client_issuer: form.oauth_client_issuer.trim(),
     },
   }),
   requires_approval: form.requires_approval,
   timeout: Number(form.timeout) || 30
 });
+export const mcpServerChanges = (form, server) => {
+  const payload = mcpFormToPayload(form);
+  const { env_vars, headers, oauth_client } = payload;
+  return {
+    ...changedFields(payload, mcpFormToPayload(mcpServerToForm(server))),
+    ...(server.credentials_unreadable ? { env_vars, headers, ...(oauth_client && { oauth_client }) } : {}),
+  };
+};
 export const emptyTestArgs = (schema) =>
   Object.fromEntries(Object.keys(schema?.properties || {}).map((name) => [name, '']));

@@ -3,7 +3,6 @@ import io
 import logging
 import os
 import pickle
-import queue
 import shutil
 import signal
 import struct
@@ -20,7 +19,9 @@ from cryptography.fernet import Fernet
 import psutil
 from app.core.config import Settings, settings
 from app.core.landlock import restrict_this_process
-from app.core.limits import MAX_IDLE_PARSE_WORKER_BYTES, MAX_PARSE_ERROR_BYTES, PARSE_WATCH_INTERVAL_SECONDS, ExtractionLimits
+from app.core.limits import MAX_IDLE_PARSE_WORKER_BYTES, MAX_IDLE_PARSE_WORKERS, MAX_PARSE_ERROR_BYTES, PARSE_WATCH_INTERVAL_SECONDS, ExtractionLimits
+from app.core.request_context import current_request
+from app.core.seccomp import refuse_network
 logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 WORKER_LOCALE_VARS = ("TZ", "LANG", "LC_ALL", "PYTHONUTF8")
@@ -108,6 +109,8 @@ def worker_environment(directory: str) -> Dict[str, str]:
     unused_secrets = {
         "DATABASE_URL": f"sqlite:///{Path(directory, 'unused.db').as_posix()}",
         "TOOL_SECRETS_KEY": Fernet.generate_key().decode("ascii"),
+        "EMAIL_ENABLED": "false",
+        **{name: "" for name in Settings.model_fields if name.startswith("SMTP_")},
     }
     without_secrets = {key: value for key, value in passed_on.items() if key.upper() not in unused_secrets}
     return build_stdio_env({**without_secrets, **unused_secrets, "TMPDIR": directory, "TEMP": directory, "TMP": directory})
@@ -125,13 +128,15 @@ class _Worker:
             env=worker_environment(str(scratch)),
         )
         try:
-            _, (process_id, restricted), _ = _unpacked(_receive(self._process.stdout, MAX_PARSE_ERROR_BYTES))
+            _, (process_id, files_restricted, network_refused), _ = _unpacked(_receive(self._process.stdout, MAX_PARSE_ERROR_BYTES))
         except EOFError as e:
             self.stop()
             raise RuntimeError("文件解析行程無法啟動") from e
         self._interpreter = psutil.Process(process_id)
-        if sys.platform == "linux" and not restricted:
+        if sys.platform == "linux" and not files_restricted:
             logger.warning("這台主機的核心沒有啟用 Landlock，文件解析行程讀得到後端帳號能讀的檔案")
+        if sys.platform == "linux" and not network_refused:
+            logger.warning("這台主機的處理器架構沒有對應的系統呼叫限制，文件解析行程可以使用網路")
     def alive(self) -> bool:
         return self._process.poll() is None
     def memory_bytes(self) -> int:
@@ -189,29 +194,69 @@ class _Worker:
                 self._collect_output(value.path)
         return outcome
 inline = False
-_idle: "queue.LifoQueue[_Worker]" = queue.LifoQueue()
-def _available_worker() -> _Worker:
-    while True:
+class _WorkerPool:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle: List[Tuple[int, _Worker]] = []
+        self._spare: Optional[_Worker] = None
+        self._starting_spare = False
+    def _take(self, user_id: Optional[int]) -> Tuple[Optional[_Worker], bool]:
+        with self._lock:
+            for index in reversed(range(len(self._idle))):
+                if user_id is not None and self._idle[index][0] == user_id:
+                    return self._idle.pop(index)[1], True
+            spare, self._spare = self._spare, None
+            return spare, False
+    def acquire(self, user_id: Optional[int]) -> _Worker:
+        while True:
+            worker, used_before = self._take(user_id)
+            if worker is None or worker.alive():
+                break
+            worker.stop()
+        if not used_before:
+            self._prepare_spare()
+        return worker or _Worker()
+    def release(self, user_id: Optional[int], worker: _Worker) -> None:
+        if user_id is None or worker.memory_bytes() > MAX_IDLE_PARSE_WORKER_BYTES or not worker.clear():
+            worker.stop()
+            return
+        with self._lock:
+            self._idle.append((user_id, worker))
+            surplus = self._idle[:-MAX_IDLE_PARSE_WORKERS]
+            del self._idle[:-MAX_IDLE_PARSE_WORKERS]
+        for _, oldest in surplus:
+            oldest.stop()
+    def _prepare_spare(self) -> None:
+        with self._lock:
+            if self._spare is not None or self._starting_spare:
+                return
+            try:
+                threading.Thread(target=self._start_spare, name="parse-worker-spare", daemon=True).start()
+                self._starting_spare = True
+            except RuntimeError as e:
+                logger.warning(f"備用的文件解析行程無法啟動: {type(e).__name__}: {e}")
+    def _start_spare(self) -> None:
+        spare = None
         try:
-            worker = _idle.get_nowait()
-        except queue.Empty:
-            return _Worker()
-        if worker.alive():
-            return worker
-        worker.stop()
+            spare = _Worker()
+        except Exception as e:
+            logger.warning(f"備用的文件解析行程無法啟動: {type(e).__name__}: {e}")
+        finally:
+            with self._lock:
+                self._spare, self._starting_spare = spare, False
+_workers = _WorkerPool()
 def run_isolated(function: Callable[..., Any], limits: ExtractionLimits, *args: Any) -> Any:
     if inline:
         return function(*(value.path if isinstance(value, (InputFile, OutputDirectory)) else value for value in args))
-    worker = _available_worker()
+    request = current_request()
+    user_id = request.user_id if request else None
+    worker = _workers.acquire(user_id)
     try:
         succeeded, value, note = worker.call(function, limits, args)
     except BaseException:
         worker.stop()
         raise
-    if worker.memory_bytes() > MAX_IDLE_PARSE_WORKER_BYTES or not worker.clear():
-        worker.stop()
-    else:
-        _idle.put(worker)
+    _workers.release(user_id, worker)
     if succeeded:
         return value
     value.add_note(note)
@@ -243,8 +288,10 @@ def serve(input_directory: str, output_directory: str, scratch_directory: str) -
     replies = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     logging.basicConfig(level=settings.LOG_LEVEL, handlers=[configure_log_handler(logging.StreamHandler())])
-    restricted = restrict_this_process([*_worker_read_paths(), input_directory], [output_directory, scratch_directory])
-    _send(replies, _packed(True, (os.getpid(), restricted), ""))
+    files_restricted = restrict_this_process([*_worker_read_paths(), input_directory], [output_directory, scratch_directory])
+    network_refused = refuse_network()
+    importlib.import_module("app.services.file_preview")
+    _send(replies, _packed(True, (os.getpid(), files_restricted, network_refused), ""))
     while True:
         try:
             function, args, max_result_bytes = pickle.load(sys.stdin.buffer)

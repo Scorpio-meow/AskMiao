@@ -31,14 +31,14 @@ def client(session_factory):
     return TestClient(app)
 def test_registration_is_rejected_when_closed(client, session_factory, monkeypatch):
     monkeypatch.setattr(settings, "ALLOW_REGISTRATION", False)
-    assert client.get("/api/auth/registration").json() == {"enabled": False}
+    assert client.get("/api/auth/registration").json() == {"enabled": False, "email_verification": False}
     response = client.post("/api/auth/register", json=NEW_USER)
     assert response.status_code == 403
     with session_factory() as session:
         assert session.query(User).count() == 0
 def test_registration_works_when_open(client, monkeypatch):
     monkeypatch.setattr(settings, "ALLOW_REGISTRATION", True)
-    assert client.get("/api/auth/registration").json() == {"enabled": True}
+    assert client.get("/api/auth/registration").json() == {"enabled": True, "email_verification": False}
     response = client.post("/api/auth/register", json=NEW_USER)
     assert response.status_code == 201
     assert response.json()["user"]["is_admin"] is False

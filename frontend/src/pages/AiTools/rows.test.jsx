@@ -97,28 +97,47 @@ describe('MCP server row', () => {
       { name: 'search_docs', title: '搜尋文件庫', description: '搜尋文件', annotations: { readOnlyHint: true, openWorldHint: false } },
     ],
   };
-  const html = renderToStaticMarkup(
+  const render = (authorization = null) => renderToStaticMarkup(
     <ul>
       <McpServerRow
         server={server}
         expanded
         discovering={false}
+        authorization={authorization}
         onToggleDetails={noop}
         onToggle={noop}
         onDiscover={noop}
         onEdit={noop}
         onStartOAuth={noop}
+        onOpenAuthorization={noop}
+        onCancelAuthorization={noop}
         onRevokeOAuth={noop}
         onTestTool={noop}
         onDelete={noop}
       />
     </ul>
   );
+  const html = render();
   it('shows the connection error and the OAuth actions of an HTTP server', () => {
     expect(textOf(html)).toContain('連線錯誤');
     expect(textOf(html)).toContain('連線逾時');
     expect(buttonNamed(html, '重新 OAuth 授權')).toBeDefined();
     expect(buttonNamed(html, '清除授權')).toBeDefined();
+  });
+  it('names the authorization server before the authorization page is opened', () => {
+    const asked = render({ serverId: 9, issuer: 'https://login.example/\u202Etenant', host: 'auth.example', url: 'https://auth.example/authorize?state=x' });
+    expect(asked).toContain('role="alert"');
+    expect(asked).toContain('將前往 <bdi dir="ltr">https://login.example/⟦U+202E⟧tenant</bdi> 授權');
+    expect(textOf(asked)).toContain('授權頁面在 auth.example');
+    expect(buttonNamed(asked, '前往授權')).toBeDefined();
+    expect(buttonNamed(asked, '取消')).toBeDefined();
+    expect(attribute(buttonNamed(asked, '重新 OAuth 授權').attrs, 'aria-busy')).toBeUndefined();
+    expect(buttonNamed(html, '前往授權')).toBeUndefined();
+  });
+  it('shows that the authorization is being prepared', () => {
+    const preparing = render({ serverId: 9 });
+    expect(attribute(buttonNamed(preparing, '重新 OAuth 授權').attrs, 'aria-busy')).toBe('true');
+    expect(buttonNamed(preparing, '前往授權')).toBeUndefined();
   });
   it('lists the discovered tools with a test action when expanded', () => {
     expect(attribute(buttonNamed(html, '提供的工具（1）').attrs, 'aria-expanded')).toBe('true');

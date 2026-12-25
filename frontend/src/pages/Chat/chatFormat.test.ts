@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { describe, expect, it, vi } from 'vitest';
 import type { Conversation, Message } from '../../services/api';
 import {
   canAnswerInPlace,
   completionAnnouncement,
   describeAttachmentType,
+  describeSendError,
   findRetryQuestion,
   formatFileSize,
   formatMessageTime,
@@ -20,6 +22,23 @@ const conversation = (id: number, updated_at: string): Conversation => ({
   title: `對話 ${id}`,
   created_at: updated_at,
   updated_at,
+});
+describe('describeSendError', () => {
+  const failed = (data: unknown): AxiosError => {
+    const config = { headers: {} } as InternalAxiosRequestConfig;
+    return new AxiosError('Request failed with status code 503', undefined, config, null, { data, status: 503, statusText: '', headers: {}, config });
+  };
+  it('shows what the server said instead of the technical message', () => {
+    expect(describeSendError(failed({ detail: '伺服器暫時無法更新登入狀態，請稍後再試' }))).toBe('伺服器暫時無法更新登入狀態，請稍後再試');
+    expect(describeSendError(failed('<html>'))).toBe('請稍後再試');
+    expect(describeSendError(failed(undefined))).toBe('請稍後再試');
+  });
+  it('tells a connection problem from other errors', () => {
+    expect(describeSendError(new TypeError('Failed to fetch'))).toContain('無法連線到伺服器');
+    expect(describeSendError(new AxiosError('Network Error'))).toContain('無法連線到伺服器');
+    expect(describeSendError(new Error('訊息太長'))).toBe('訊息太長');
+    expect(describeSendError(null)).toBe('請稍後再試');
+  });
 });
 describe('formatMessageTime', () => {
   const now = new Date(2026, 10, 2, 15, 0);
@@ -48,6 +67,32 @@ describe('splitThinkContent', () => {
   });
   it('keeps content without a think block untouched', () => {
     expect(splitThinkContent('  答案  ')).toEqual({ thinkContent: null, mainContent: '  答案  ' });
+  });
+  it('gives the same result as the regular expression it replaces', () => {
+    const withPattern = (content: string) => {
+      const match = content.match(/<think>([\s\S]*?)<\/think>/);
+      return match
+        ? { thinkContent: match[1].trim(), mainContent: content.replace(/<think>[\s\S]*?<\/think>/, '').trim() }
+        : { thinkContent: null, mainContent: content };
+    };
+    const parts = ['<think>', '</think>', ' a\n', '$&'];
+    for (let code = 0; code < parts.length ** 5; code++) {
+      const content = Array.from({ length: 5 }, (_, index) => parts[Math.floor(code / parts.length ** index) % parts.length]).join('');
+      expect(splitThinkContent(content)).toEqual(withPattern(content));
+    }
+  });
+  it('scans repeated unclosed tags only once', () => {
+    const content = '<think>'.repeat(100);
+    const search = vi.spyOn(String.prototype, 'indexOf');
+    const match = vi.spyOn(String.prototype, 'match');
+    try {
+      splitThinkContent(content);
+      expect(search.mock.calls.length).toBe(2);
+      expect(match).not.toHaveBeenCalled();
+    } finally {
+      search.mockRestore();
+      match.mockRestore();
+    }
   });
 });
 describe('attachments', () => {

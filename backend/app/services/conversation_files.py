@@ -1,5 +1,6 @@
 import asyncio
 import re
+import secrets
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 from sqlalchemy import func, or_
@@ -13,6 +14,7 @@ from app.core.limits import (
     MIB,
 )
 from app.core.tool_secrets import seal, unseal
+from app.core.untrusted_text import without_hidden_characters
 from app.models import Conversation, ConversationFile, Message
 storage_lock = asyncio.Lock()
 MEDIA_TYPES = {
@@ -36,7 +38,7 @@ MEDIA_TYPES = {
 }
 OCTET_STREAM = "application/octet-stream"
 VIEW_TOKEN_PURPOSE = "conversation_file_view"
-FORBIDDEN_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+FORBIDDEN_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029<>:"/\\|?*]')
 class ConversationFileError(Exception):
     pass
 class AttachmentQuotaExceeded(Exception):
@@ -46,16 +48,19 @@ def extension_of(filename: str) -> str:
 def media_type_for(filename: str) -> str:
     return MEDIA_TYPES.get(extension_of(filename), OCTET_STREAM)
 def clean_filename(filename: str) -> str:
-    name = FORBIDDEN_FILENAME_CHARS.sub("", filename.replace("\\", "/").rsplit("/", 1)[-1]).strip().strip(".")
+    last_part = without_hidden_characters(filename.replace("\\", "/").rsplit("/", 1)[-1])
+    name = FORBIDDEN_FILENAME_CHARS.sub("", last_part).strip().strip(".")
     stem, dot, extension = name.rpartition(".")
     if not dot:
         stem, extension = name, ""
     suffix = dot + extension
     if not stem.strip():
         raise ConversationFileError(f"檔名不可空白：{filename[:100]}")
-    while len((stem + suffix).encode("utf-8")) > MAX_FILENAME_BYTES:
-        stem = stem[:-1]
-    return stem.strip() + suffix
+    room = max(0, MAX_FILENAME_BYTES - len(suffix.encode("utf-8")))
+    stem = stem.encode("utf-8")[:room].decode("utf-8", "ignore").strip()
+    if not stem:
+        raise ConversationFileError(f"檔名的副檔名太長：{filename[:100]}")
+    return stem + suffix
 def content_disposition(filename: str) -> str:
     quoted = quote(filename)
     return f'attachment; filename="{filename}"' if quoted == filename else f"attachment; filename*=UTF-8''{quoted}"
@@ -77,11 +82,12 @@ def summary(file: ConversationFile) -> Dict[str, Any]:
         "created_at": file.created_at.isoformat() if file.created_at else None,
     }
 def storage_used(db: Session, user_id: int) -> int:
-    messages = db.query(func.coalesce(func.sum(func.length(Message.context_used)), 0)).join(
+    size_of = func.octet_length if db.get_bind().dialect.name == "postgresql" else func.length
+    text, context = db.query(func.sum(size_of(Message.content)), func.sum(size_of(Message.context_used))).join(
         Conversation, Conversation.id == Message.conversation_id
-    ).filter(Conversation.user_id == user_id, Message.is_user.is_(True)).scalar()
-    files = db.query(func.coalesce(func.sum(ConversationFile.size_bytes), 0)).filter(ConversationFile.user_id == user_id).scalar()
-    return int(messages) + int(files)
+    ).filter(Conversation.user_id == user_id).one()
+    files = db.query(func.sum(ConversationFile.size_bytes)).filter(ConversationFile.user_id == user_id).scalar()
+    return sum(int(size or 0) for size in (text, context, files))
 def ensure_storage_quota(db: Session, user_id: int, new_bytes: int) -> None:
     if storage_used(db, user_id) + new_bytes > MAX_USER_ATTACHMENT_STORAGE_BYTES:
         raise AttachmentQuotaExceeded()
@@ -159,11 +165,13 @@ def delete_file(db: Session, file_id: int, user_id: int, conversation_id: Option
     db.delete(file)
     db.commit()
     return removed
-def view_token(user_id: int, file_id: int, run_scripts: bool) -> str:
-    return seal({"purpose": VIEW_TOKEN_PURPOSE, "user_id": user_id, "file_id": file_id, "run_scripts": run_scripts})
-def view_grant(token: str, file_id: int) -> Optional[Tuple[int, bool]]:
+def view_token(user_id: int, file_id: int, run_scripts: bool, viewer: str) -> str:
+    return seal({"purpose": VIEW_TOKEN_PURPOSE, "user_id": user_id, "file_id": file_id, "run_scripts": run_scripts, "viewer": viewer})
+def view_grant(token: str, file_id: int, viewer: str) -> Optional[Tuple[int, bool]]:
     payload = unseal(token, FILE_VIEW_TOKEN_SECONDS)
     if not payload or payload.get("purpose") != VIEW_TOKEN_PURPOSE or payload.get("file_id") != file_id:
+        return None
+    if not viewer or not secrets.compare_digest(str(payload.get("viewer") or "").encode("utf-8"), viewer.encode("utf-8")):
         return None
     return payload["user_id"], payload.get("run_scripts") is True
 def delete_files_for_conversations(db: Session, conversation_ids: Iterable[int]) -> None:

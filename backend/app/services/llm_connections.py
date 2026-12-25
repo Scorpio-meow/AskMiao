@@ -110,7 +110,7 @@ async def validate_connection(
         if not (urlparse(api_base).hostname or "").endswith(FOUNDRY_ANTHROPIC_HOST_SUFFIX):
             raise SafeClientError(f"Foundry 上的 Claude 部署需要 Foundry 資源端點（*{FOUNDRY_ANTHROPIC_HOST_SUFFIX}）")
     if public_only:
-        is_valid, reason, _ = await validate_url_ssrf(api_base, DnsPool.USER_URL)
+        is_valid, reason, _ = await validate_url_ssrf(api_base, DnsPool.PERSONAL_LLM)
         if not is_valid:
             logger.info("拒絕個人 API 連線位址 %s: %s", api_base, reason)
             raise SafeClientError(PRIVATE_ADDRESS_MESSAGE)
@@ -189,7 +189,7 @@ def describe_connection_error(error: BaseException) -> str:
             return str(cause)
         cause = cause.__cause__ or cause.__context__
     import anthropic
-    if isinstance(error, (httpx.TimeoutException, anthropic.APITimeoutError)):
+    if isinstance(error, (TimeoutError, httpx.TimeoutException, anthropic.APITimeoutError)):
         return "連線逾時，請確認 API 位址可以連線"
     if isinstance(error, (httpx.HTTPError, anthropic.APIConnectionError)):
         return "無法連線到 API 位址"

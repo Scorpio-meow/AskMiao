@@ -3,10 +3,13 @@ import logging
 import torch
 import uvicorn
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from app import __version__
 from app.core.config import settings
+from app.core.error_response import invalid_request_response
 from app.core.lifespan import lifespan
-from app.core.security_logging import configure_log_handler, limit_malformed_request_logs, rotating_log_file_handler
+from app.core.limits import SHUTDOWN_GRACE_SECONDS
+from app.core.security_logging import configure_log_handler, limit_malformed_request_logs, rotating_log_file_handler, security_log_is_failing
 from app.middleware import setup_middlewares
 from app.api import chat, admin, documents, auth, api_tools, mcp, skills, llm_connections
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +29,7 @@ app = FastAPI(
     redoc_url="/redoc" if settings.ENABLE_API_DOCS else None,
     openapi_url="/openapi.json" if settings.ENABLE_API_DOCS else None
 )
+app.add_exception_handler(RequestValidationError, invalid_request_response)
 setup_middlewares(app)
 app.include_router(auth.router, tags=["authentication"])
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
@@ -43,7 +47,7 @@ async def root():
     return {"message": "ChatBot API is running"}
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy"}
+    return {"status": "healthy", "security_log": "failing" if security_log_is_failing() else "ok"}
 def create_app():
     try:
         cuda_available = torch.cuda.is_available()
@@ -80,6 +84,7 @@ if __name__ == "__main__":
         reload_dirs=reload_dirs if args.reload else None,
         reload_excludes=reload_excludes if args.reload else None,
         app_dir=BASE_DIR,
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS,
         log_config=None,
         server_header=False,
         proxy_headers=bool(settings.FORWARDED_ALLOW_IPS),

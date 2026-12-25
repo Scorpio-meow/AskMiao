@@ -4,6 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { describeRequestError } from '../utils/secureLogger';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { parseServerDate } from '../utils/serverDate';
+import { onSessionReset } from '../utils/sessionReset';
 import {
   Button,
   ConfirmDialog,
@@ -17,14 +18,12 @@ import SystemModelsCard from './Admin/SystemModelsCard';
 import InstructionsCard from '../components/InstructionsCard/InstructionsCard';
 import { instructionsService } from '../services/api';
 import UsersCard from './Admin/UsersCard';
+import { readDashboardCache, writeDashboardCache } from './Admin/dashboardCache';
 import styles from './AdminDashboard.module.css';
-const cache = {
-  statistics: { data: null, timestamp: 0 },
-  users: { data: null, timestamp: 0 },
-  documents: { data: null, timestamp: 0 }
-};
-const CACHE_TTL = 3 * 60 * 1000;
 let loadingPromise = null;
+onSessionReset(() => {
+  loadingPromise = null;
+});
 const formatDate = (value) => parseServerDate(value).toLocaleDateString('zh-TW');
 const countFormatter = new Intl.NumberFormat('zh-TW');
 const formatCount = (value) => countFormatter.format(value || 0);
@@ -46,18 +45,13 @@ function AdminDashboard() {
     if (loadingPromise && !force) {
       return loadingPromise;
     }
-    const now = Date.now();
-    if (!force) {
-      const statsValid = cache.statistics.data && (now - cache.statistics.timestamp) < CACHE_TTL;
-      const usersValid = cache.users.data && (now - cache.users.timestamp) < CACHE_TTL;
-      const docsValid = cache.documents.data && (now - cache.documents.timestamp) < CACHE_TTL;
-      if (statsValid && usersValid && docsValid) {
-        setStatistics(cache.statistics.data);
-        setUsers(cache.users.data);
-        setDocuments(cache.documents.data);
-        setLoading(false);
-        return;
-      }
+    const cached = force ? null : readDashboardCache();
+    if (cached) {
+      setStatistics(cached.statistics);
+      setUsers(cached.users);
+      setDocuments(cached.documents);
+      setLoading(false);
+      return;
     }
     setLoading(true);
     setError('');
@@ -78,10 +72,7 @@ function AdminDashboard() {
           api.get('/admin/documents', { signal: abortControllerRef.current.signal })
         ]);
         if (!isMountedRef.current) return;
-        const timestamp = Date.now();
-        cache.statistics = { data: statsResponse.data, timestamp };
-        cache.users = { data: usersResponse.data, timestamp };
-        cache.documents = { data: docsResponse.data, timestamp };
+        writeDashboardCache({ statistics: statsResponse.data, users: usersResponse.data, documents: docsResponse.data });
         setStatistics(statsResponse.data);
         setUsers(usersResponse.data);
         setDocuments(docsResponse.data);
@@ -108,6 +99,8 @@ function AdminDashboard() {
     });
     return () => {
       isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+      loadingPromise = null;
     };
   }, [loadData]);
   const handleConfirmDelete = async () => {

@@ -59,6 +59,7 @@ def stored_server():
     )
     db.add(server)
     db.commit()
+    McpManager.forget_negotiated_version(server.id)
     db.close()
     yield
     db = SessionLocal()
@@ -84,7 +85,7 @@ async def test_discovery_skips_lists_the_server_does_not_offer(upstream):
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}, request=request)
     upstream["handler"] = handler
     _, _, catalog = await McpManager.discover_server_tools({"transport_type": "http", "url": URL, "timeout": 5})
-    assert catalog == {"resources": [], "prompts": []}
+    assert (catalog["resources"], catalog["prompts"]) == ([], [])
     methods = [json.loads(r.content).get("method") for r in upstream["sent"] if r.method == "POST"]
     assert "resources/list" not in methods and "prompts/list" not in methods
 def tool(definitions, name):

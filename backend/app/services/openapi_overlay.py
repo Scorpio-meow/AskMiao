@@ -2,7 +2,9 @@ import copy
 import re
 from typing import Any, Dict, List
 from app.core.error_response import SafeClientError
+from app.core.limits import MAX_OPENAPI_TOTAL_BYTES, MAX_OVERLAY_WORK
 from app.services import jsonpath
+from app.services.spec_budget import Budget
 OVERLAY_VERSION_PATTERN = re.compile(r"^1\.[0-2](\.\d+)?$")
 MAX_OVERLAY_ACTIONS = 500
 def is_overlay(document: Any) -> bool:
@@ -82,11 +84,17 @@ def _remove(document: Dict[str, Any], nodes: List[jsonpath.Node]) -> None:
                 del parent[key]
         elif isinstance(parent, dict):
             parent.pop(key, None)
-def apply_overlay(document: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str, Any]:
+def apply_overlays(document: Dict[str, Any], overlays: List[Dict[str, Any]]) -> Dict[str, Any]:
+    size = Budget(MAX_OPENAPI_TOTAL_BYTES, SafeClientError, "Overlay 加入的內容超過上限")
+    work = Budget(MAX_OVERLAY_WORK, SafeClientError, "Overlay 的 JSONPath 運算量超過上限")
+    for overlay in overlays:
+        document = _apply_overlay(document, overlay, size, work)
+    return document
+def _apply_overlay(document: Dict[str, Any], overlay: Dict[str, Any], size: Budget, work: Budget) -> Dict[str, Any]:
     overlay_version(overlay)
     result = copy.deepcopy(document)
     for index, action in enumerate(_actions(overlay), start=1):
-        nodes = jsonpath.query(result, action["target"])
+        nodes = jsonpath.query(result, action["target"], work)
         if not nodes:
             continue
         if action.get("remove") is True:
@@ -95,9 +103,10 @@ def apply_overlay(document: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str
         if "update" in action:
             source = action["update"]
         elif isinstance(action.get("copy"), str):
-            sources = jsonpath.query(result, action["copy"])
+            sources = jsonpath.query(result, action["copy"], work)
             if len(sources) != 1:
                 raise SafeClientError(f"Overlay 第 {index} 個 action 的 copy 必須剛好選到一個節點（選到 {len(sources)} 個）")
+            size.spend_value(sources[0].value)
             source = copy.deepcopy(sources[0].value)
         else:
             continue
@@ -105,6 +114,7 @@ def apply_overlay(document: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str
         if len(kinds) > 1:
             raise SafeClientError(f"Overlay 第 {index} 個 action 選到的節點型別不一致")
         for node in nodes:
+            size.spend_value(source)
             where = "$" + "".join(f"[{k!r}]" for k in node.location)
             merged = _merge(node.value, source, where)
             if _kind(node.value) == "primitive":

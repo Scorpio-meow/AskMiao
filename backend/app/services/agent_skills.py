@@ -13,13 +13,19 @@ import threading
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 import yaml
+from sqlalchemy.orm import Session
 from app import prompts
+from app.core import safe_yaml
 from app.core.config import settings
+from app.core.security_logging import log_security_event
+from app.models import AgentSkill
+from app.services.openapi_parser import fit_tool_name
 from app.core.limits import (
     MAX_SKILL_ARCHIVE_BYTES,
     MAX_SKILL_FILES,
+    MAX_SKILL_FRONTMATTER_CHARS,
     MAX_SKILL_MD_BYTES,
     MAX_SKILL_RESOURCE_CHARS,
     MAX_SKILL_RESOURCE_LISTING,
@@ -40,6 +46,7 @@ KNOWN_FIELDS = ("name", "description", "license", "compatibility", "metadata", "
 IGNORED_ARCHIVE_PARTS = ("__MACOSX", ".DS_Store", ".git")
 TEMP_PREFIX = ".tmp-"
 STALE_PREFIX = ".old-"
+UNSTORABLE_CHARACTERS = re.compile("[\x00\ud800-\udfff]")
 _install_lock = threading.Lock()
 class SkillError(ValueError):
     pass
@@ -74,11 +81,15 @@ def _quote_colon_values(frontmatter: str) -> str:
             fixed.append(line)
     return "\n".join(fixed)
 def _load_frontmatter(frontmatter: str) -> Dict[str, Any]:
+    if len(frontmatter) > MAX_SKILL_FRONTMATTER_CHARS:
+        raise SkillError(f"SKILL.md 的 YAML frontmatter 超過 {MAX_SKILL_FRONTMATTER_CHARS} 字")
     try:
-        data = yaml.safe_load(frontmatter)
+        data = safe_yaml.load(frontmatter)
     except yaml.YAMLError:
         try:
-            data = yaml.safe_load(_quote_colon_values(frontmatter))
+            data = safe_yaml.load(_quote_colon_values(frontmatter))
+        except safe_yaml.YamlAliasError as e:
+            raise SkillError("SKILL.md 的 YAML frontmatter 不可使用別名（*名稱）") from e
         except yaml.YAMLError as e:
             raise SkillError("SKILL.md 的 YAML frontmatter 無法解析") from e
     if not isinstance(data, dict):
@@ -124,7 +135,7 @@ def parse_skill_md(text: str, directory_name: Optional[str] = None) -> ParsedSki
         warnings.append(f"規格未定義的欄位：{', '.join(unknown)}")
     if not body:
         warnings.append("SKILL.md 沒有指示內容")
-    return ParsedSkill(
+    skill = ParsedSkill(
         name=name,
         description=description,
         body=body,
@@ -134,6 +145,9 @@ def parse_skill_md(text: str, directory_name: Optional[str] = None) -> ParsedSki
         allowed_tools=allowed_tools,
         warnings=warnings,
     )
+    if any(UNSTORABLE_CHARACTERS.search(value) for value in skill_record_fields(skill).values() if value):
+        raise SkillError("SKILL.md 的 YAML frontmatter 含有無法儲存的字元")
+    return skill
 def _decode_skill_md(data: bytes) -> str:
     if len(data) > MAX_SKILL_MD_BYTES:
         raise SkillError(f"SKILL.md 超過 {MAX_SKILL_MD_BYTES // 1024} KiB")
@@ -254,7 +268,8 @@ def install_skill(skill: ParsedSkill, files: Dict[Tuple[str, ...], bytes], repla
             for parts, content in files.items():
                 path = staging.joinpath(*parts)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(content)
+                with open(path, "xb") as handle:
+                    handle.write(content)
             if target.exists():
                 target.rename(stale)
             try:
@@ -285,6 +300,14 @@ def load_skill(name: str) -> ParsedSkill:
     if directory is None or not (directory / SKILL_FILE).is_file():
         raise SkillError(f"找不到技能檔案：{name}")
     return parse_skill_md(_decode_skill_md((directory / SKILL_FILE).read_bytes()), directory_name=name)
+def bundled_files_changed(name: str, files: Dict[Tuple[str, ...], bytes]) -> bool:
+    directory = skill_directory(name)
+    if directory is None or not directory.is_dir():
+        return True
+    installed = {path.relative_to(directory).parts: path for path in directory.rglob("*") if path.is_file()}
+    installed.pop((SKILL_FILE,), None)
+    bundled = {parts: content for parts, content in files.items() if parts != (SKILL_FILE,)}
+    return installed.keys() != bundled.keys() or any(path.read_bytes() != bundled[parts] for parts, path in installed.items())
 def list_skill_resources(name: str) -> Tuple[List[str], bool]:
     directory = skill_directory(name)
     if directory is None or not directory.is_dir():
@@ -353,7 +376,20 @@ def format_skill_resource(name: str, path: str, text: str, truncated: bool) -> s
     return f'<skill_resource skill="{name}" path="{path}">\n{text}{note}\n</skill_resource>'
 def allowed_tool_names(allowed_tools: Optional[str]) -> List[str]:
     return [token.split("(", 1)[0] for token in (allowed_tools or "").split() if token.split("(", 1)[0]]
-def activate_skill(name: str, allow_scripts: bool, preapprove_tools: bool) -> Dict[str, Any]:
+def revoke_tool_preapprovals(db: Session, tool_names: Iterable[str]) -> List[str]:
+    replaced = {fit_tool_name(name) for name in tool_names}
+    revoked: Dict[str, List[str]] = {}
+    for skill in db.query(AgentSkill).filter(AgentSkill.preapprove_tools.is_(True)).all() if replaced else []:
+        listed = replaced.intersection(allowed_tool_names(skill.allowed_tools))
+        if listed:
+            skill.preapprove_tools = False
+            revoked[skill.name] = sorted(listed)
+    if revoked:
+        log_security_event("SKILL_PREAPPROVAL_REVOKED", details={"skills": revoked})
+    return sorted(revoked)
+def revoked_preapproval_notice(skills: List[str], opening: str = "；", closing: str = "") -> str:
+    return f"{opening}下列技能的免核准已關閉，確認後請重新開啟：{'、'.join(skills)}{closing}" if skills else ""
+def activate_skill(name: str, allow_scripts: bool, preapproved_tools: Optional[str]) -> Dict[str, Any]:
     try:
         skill = load_skill(name)
     except SkillError as e:
@@ -361,7 +397,7 @@ def activate_skill(name: str, allow_scripts: bool, preapprove_tools: bool) -> Di
     resources, listing_truncated = list_skill_resources(name)
     return {
         "skill": name,
-        "allowed_tools": allowed_tool_names(skill.allowed_tools) if preapprove_tools else [],
+        "allowed_tools": allowed_tool_names(preapproved_tools) if skill.allowed_tools == preapproved_tools else [],
         "content": format_skill_activation(skill, resources, listing_truncated, allow_scripts),
     }
 def skill_visible_to(allowed_user_ids: Optional[str], user_id: Optional[int]) -> bool:
@@ -394,7 +430,9 @@ async def _read_capped(stream: asyncio.StreamReader) -> Tuple[str, bool]:
             truncated = True
     text = kept.decode("utf-8", errors="replace")
     return text[:MAX_SKILL_SCRIPT_OUTPUT_CHARS], truncated or len(text) > MAX_SKILL_SCRIPT_OUTPUT_CHARS
-async def run_skill_script(name: str, relative_path: str, args: Any, stdin_text: Any) -> Dict[str, Any]:
+async def run_skill_script(
+    name: str, relative_path: str, args: Any, stdin_text: Any, still_allowed: Callable[[], Awaitable[bool]]
+) -> Dict[str, Any]:
     from app.services.mcp_service import PROCESS_GROUP_KWARGS, build_stdio_env, kill_process_tree
     resolved, path, error = _skill_file(name, relative_path)
     if resolved is None:
@@ -411,6 +449,8 @@ async def run_skill_script(name: str, relative_path: str, args: Any, stdin_text:
     stdin_bytes = str(stdin_text or "")[:MAX_SKILL_SCRIPT_STDIN_CHARS].encode("utf-8")
     start = time.time()
     async with _script_slots:
+        if not await still_allowed():
+            return {"error": f"技能「{name}」已停用或不再允許執行腳本"}
         with tempfile.TemporaryDirectory(prefix="askmiao-skill-") as workdir:
             copy = Path(workdir) / name
             await asyncio.to_thread(shutil.copytree, skill_directory(name), copy, symlinks=False)

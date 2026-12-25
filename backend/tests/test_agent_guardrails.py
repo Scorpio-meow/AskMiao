@@ -1,11 +1,14 @@
 import asyncio
+import base64
 import contextlib
 import copy
 import gc
+import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+import pymupdf
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -32,6 +35,7 @@ from app.rag.tool_approval import approval_broker
 from app.rag.retrievers.hybrid import RetrievedChunk
 from app.rag.tools import ResearchToolRegistry, is_web_fetch_domain_allowed
 from app.rag.types import Document
+from app.services.file_builders import ExtractionSlots
 class StaticRetriever:
     def smart_search(self, query, target_document=None):
         doc = Document(page_content="特休依年資計算", metadata={"source": "leave.txt", "chunk_index": 0, "chunk_id": 7})
@@ -494,6 +498,36 @@ def test_knowledge_base_catalog_stays_within_its_limit(tmp_path, monkeypatch):
     assert "份文件未列出" in description
     assert filenames == []
     engine.dispose()
+@pytest.mark.parametrize("stored", ["甲," * 5_000, None])
+def test_one_very_long_description_does_not_hide_the_other_documents(tmp_path, monkeypatch, stored):
+    engine = create_engine(f"sqlite:///{tmp_path / 'long.db'}")
+    database_module.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        session.add_all([
+            DbDocument(filename="long.txt", content="甲," + "乙" * 5_000 + "\n內容", description=stored, file_type="txt"),
+            DbDocument(filename="leave.txt", content="特休依年資計算", description="請假規定", file_type="txt"),
+        ])
+        session.commit()
+    monkeypatch.setattr(database_module, "SessionLocal", Session)
+    description, filenames = ResearchToolRegistry()._build_knowledge_base_description()
+    assert filenames == ["long.txt", "leave.txt"]
+    assert "請假規定" in description and "份文件未列出" not in description
+    engine.dispose()
+@pytest.mark.parametrize("filler", ["<", "\x1f<", "\"", "\\"])
+def test_a_description_that_grows_when_escaped_does_not_hide_the_other_documents(tmp_path, monkeypatch, filler):
+    engine = create_engine(f"sqlite:///{tmp_path / 'escaped.db'}")
+    database_module.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        session.add(DbDocument(filename="long.txt", content="內容", description="甲," + filler * 5_000, file_type="txt"))
+        session.add_all(DbDocument(filename=f"doc-{index}.txt", content="內容", description=f"規定{index}" + "，說明" * 60, file_type="txt") for index in range(6))
+        session.commit()
+    monkeypatch.setattr(database_module, "SessionLocal", Session)
+    description, filenames = ResearchToolRegistry()._build_knowledge_base_description()
+    assert filenames == ["long.txt", *(f"doc-{index}.txt" for index in range(6))]
+    assert "規定5" + "，說明" * 60 in description and "份文件未列出" not in description
+    engine.dispose()
 def test_file_names_that_imitate_a_marker_are_not_offered_as_options(monkeypatch):
     from app.models import database
     monkeypatch.setattr(database, "SessionLocal", lambda: (_ for _ in ()).throw(RuntimeError("no database")))
@@ -758,6 +792,51 @@ async def test_subagents_cannot_write_and_report_their_failures(monkeypatch):
     assert executed == []
     delegated = next(m for m in llm.main_messages[1] if m.get("role") == "tool")["content"]
     assert "沒辦法寫檔" in delegated and "子任務執行失敗（錯誤代碼：" in delegated
+@pytest.mark.asyncio
+async def test_tool_calls_of_subagents_count_towards_the_limit_of_the_answer(monkeypatch):
+    monkeypatch.setattr("app.rag.research_session.MAX_TOOL_CALLS_PER_ANSWER", 4, raising=False)
+    agent = subagent_agent(monkeypatch)
+    many = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "x"}}] * 3}
+    llm = RoutedLLM([delegate("甲", "乙"), answer("完成")], {"甲": [many, answer("甲完成")], "乙": [many, answer("乙完成")]}).install(monkeypatch)
+    events = await collect(research(agent, "整理資料", mode="agent", approval_user_id=7))
+    assert len(events[-1]["data"]["research_trace"]) == 4
+    assert llm.stream_calls == 1 and events[-1]["data"]["answer"] == "完成"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns, reply", [(3, answer("國內 [9]")), (1, tool_call("search_knowledge_base", {"query": "國內"}))])
+async def test_citations_of_subagents_are_checked_off_the_event_loop(monkeypatch, turns, reply):
+    monkeypatch.setattr(agent_module, "MAX_SUBAGENT_TURNS", turns)
+    agent = subagent_agent(monkeypatch)
+    threads = []
+    original = agent_module.ResearchSession.drop_unknown_citations
+    def tracking(session, text):
+        threads.append(threading.get_ident())
+        return original(session, text)
+    monkeypatch.setattr(agent_module.ResearchSession, "drop_unknown_citations", tracking)
+    RoutedLLM([delegate("國內"), answer("完成")], {"國內": [reply]}).install(monkeypatch)
+    await collect(research(agent, "整理資料", mode="agent", approval_user_id=7))
+    assert threads and threading.get_ident() not in threads
+@pytest.mark.asyncio
+async def test_other_work_continues_between_refused_tool_calls(monkeypatch):
+    agent, registry = make_agent(monkeypatch)
+    refused = []
+    turns_taken = []
+    original = agent_module.ResearchSession.refuse_tool_call
+    def tracking(session, name, arguments):
+        refused.append(len(turns_taken))
+        return original(session, name, arguments)
+    monkeypatch.setattr(agent_module.ResearchSession, "refuse_tool_call", tracking)
+    calls = [{"id": f"c{i}", "function": {"name": "web_fetch", "arguments": {"url": f"https://unknown.example/{i}"}}} for i in range(20)]
+    ScriptedLLM([{"role": "assistant", "content": "", "tool_calls": calls}, answer("好")]).install(monkeypatch)
+    async def other_work():
+        while True:
+            turns_taken.append(None)
+            await asyncio.sleep(0)
+    other = asyncio.create_task(other_work())
+    try:
+        await collect(research(agent, "問題"))
+    finally:
+        other.cancel()
+    assert len(refused) == 20 and len(set(refused)) == 20
 @pytest.mark.asyncio
 async def test_subagent_reports_when_it_runs_out_of_turns(monkeypatch):
     monkeypatch.setattr(agent_module, "MAX_SUBAGENT_TURNS", 1)
@@ -1059,3 +1138,61 @@ def test_filter_date_range_expands_days_and_months():
     for date_range, reason in (("2026-01-01 到 2026-03-01", "31"), ("2026-08-15 到 2026-08-01", "早於"), ("2026-02-30 到 2026-03-02", "無效")):
         with pytest.raises(ValueError, match=reason):
             _expand_target_dates(date_range)
+@pytest.mark.anyio
+async def test_oversized_tool_arguments_are_shortened_in_steps(monkeypatch):
+    agent, registry = make_agent(monkeypatch)
+    received = []
+    async def fake_execute(name, arguments, user_id=None, conversation_id=None):
+        received.append(arguments)
+        return {"ok": True}
+    monkeypatch.setattr(registry, "execute_tool", fake_execute)
+    monkeypatch.setattr(registry, "approval_requirement", lambda name, arguments=None, user_id=None, conversation_id=None: None)
+    large = {"filename": "a.md", "content": "x" * 50_000, "rows": [["y" * 50_000]]}
+    ScriptedLLM([tool_call("export", large, "c1"), tool_call("export", {"filename": "b.md"}, "c2"), answer("完成")]).install(monkeypatch)
+    events = await collect(research(agent, "匯出"))
+    assert received == [large, {"filename": "b.md"}]
+    shown = [event["data"]["arguments"] for event in events if event["event"] in ("step_start", "step_end")]
+    assert all(len(json.dumps(arguments, ensure_ascii=False)) < 9_000 for arguments in shown)
+    assert shown[0]["filename"] == "a.md" and shown[0]["content"].endswith("…") and shown[2] == {"filename": "b.md"}
+@pytest.mark.anyio
+async def test_an_answer_takes_no_more_tool_calls_after_the_total_size_limit(monkeypatch):
+    agent, registry = make_agent(monkeypatch)
+    executed = []
+    async def fake_execute(name, arguments, user_id=None, conversation_id=None):
+        executed.append(arguments["part"])
+        return {"ok": True}
+    monkeypatch.setattr(registry, "execute_tool", fake_execute)
+    monkeypatch.setattr(registry, "approval_requirement", lambda name, arguments=None, user_id=None, conversation_id=None: None)
+    monkeypatch.setattr("app.rag.research_session.MAX_TOOL_CALL_CHARS_PER_ANSWER", 2_500, raising=False)
+    ScriptedLLM([tool_call("export", {"part": part, "content": "x" * 1_000}, f"c{part}") for part in range(5)]).install(monkeypatch)
+    events = await collect(research(agent, "匯出"))
+    assert executed == [0, 1]
+    assert events[-1]["event"] == "done" and events[-1]["data"]["answer"] == "串流答案"
+@pytest.mark.asyncio
+async def test_pages_that_have_not_started_are_not_read_after_the_answer_is_stopped(monkeypatch):
+    with pymupdf.open() as document:
+        for _ in range(9):
+            document.new_page()
+        data_url = "data:application/pdf;base64," + base64.b64encode(document.tobytes()).decode()
+    slots, started, finish, pages = ExtractionSlots(1), threading.Event(), threading.Event(), []
+    def read_page(png):
+        pages.append(len(png))
+        started.set()
+        finish.wait(20)
+        return "掃描頁的文字"
+    monkeypatch.setattr(agent_module, "ocr_slots", slots)
+    monkeypatch.setattr(agent_module, "_attachment_ocr", lambda: read_page)
+    agent, _ = make_agent(monkeypatch)
+    attachment = {"filename": "scan.pdf", "file_type": "application/pdf", "data_url": data_url}
+    asking = asyncio.create_task(collect(research(agent, "摘要", attachments=[attachment], approval_user_id=1)))
+    try:
+        assert await asyncio.to_thread(started.wait, 20)
+        asking.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asking
+    finally:
+        finish.set()
+    async with asyncio.timeout(20):
+        while slots.locked():
+            await asyncio.sleep(0.01)
+    assert 1 <= len(pages) <= 4

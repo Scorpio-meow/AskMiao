@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Optional, Tuple
+from app.core.limits import MAX_STRUCTURED_TEXT_CHARS, MAX_STRUCTURED_TEXT_EXPANSION
 KIND_PLAIN = "plain"
 KIND_JSON = "json"
 KIND_JSONL = "jsonl"
@@ -17,6 +18,13 @@ WARNING_PARSE_FAILED = "結構化解析失敗，已改用純文字處理"
 WARNING_OVER_LIMIT = "內容超過結構化解析上限，已改用純文字處理"
 class StructuredDataError(ValueError):
     pass
+class TextBudget:
+    def __init__(self, source_size: int):
+        self.left = max(MAX_STRUCTURED_TEXT_CHARS, source_size * MAX_STRUCTURED_TEXT_EXPANSION)
+    def spend(self, chars: int) -> None:
+        self.left -= chars
+        if self.left < 0:
+            raise StructuredDataError("結構化資料展開後的文字超過上限")
 @dataclass(frozen=True)
 class StructuredRecord:
     record_index: int

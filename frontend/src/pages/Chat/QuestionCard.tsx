@@ -9,8 +9,7 @@ const QuestionCard: React.FC<QuestionCardProps> = ({ question }) => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const send = async (value: string) => {
-    const answer = value.trim();
+  const send = async (answer: string) => {
     if (!answer || sending !== null) return;
     setSending(answer);
     setError(null);
@@ -49,7 +48,7 @@ const QuestionCard: React.FC<QuestionCardProps> = ({ question }) => {
         className={styles.custom}
         onSubmit={(event) => {
           event.preventDefault();
-          send(draft);
+          send(draft.trim());
         }}
       >
         <TextField

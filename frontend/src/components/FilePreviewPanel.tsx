@@ -1,16 +1,20 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import type { FilePreview, PreviewBlock, PreviewRun, PreviewSheet, PreviewSlide, PreviewSource } from '../services/api';
 import { describeRequestError } from '../utils/secureLogger';
+import ErrorBoundary from './ErrorBoundary';
+import { createPageQueue, type PageQueue } from './pageQueue';
+import { previewFailure, type PreviewFailure } from './previewFailure';
 import { Alert, Button, Icon, IconButton, Spinner, Tab, Tabs, Tooltip } from './ui';
 import MarkdownContent from '../pages/Chat/MarkdownContent';
 import styles from './FilePreviewPanel.module.css';
-const PAGE_LOAD_DELAY_MS = 300;
 const PAGE_PRELOAD_MARGIN = '300px 0px';
 const PANEL_MIN_WIDTH = 320;
 const SPLIT_MAIN_MIN_WIDTH = 360;
 const PEEK_PAGE_GAP = 96;
 const RESIZE_STEP = 32;
 const DESKTOP_PAGE_WIDTH = 1280;
+const PAGE_BATCH = 50;
+const CONCURRENT_PAGE_LOADS = 2;
 const LEVEL_CLASSES = [styles.level0, styles.level1, styles.level2, styles.level3, styles.level4];
 const levelClass = (level: number) => LEVEL_CLASSES[Math.min(Math.max(level, 0), LEVEL_CLASSES.length - 1)];
 const Loading: React.FC<{ label: string }> = ({ label }) => (
@@ -29,22 +33,27 @@ const Runs: React.FC<{ runs: PreviewRun[] }> = ({ runs }) => (
     })}
   </>
 );
+const TruncatedNote: React.FC<{ reason: string }> = ({ reason }) => (
+  <p className={styles.note}>{reason}，只顯示前面一部分；完整內容請下載檔案。</p>
+);
 const TableView: React.FC<{ rows: string[][]; truncated: boolean }> = ({ rows, truncated }) => (
   <>
-    <div className={styles.tableWrap}>
-      <table className={styles.table}>
-        <tbody>
-          {rows.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {row.map((cell, cellIndex) => (rowIndex === 0
-                ? <th key={cellIndex} scope="col">{cell}</th>
-                : <td key={cellIndex}>{cell}</td>))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-    {truncated && <p className={styles.note}>表格很大，只顯示前面一部分；完整內容請下載檔案。</p>}
+    {rows.length > 0 && (
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, cellIndex) => (rowIndex === 0
+                  ? <th key={cellIndex} scope="col">{cell}</th>
+                  : <td key={cellIndex}>{cell}</td>))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    {truncated && <TruncatedNote reason="表格很大" />}
   </>
 );
 const listNumbers = (blocks: PreviewBlock[]): Array<number | null> => {
@@ -54,9 +63,10 @@ const listNumbers = (blocks: PreviewBlock[]): Array<number | null> => {
       counters.length = 0;
       return null;
     }
-    counters.length = block.level + 1;
-    counters[block.level] = (counters[block.level] || 0) + 1;
-    return block.ordered ? counters[block.level] : null;
+    const level = Math.max(block.level, 0);
+    counters.length = level + 1;
+    counters[level] = (counters[level] || 0) + 1;
+    return block.ordered ? counters[level] : null;
   });
 };
 const DocumentView: React.FC<{ blocks: PreviewBlock[]; truncated: boolean }> = ({ blocks, truncated }) => {
@@ -79,21 +89,22 @@ const DocumentView: React.FC<{ blocks: PreviewBlock[]; truncated: boolean }> = (
         if (block.type === 'table') return <TableView key={index} rows={block.rows} truncated={block.truncated} />;
         return <p key={index}><Runs runs={block.runs} /></p>;
       })}
-      {truncated && <p className={styles.note}>文件很長，只顯示前面一部分；完整內容請下載檔案。</p>}
+      {truncated && <TruncatedNote reason="文件很長" />}
     </article>
   );
 };
-const SheetsView: React.FC<{ sheets: PreviewSheet[] }> = ({ sheets }) => {
+const SheetsView: React.FC<{ sheets: PreviewSheet[]; truncated: boolean }> = ({ sheets, truncated }) => {
   const [active, setActive] = useState(0);
   const sheet = sheets[active];
   return (
     <>
+      {truncated && <TruncatedNote reason="工作表很多" />}
       {sheets.length > 1 && (
         <Tabs value={active} onChange={(_, value) => setActive(value)}>
           {sheets.map((item, index) => <Tab key={index} label={item.name} value={index} />)}
         </Tabs>
       )}
-      {!sheet || sheet.rows.length === 0
+      {!sheet || (sheet.rows.length === 0 && !sheet.truncated)
         ? <p className={styles.note}>這張工作表沒有內容。</p>
         : <TableView rows={sheet.rows} truncated={sheet.truncated} />}
     </>
@@ -119,61 +130,77 @@ const SlidesView: React.FC<{ slides: PreviewSlide[]; truncated: boolean }> = ({ 
         </li>
       ))}
     </ol>
-    {truncated && <p className={styles.note}>簡報很長，只顯示前面一部分；完整內容請下載檔案。</p>}
+    {truncated && <TruncatedNote reason="簡報很長" />}
   </>
 );
-const PdfPage: React.FC<{ source: PreviewSource; pageNumber: number }> = ({ source, pageNumber }) => {
+export const PagePlaceholder: React.FC<{ failure: PreviewFailure | null; onRetry: () => void }> = ({ failure, onRetry }) => (
+  <div className={styles.pagePlaceholder}>
+    {failure ? (
+      <>
+        <span>{failure.message}{failure.busy && '。這一頁會自動重試。'}</span>
+        <Button size="sm" variant="outline" onClick={onRetry}>重新載入這一頁</Button>
+      </>
+    ) : <Spinner size={18} color="var(--color-primary)" />}
+  </div>
+);
+const PdfPage: React.FC<{ source: PreviewSource; pageNumber: number; queue: PageQueue }> = ({ source, pageNumber, queue }) => {
   const frame = useRef<HTMLElement>(null);
   const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<PreviewFailure | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const element = frame.current;
     if (!element) return undefined;
     const controller = new AbortController();
     let objectUrl: string | null = null;
-    let timer: number | undefined;
-    let loading = false;
-    const load = () => {
-      loading = true;
-      setFailed(false);
-      source.page(pageNumber, controller.signal)
-        .then((blob) => {
-          if (controller.signal.aborted) return;
-          observer?.disconnect();
-          objectUrl = URL.createObjectURL(blob);
-          setUrl(objectUrl);
-        })
-        .catch((err) => {
-          if (controller.signal.aborted) return;
-          console.warn('載入預覽頁面失敗', describeRequestError(err));
-          loading = false;
-          setFailed(true);
-        });
-    };
+    const page = queue({
+      load: () => source.page(pageNumber, controller.signal),
+      onStart: () => setFailure(null),
+      onLoaded: (blob) => {
+        observer?.disconnect();
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      },
+      onFailed: setFailure,
+    });
     const observer = typeof IntersectionObserver === 'undefined'
       ? null
-      : new IntersectionObserver((entries) => {
-        window.clearTimeout(timer);
-        if (!loading && entries.some((entry) => entry.isIntersecting)) {
-          timer = window.setTimeout(load, PAGE_LOAD_DELAY_MS);
-        }
-      }, { rootMargin: PAGE_PRELOAD_MARGIN });
+      : new IntersectionObserver((entries) => page.setVisible(entries[entries.length - 1].isIntersecting), { rootMargin: PAGE_PRELOAD_MARGIN });
     if (observer) observer.observe(element);
-    else load();
+    else page.setVisible(true);
     return () => {
+      page.stop();
       controller.abort();
-      window.clearTimeout(timer);
       observer?.disconnect();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [source, pageNumber]);
+  }, [source, pageNumber, queue, attempt]);
+  const retry = () => {
+    setFailure(null);
+    setAttempt((value) => value + 1);
+  };
   return (
     <figure ref={frame} className={styles.page}>
       {url
         ? <img src={url} alt={`第 ${pageNumber} 頁`} className={styles.pageImage} />
-        : <div className={styles.pagePlaceholder}>{failed ? '這一頁暫時無法顯示，捲開再回來會重新載入' : <Spinner size={18} color="var(--color-primary)" />}</div>}
+        : <PagePlaceholder failure={failure} onRetry={retry} />}
       <figcaption className={styles.pageNumber}>第 {pageNumber} 頁</figcaption>
     </figure>
+  );
+};
+const PagesView: React.FC<{ source: PreviewSource; pageCount: number }> = ({ source, pageCount }) => {
+  const [limit, setLimit] = useState(PAGE_BATCH);
+  const [queue] = useState(() => createPageQueue(CONCURRENT_PAGE_LOADS));
+  const shown = Math.min(limit, pageCount);
+  return (
+    <div className={styles.pages}>
+      {Array.from({ length: shown }, (_, index) => <PdfPage key={index} source={source} pageNumber={index + 1} queue={queue} />)}
+      {shown < pageCount && (
+        <Button size="sm" variant="outline" onClick={() => setLimit(shown + PAGE_BATCH)}>
+          顯示更多頁（已顯示 {shown}，共 {pageCount}）
+        </Button>
+      )}
+    </div>
   );
 };
 type HtmlPreviewData = Extract<FilePreview, { type: 'html' }>;
@@ -281,7 +308,7 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
       {mode === 'source' && (
         <div className={styles.sourceArea}>
           <pre className={styles.text}>{preview.text}</pre>
-          {preview.truncated && <p className={styles.note}>內容很長，只顯示前面一部分；完整內容請下載檔案。</p>}
+          {preview.truncated && <TruncatedNote reason="內容很長" />}
         </div>
       )}
     </div>
@@ -290,15 +317,11 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
 export const PreviewContent: React.FC<{ preview: FilePreview; source: PreviewSource }> = ({ preview, source }) => {
   switch (preview.type) {
     case 'pages':
-      return (
-        <div className={styles.pages}>
-          {Array.from({ length: preview.page_count }, (_, index) => <PdfPage key={index} source={source} pageNumber={index + 1} />)}
-        </div>
-      );
+      return <PagesView source={source} pageCount={preview.page_count} />;
     case 'document':
       return <DocumentView blocks={preview.blocks} truncated={preview.truncated} />;
     case 'sheets':
-      return <SheetsView sheets={preview.sheets} />;
+      return <SheetsView sheets={preview.sheets} truncated={preview.truncated} />;
     case 'slides':
       return <SlidesView slides={preview.slides} truncated={preview.truncated} />;
     case 'html':
@@ -310,11 +333,16 @@ export const PreviewContent: React.FC<{ preview: FilePreview; source: PreviewSou
         <>
           {preview.notice && <Alert severity="info">{preview.notice}</Alert>}
           {preview.type === 'markdown' ? <MarkdownContent content={preview.text} /> : <pre className={styles.text}>{preview.text}</pre>}
-          {preview.truncated && <p className={styles.note}>內容很長，只顯示前面一部分；完整內容請下載檔案。</p>}
+          {preview.truncated && <TruncatedNote reason="內容很長" />}
         </>
       );
   }
 };
+export const PreviewLoadFailure: React.FC<{ failure: PreviewFailure; onRetry: () => void }> = ({ failure, onRetry }) => (
+  <Alert severity={failure.busy ? 'warning' : 'error'} action={<Button size="sm" variant="outline" onClick={onRetry}>重試</Button>}>
+    {failure.message}
+  </Alert>
+);
 interface FilePreviewPanelProps {
   source: PreviewSource;
   placement: 'split' | 'peek';
@@ -330,21 +358,28 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({ source, plac
   const [dragging, setDragging] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState<FilePreview | null>(null);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<PreviewFailure | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     source.load()
       .then((value) => {
         if (active) setPreview(value);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         console.warn('載入檔案預覽失敗', describeRequestError(err));
-        if (active) setError('無法預覽這個檔案，可能已被刪除；請稍後再試或直接下載');
+        const failed = await previewFailure(err, '無法預覽這個檔案，可能已被刪除；請稍後再試或直接下載');
+        if (active) setFailure(failed);
       });
     return () => {
       active = false;
     };
-  }, [source]);
+  }, [source, attempt]);
+  const retry = () => {
+    setFailure(null);
+    setAttempt((value) => value + 1);
+    title.current?.focus();
+  };
   const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => {
     title.current?.focus();
@@ -442,9 +477,13 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({ source, plac
         </Tooltip>
       </header>
       <div className={preview?.type === 'html' ? `${styles.body} ${styles.bodyFlush}` : styles.body}>
-        {error && <Alert severity="error">{error}</Alert>}
-        {!error && !preview && <Loading label="載入預覽…" />}
-        {preview && <PreviewContent preview={preview} source={source} />}
+        {failure && <PreviewLoadFailure failure={failure} onRetry={retry} />}
+        {!failure && !preview && <Loading label="載入預覽…" />}
+        {preview && (
+          <ErrorBoundary fallback={<Alert severity="error">無法顯示這個檔案的預覽，請直接下載檔案。</Alert>}>
+            <PreviewContent preview={preview} source={source} />
+          </ErrorBoundary>
+        )}
       </div>
     </aside>
   );

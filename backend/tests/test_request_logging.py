@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import traceback
 from types import SimpleNamespace
 import h11
 import httpx
@@ -10,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from app.core import body_limit, llm_client
 from app.core.access_log import AccessLogMiddleware
 from app.core.config import Settings, settings
@@ -21,7 +22,7 @@ from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core import security_logging
 from app.core.security_logging import MalformedRequestLogFilter, configure_log_handler, log_fields, log_formatter, log_security_event, rotating_log_file_handler
 from app.middleware import setup_middlewares
-from app.models.database import engine
+from app.models.database import engine, keep_stored_values_out_of_error_messages
 from app.rag.tools import ResearchToolRegistry
 from test_llm_providers import completion_stream
 LOCAL_OLLAMA = LlmEndpoint("ollama", "http://localhost:11434", None, None, False)
@@ -90,13 +91,26 @@ def test_the_libraries_that_call_models_do_not_log_request_addresses():
     for name in ("httpx", "httpx2", "httpcore.connection", "httpcore2.connection"):
         assert not logging.getLogger(name).isEnabledFor(logging.INFO)
 def test_database_errors_do_not_repeat_the_stored_values(formatted_logs):
-    with pytest.raises(OperationalError) as failure, engine.connect() as connection:
-        connection.execute(text("SELECT * FROM no_such_table WHERE v = :v"), {"v": "stored-secret"})
-    assert "no_such_table" in str(failure.value) and "stored-secret" not in str(failure.value)
+    stored = "stored-secret"
+    with pytest.raises(DBAPIError) as failure, engine.connect() as connection:
+        connection.execute(text("SELECT * FROM no_such_table WHERE v = :v"), {"v": stored})
+    logged = "".join(traceback.format_exception(failure.value))
+    assert "no_such_table" in logged and stored not in logged
+@pytest.mark.parametrize("sqlstate, primary, expected", [
+    ("23505", 'duplicate key value violates unique constraint "users_email_key"', 'duplicate key value violates unique constraint "users_email_key" (SQLSTATE 23505)'),
+    ("22P02", 'invalid input syntax for type integer: "stored-secret"', "SQLSTATE 22P02"),
+])
+def test_postgresql_errors_keep_only_the_part_without_stored_values(sqlstate, primary, expected):
+    error = Exception(f"{primary}\nLINE 1: INSERT INTO users VALUES ('stored-secret')\nDETAIL:  Key (email)=(stored-secret) already exists.")
+    error.diag = SimpleNamespace(sqlstate=sqlstate, message_primary=primary)
+    wrapped = DBAPIError("INSERT INTO users VALUES (%(v)s)", {"v": "stored-secret"}, error, hide_parameters=True)
+    keep_stored_values_out_of_error_messages(SimpleNamespace(original_exception=error, sqlalchemy_exception=wrapped))
+    assert str(error) == expected
+    assert expected in str(wrapped) and "stored-secret" not in str(wrapped)
 def test_errors_before_the_request_is_read_keep_the_error_format_and_headers(monkeypatch, formatted_logs):
     def database_is_down(headers):
         raise RuntimeError("database is down")
-    monkeypatch.setattr(body_limit, "_access_token_claims", database_is_down)
+    monkeypatch.setattr(body_limit, "_access_token_user", database_is_down)
     app = FastAPI()
     setup_middlewares(app)
     response = TestClient(app, raise_server_exceptions=False).post("/api/chat/send", json={}, headers={"Origin": settings.allowed_origins_list[0]})
@@ -135,8 +149,9 @@ def test_error_payload_and_security_events_carry_the_request_id(isolated_log_dir
     )
     assert "[req-for-error-001]" in security_line
     assert json.loads(security_line.split("] ", 1)[1])["request_id"] == "req-for-error-001"
-def _security_entries(log_dir, event_type):
-    lines = (log_dir / "security.log").read_text(encoding="utf-8").splitlines()
+def _security_entries(log_dir, event_type, filename="security.log"):
+    path = log_dir / filename
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     entries = [json.loads(line.split("] ", 1)[1]) for line in lines]
     return [entry for entry in entries if entry["event_type"] == event_type]
 def test_repeated_denials_are_counted_instead_of_written_one_by_one(isolated_log_dir, monkeypatch):
@@ -148,7 +163,8 @@ def test_repeated_denials_are_counted_instead_of_written_one_by_one(isolated_log
     log_security_event("ADMIN_ACCESS_DENIED", user_id=8, severity="WARNING")
     now[0] += 61
     log_security_event("USER_LOGIN", user_id=7)
-    first, other_user, summary = _security_entries(isolated_log_dir, "ADMIN_ACCESS_DENIED")[before:]
+    first, *progress, other_user, summary = _security_entries(isolated_log_dir, "ADMIN_ACCESS_DENIED")[before:]
+    assert [(entry["details"]["repeated"], entry["details"]["ongoing"]) for entry in progress] == [(10, True), (100, True)]
     assert (first["user_id"], other_user["user_id"], "details" in first) == (7, 8, False)
     assert (summary["user_id"], summary["severity"], summary["details"]["repeated"]) == (7, "WARNING", 299)
 def test_different_targets_are_written_up_to_a_limit_and_counts_survive_a_shutdown(isolated_log_dir):
@@ -160,10 +176,30 @@ def test_different_targets_are_written_up_to_a_limit_and_counts_survive_a_shutdo
     assert [entry["details"].get("username") for entry in entries] == [f"u{index}" for index in range(10)] + [None]
     assert entries[-1]["details"]["repeated"] == 5
 def test_changes_are_always_written_one_by_one(isolated_log_dir):
-    before = len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED"))
+    before = len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED", "security-admin.log"))
     for _ in range(5):
         log_security_event("ADMIN_USER_UPDATED", user_id=1, details={"target_user_id": 2})
-    assert len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED")) == before + 5
+    assert len(_security_entries(isolated_log_dir, "ADMIN_USER_UPDATED", "security-admin.log")) == before + 5
+    assert _security_entries(isolated_log_dir, "ADMIN_USER_UPDATED") == []
+def test_repeated_changes_by_one_user_to_their_own_account_are_counted(isolated_log_dir):
+    changes = {
+        "LLM_CONNECTION_UPDATED": {"connection_id": 3}, "USER_EMAIL_UPDATED": {"new_email": "a@example.com"},
+        "USER_LOGIN": {"username": "member"}, "USER_LOGOUT": None, "PASSWORD_CHANGED": None,
+    }
+    for event, details in changes.items():
+        before = len(_security_entries(isolated_log_dir, event))
+        for _ in range(5):
+            log_security_event(event, user_id=41, details=details)
+        security_logging.flush_repeated_events()
+        first, summary = _security_entries(isolated_log_dir, event)[before:]
+        assert first.get("details") == details and summary["details"]["repeated"] == 4
+def test_different_changes_to_the_same_path_are_written_separately(isolated_log_dir):
+    before = len(_security_entries(isolated_log_dir, "USER_EMAIL_UPDATED"))
+    for address in ("a@example.com", "b@example.com"):
+        log_security_event("USER_EMAIL_UPDATED", user_id=42, details={"new_email": address})
+    assert [entry["details"] for entry in _security_entries(isolated_log_dir, "USER_EMAIL_UPDATED")[before:]] == [
+        {"new_email": "a@example.com"}, {"new_email": "b@example.com"},
+    ]
 def test_an_unused_handler_on_the_same_file_does_not_block_rotation(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "LOG_DIR", str(tmp_path))
     monkeypatch.setattr(security_logging, "LOG_FILE_MAX_BYTES", 200)
@@ -207,7 +243,7 @@ def test_blocked_requests_reach_neither_the_token_check_nor_the_access_log(monke
     origin = settings.allowed_origins_list[0]
     with TestClient(app) as client:
         responses = [client.post("/api/chat/send", headers={"Authorization": "Bearer forged", "Origin": origin}) for _ in range(5)]
-    assert [response.status_code for response in responses] == [200, 200, 429, 429, 429]
+    assert [response.status_code for response in responses] == [401, 401, 429, 429, 429]
     assert responses[-1].headers["access-control-allow-origin"] == origin
     assert len(decoded) == 2 and len(_access_lines(formatted_logs)) == 2
 def test_every_response_carries_the_security_headers(monkeypatch):
@@ -359,12 +395,12 @@ async def test_stream_stopped_by_the_consumer_is_logged_as_cancelled(monkeypatch
     stopped = _llm_lines(formatted_logs)[-1]
     assert "LLM 呼叫中止" in stopped and "status=cancelled" in stopped and "chunks=1" in stopped
 def test_anthropic_and_responses_usage_are_normalized():
-    usage = SimpleNamespace(input_tokens=10, output_tokens=3, cache_read_input_tokens=8, cache_creation_input_tokens=None)
-    response = SimpleNamespace(usage=usage, stop_reason="end_turn", model="claude-sonnet-5-5")
+    usage = {"input_tokens": 10, "output_tokens": 3, "cache_read_input_tokens": 8, "cache_creation_input_tokens": None}
+    response = {"usage": usage, "stop_reason": "end_turn", "model": "claude-sonnet-5-5"}
     assert llm_client._anthropic_stats(response, "claude-opus-5-5") == {
         "input_tokens": 10, "output_tokens": 3, "cache_read_tokens": 8, "stop_reason": "end_turn", "served_model": "claude-sonnet-5-5",
     }
-    assert llm_client._anthropic_stats(SimpleNamespace(stop_reason=None, content=[]), "m") == {}
+    assert llm_client._anthropic_stats({"stop_reason": None, "content": []}, "m") == {}
     assert llm_client._responses_stats({"status": "completed", "usage": {
         "input_tokens": 5, "output_tokens": 6, "input_tokens_details": {"cached_tokens": 1}, "output_tokens_details": {"reasoning_tokens": 2},
     }}) == {"input_tokens": 5, "output_tokens": 6, "cached_tokens": 1, "reasoning_tokens": 2, "stop_reason": "completed"}

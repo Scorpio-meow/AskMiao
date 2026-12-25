@@ -16,13 +16,15 @@
 
 > Every endpoint in this module requires **admin** access.
 
+Security events for admin actions (names starting with `ADMIN_`) go to `LOG_DIR/security-admin.log`; `ADMIN_ACCESS_DENIED` and all other security events go to `LOG_DIR/security.log`.
+
 ## User management
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/admin/users` | All users, each as a `UserProfile` (`id`, `username`, `email`, `role`, `is_active`, `is_admin`, `created_at`, `last_login`) without `hashed_password` |
-| PUT | `/api/admin/users/{user_id}` | Update `username`, `email`, `is_active`, or `is_admin` (send only what changes); duplicate names or emails return `400` (`使用者名稱已存在`, `電子郵件已存在`) |
-| POST | `/api/admin/users` | Add a user: body `username`, `email`, `password`, `is_admin`, with the same rules as self-registration; invalid or duplicate values return `400` with the reason, values over the length limits (`username` 50, `email` 254, `password` 256 characters) return `422`, and success returns `201` with the `UserProfile` |
+| GET | `/api/admin/users` | All users, each as a `UserProfile` (`id`, `username`, `email`, `role`, `is_active`, `is_admin`, `created_at`, `last_login`, `email_verified`) without `hashed_password`; `email_verified` tells whether the email address was verified, and is `null` with `EMAIL_ENABLED=false` |
+| PUT | `/api/admin/users/{user_id}` | Update `username`, `email`, `is_active`, or `is_admin` (send only what changes); duplicate names or emails (compared case-insensitively) return `400` (`使用者名稱已存在`, `電子郵件已存在`, or `使用者名稱或電子郵件已被使用` when another request took the same value at the same time). A changed `email` applies at once without a verification letter, and the account becomes unverified |
+| POST | `/api/admin/users` | Add a user: body `username`, `email`, `password`, `is_admin`, with the same rules as self-registration; invalid or duplicate values return `400` with the reason, values over the length limits (`username` 50, `email` 254, `password` 256 characters) return `422`, and success returns `201` with the `UserProfile`. The new account's email address is unverified; the account works as usual, and its user can send a verification letter from the profile page |
 | PUT | `/api/admin/users/{user_id}/password` | Reset a password: body `{"new_password": "..."}`, which must meet the password rules; every token already issued to that account stops working. It cannot change your own password (`400`; use [`POST /api/auth/change-password`](auth_en.md#post-apiauthchange-password)) |
 | GET | `/api/admin/users/{user_id}/llm-connections` | `{"personal": [...], "shared": [...]}`: the account's personal connections, and every shared connection with `all_users` (granted to all accounts) and `allowed` (whether this account may use it) |
 | PUT | `/api/admin/users/{user_id}/llm-connections` | Body `{"shared_connection_ids": [...]}`: adds the account to the listed restricted shared connections and removes it from the other restricted ones; connections granted to all accounts are unaffected, and unknown connection IDs return `400`. Returns the same shape as GET |
@@ -58,7 +60,7 @@ Account changes and deletions are written to the security log along with the act
 | GET | `/api/admin/conversations/{conversation_id}/messages` | All messages of any conversation, oldest first; the table is serialized directly, including the raw `context_used` |
 | DELETE | `/api/admin/conversations/{conversation_id}` | Delete any conversation and its messages |
 | GET | `/api/admin/documents` | All documents, newest first, with the same fields as `GET /api/documents/` and no full text |
-| DELETE | `/api/admin/documents/{document_id}` | Same as `DELETE /api/documents/{document_id}`: deletes the record, its chunks and indexes, and the uploaded file |
+| DELETE | `/api/admin/documents/{document_id}` | Same as [`DELETE /api/documents/{document_id}`](documents_en.md#delete-apidocumentsdocument_id): deletes the record, its chunks and indexes, and the uploaded file |
 
 When an admin views or deletes other users' conversations, a security event records the admin: `ADMIN_CONVERSATIONS_LISTED` (how many were listed), `ADMIN_CONVERSATION_READ`, and `ADMIN_CONVERSATION_DELETED` (the conversation id, its owner, and the message count). Titles and content are not recorded.
 
@@ -119,7 +121,7 @@ Connections created by admins and granted to accounts; the fields match the [con
 - `PUT /api/admin/llm-connections/{connection_id}`: updates only the fields sent, with the same rules as `PUT` in [API connections](llm-connections_en.md) (fields cannot be set to `null`, `api_key` cannot be an empty string, and changing `provider` or `api_base` clears the stored key); `allowed_user_ids` follows the same rule as above.
 - `DELETE /api/admin/llm-connections/{connection_id}`: deletes the connection for every account.
 
-The API address of a shared connection is not limited to public addresses and may point at the internal network (for example a local Ollama or vLLM). Creating, updating, and deleting one writes `ADMIN_LLM_CONNECTION_*` to the security log. When an update drops the model a system model uses, or the connection is deleted, that purpose is cleared as well (see [System models](#system-models)).
+The API address of a shared connection is not limited to public addresses and may point at the internal network (for example a local Ollama or vLLM). Creating, updating, and deleting one writes `ADMIN_LLM_CONNECTION_*` to the security log: creations and updates record the API address (`api_base`), updates also list the names of the changed fields (`changed`), and none of them contain the key. When an update drops the model a system model uses, or the connection is deleted, that purpose is cleared as well (see [System models](#system-models)).
 
 ## System models
 

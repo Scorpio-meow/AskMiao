@@ -54,10 +54,15 @@ export default function SkillUploadDialog({ skill, onClose, onSaved }) {
   };
   return (
     <Dialog open onClose={close} maxWidth="md">
-      <DialogTitle onClose={close} subtitle="技能內的參考檔會提供給 AI 閱讀；腳本不會被執行">
+      <DialogTitle onClose={close} subtitle="技能內的參考檔會提供給 AI 閱讀；新技能的腳本預設不執行">
         {skill ? `更新技能：${skill.name}` : '上傳 Agent Skill'}
       </DialogTitle>
       <DialogContent className={styles.dialogBody}>
+        {skill?.allow_scripts && (
+          <Alert severity="warning">
+            這個技能目前允許執行腳本。腳本或資源檔有變動時，更新後會關閉這個權限；請先檢查新版本的腳本，再決定是否重新開啟。
+          </Alert>
+        )}
         <fieldset className={styles.formSection}>
           <legend className={styles.formSectionTitle}>上傳方式</legend>
           <div className={styles.optionGroup}>
@@ -140,7 +145,7 @@ export default function SkillUploadDialog({ skill, onClose, onSaved }) {
           checked={replace}
           onChange={(e) => setReplace(e.target.checked)}
           label="取代同名的既有技能"
-          hint="技能名稱以 SKILL.md 的 name 欄位為準，取代時會換掉整個技能目錄"
+          hint="技能名稱以 SKILL.md 的 name 欄位為準，取代時會換掉整個技能目錄；允許執行腳本的技能有檔案變動時，會關閉這個權限"
         />
         {skipped.length > 0 && (
           <Alert severity="warning">

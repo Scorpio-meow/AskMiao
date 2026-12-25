@@ -1,11 +1,16 @@
+import asyncio
 import json
 import logging
-from typing import Any, Dict
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.core.audit import changed_columns, column_values
 from app.core.config import settings
 from app.core.error_response import SafeClientError
 from app.core.jwt_auth import get_current_active_user, get_current_admin_user
+from app.core.limits import MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER, MAX_PERSONAL_LLM_CONNECTIONS
 from app.core.llm_client import LlmEndpoint, call_llm, list_models
 from app.core.security_logging import log_security_event
 from app.core.tool_secrets import decrypt_json
@@ -19,6 +24,7 @@ from app.models import (
     SharedLlmConnectionCreate,
     SharedLlmConnectionUpdate,
     SystemModelsUpdate,
+    User,
 )
 from app.models.database import get_db
 from app.services.llm_connections import (
@@ -41,6 +47,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/llm-connections", tags=["llm_connections"])
 admin_router = APIRouter(prefix="/api/admin/llm-connections", tags=["admin"])
 system_models_router = APIRouter(prefix="/api/admin/system-models", tags=["admin"])
+LLM_CONNECTION_SECRET_COLUMNS = frozenset({"api_key"})
+_active_checks: Dict[int, int] = {}
+@asynccontextmanager
+async def _connection_check(user_id: int) -> AsyncIterator[None]:
+    active = _active_checks.get(user_id, 0)
+    if active >= MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER:
+        raise HTTPException(
+            status_code=429,
+            detail=f"每位使用者最多同時進行 {MAX_CONCURRENT_LLM_CONNECTION_CHECKS_PER_USER} 個連線測試或模型查詢，請等待目前的完成",
+        )
+    _active_checks[user_id] = active + 1
+    try:
+        async with asyncio.timeout(settings.LLM_TIMEOUT):
+            yield
+    finally:
+        _active_checks[user_id] -= 1
+        if not _active_checks[user_id]:
+            del _active_checks[user_id]
 def _get_personal(db: Session, connection_id: int, user_id: int) -> LlmConnection:
     connection = db.get(LlmConnection, connection_id)
     if connection is None or connection.owner_id != user_id:
@@ -87,6 +111,27 @@ def _new_connection(data: LlmConnectionCreate, owner_id) -> LlmConnection:
         max_output_tokens=data.max_output_tokens,
         owner_id=owner_id,
     )
+def _add_personal(db: Session, connection: LlmConnection, username: str) -> None:
+    db.add(connection)
+    try:
+        db.flush()
+        owner = db.get(User, connection.owner_id)
+    except IntegrityError:
+        owner = None
+    if owner is None or owner.username != username:
+        db.rollback()
+        raise HTTPException(status_code=401, detail="這個帳號已不存在")
+    if db.query(LlmConnection).filter(LlmConnection.owner_id == connection.owner_id).count() > MAX_PERSONAL_LLM_CONNECTIONS:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"每位使用者最多 {MAX_PERSONAL_LLM_CONNECTIONS} 個個人 API 連線，請先刪除不用的連線")
+    db.commit()
+    db.refresh(connection)
+def _update_personal(db: Session, connection_id: int, user_id: int, changes: Dict[str, Any]) -> LlmConnection:
+    connection = _get_personal(db, connection_id, user_id)
+    _apply_update(connection, changes)
+    db.commit()
+    db.refresh(connection)
+    return connection
 @router.get("/providers")
 async def get_providers(current_user: dict = Depends(get_current_active_user)):
     return {"providers": provider_presets()}
@@ -105,10 +150,9 @@ async def create_my_connection(
     current_user: dict = Depends(get_current_active_user),
 ):
     connection = _new_connection(data, current_user["user_id"])
+    db.close()
     await _validate(connection, public_only=not current_user["is_admin"])
-    db.add(connection)
-    db.commit()
-    db.refresh(connection)
+    await asyncio.to_thread(_add_personal, db, connection, current_user["username"])
     log_security_event("LLM_CONNECTION_CREATED", request=request, user_id=current_user["user_id"], details={
         "connection_id": connection.id, "provider": connection.provider, "api_base": connection.api_base
     })
@@ -121,15 +165,12 @@ async def update_my_connection(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_active_user),
 ):
-    connection = _get_personal(db, connection_id, current_user["user_id"])
-    _apply_update(connection, data.model_dump(exclude_unset=True))
-    try:
-        await _validate(connection, public_only=not current_user["is_admin"])
-    except HTTPException:
-        db.rollback()
-        raise
-    db.commit()
-    db.refresh(connection)
+    changes = data.model_dump(exclude_unset=True)
+    draft = _get_personal(db, connection_id, current_user["user_id"])
+    _apply_update(draft, changes)
+    db.close()
+    await _validate(draft, public_only=not current_user["is_admin"])
+    connection = await asyncio.to_thread(_update_personal, db, connection_id, current_user["user_id"], changes)
     log_security_event("LLM_CONNECTION_UPDATED", request=request, user_id=current_user["user_id"], details={
         "connection_id": connection.id, "provider": connection.provider, "api_base": connection.api_base
     })
@@ -170,7 +211,10 @@ async def discover_models(
     db.close()
     endpoint = LlmEndpoint(data.provider, data.api_base, api_key, None, not current_user["is_admin"])
     try:
-        models = await list_models(endpoint)
+        async with _connection_check(current_user["user_id"]):
+            models = await list_models(endpoint)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.info("取得 %s 的模型清單失敗", data.provider, exc_info=True)
         raise HTTPException(status_code=400, detail=describe_connection_error(e))
@@ -194,14 +238,17 @@ async def test_connection(
         endpoint = endpoint_of(db, connection)
         tools = CONNECTION_TEST_TOOLS if connection.provider == "vllm" else None
         db.close()
-        reply = await call_llm(
-            CONNECTION_TEST_MESSAGES,
-            endpoint=endpoint,
-            model_name=data.model_name,
-            timeout=settings.LLM_TIMEOUT,
-            reasoning_effort="none",
-            tools=tools,
-        )
+        async with _connection_check(current_user["user_id"]):
+            reply = await call_llm(
+                CONNECTION_TEST_MESSAGES,
+                endpoint=endpoint,
+                model_name=data.model_name,
+                timeout=settings.LLM_TIMEOUT,
+                reasoning_effort="none",
+                tools=tools,
+            )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.info("API 連線 %s 測試失敗", connection_id, exc_info=True)
         return {"ok": False, "error": describe_connection_error(e)}
@@ -227,7 +274,7 @@ async def create_shared_connection(
     db.commit()
     db.refresh(connection)
     log_security_event("ADMIN_LLM_CONNECTION_CREATED", request=request, user_id=current_user["user_id"], details={
-        "connection_id": connection.id, "provider": connection.provider,
+        "connection_id": connection.id, "provider": connection.provider, "api_base": connection.api_base,
         "allowed_user_ids": json.loads(connection.allowed_user_ids) if connection.allowed_user_ids else None
     })
     return connection_response(connection, include_access=True)
@@ -240,6 +287,7 @@ async def update_shared_connection(
     current_user: dict = Depends(get_current_admin_user),
 ):
     connection = _get_shared(db, connection_id)
+    before = column_values(connection, LLM_CONNECTION_SECRET_COLUMNS)
     changes = data.model_dump(exclude_unset=True)
     _apply_update(connection, changes)
     try:
@@ -256,7 +304,8 @@ async def update_shared_connection(
     db.commit()
     db.refresh(connection)
     log_security_event("ADMIN_LLM_CONNECTION_UPDATED", request=request, user_id=current_user["user_id"], details={
-        "connection_id": connection.id, "provider": connection.provider,
+        "connection_id": connection.id, "provider": connection.provider, "api_base": connection.api_base,
+        "changed": changed_columns(before, connection, LLM_CONNECTION_SECRET_COLUMNS),
         "allowed_user_ids": json.loads(connection.allowed_user_ids) if connection.allowed_user_ids else None
     })
     return connection_response(connection, include_access=True)

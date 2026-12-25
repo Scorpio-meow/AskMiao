@@ -1,9 +1,9 @@
 import os
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Literal, Optional
 from urllib.parse import urlparse
-from pydantic import Field, field_validator, model_validator
+from pydantic import EmailStr, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_PATH = BACKEND_DIR / ".env"
@@ -28,7 +28,8 @@ class Settings(BaseSettings):
         env_file=ENV_PATH,
         env_file_encoding="utf-8",
         extra="ignore",
-        validate_default=True
+        validate_default=True,
+        hide_input_in_errors=True
     )
     LLM_TIMEOUT: float = 120.0
     OLLAMA_TEMPERATURE: Optional[float] = None
@@ -44,6 +45,14 @@ class Settings(BaseSettings):
     COOKIE_SAMESITE: str = "lax"
     LLM_TAGS_TIMEOUT: float = 10.0
     ALLOW_REGISTRATION: bool
+    EMAIL_ENABLED: bool
+    PUBLIC_URL: Optional[str] = None
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: Optional[int] = Field(default=None, ge=1, le=65535)
+    SMTP_SECURITY: Optional[Literal["starttls", "tls", "none"]] = None
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    EMAIL_FROM: Optional[EmailStr] = None
     TOOL_SECRETS_KEY: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -143,6 +152,31 @@ class Settings(BaseSettings):
     def _require_web_search_endpoint(self) -> "Settings":
         if self.ENABLE_WEB_SEARCH and self.WEB_SEARCH_ENDPOINT is None:
             raise ValueError("ENABLE_WEB_SEARCH=true 時必須設定 WEB_SEARCH_ENDPOINT（SearXNG 的 /search 網址）")
+        return self
+    @field_validator("PUBLIC_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM", mode="before")
+    @classmethod
+    def _treat_blank_as_unset(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
+    @field_validator("PUBLIC_URL")
+    @classmethod
+    def _validate_public_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or re.search(r"[\s?#@,]", value) or parsed.port == 0:
+            raise ValueError("PUBLIC_URL 必須是使用者開啟網站的完整 http 或 https 網址，不含帳號密碼、查詢字串與片段，例如 https://askmiao.example.com")
+        return value.rstrip("/")
+    @model_validator(mode="after")
+    def _require_email_settings(self) -> "Settings":
+        if not self.EMAIL_ENABLED:
+            return self
+        missing = [name for name in ("PUBLIC_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "EMAIL_FROM") if getattr(self, name) is None]
+        if missing:
+            raise ValueError(f"EMAIL_ENABLED=true 時必須設定 {'、'.join(missing)}")
+        if (self.SMTP_USERNAME is None) != (self.SMTP_PASSWORD is None):
+            raise ValueError("SMTP_USERNAME 與 SMTP_PASSWORD 要一起設定，或都不設定")
+        if self.SMTP_SECURITY == "none" and self.SMTP_PASSWORD is not None:
+            raise ValueError("SMTP_SECURITY=none 時不可設定 SMTP_USERNAME 與 SMTP_PASSWORD，密碼會以明文送出")
         return self
     @field_validator("WEB_FETCH_ALLOWED_DOMAINS")
     @classmethod

@@ -172,7 +172,7 @@ async def test_modern_http_discovery_is_stateless(upstream):
     assert init["protocolVersion"] == MCP_PROTOCOL_VERSION
     assert init["serverInfo"] == {"name": "modern", "version": "1"}
     assert [body_of(r)["method"] for r in upstream["sent"]] == ["server/discover", "tools/list", "resources/list"]
-    assert catalog == {"resources": [], "prompts": []}
+    assert (catalog["resources"], catalog["prompts"]) == ([], [])
 @pytest.mark.anyio
 async def test_modern_tool_call_mirrors_name_and_parameter_headers(upstream):
     upstream["handler"] = modern_server(tools=[HEADER_TOOL])

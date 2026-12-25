@@ -1,8 +1,8 @@
 import json
 import pytest
 from app.core.error_response import SafeClientError
-from app.services import openapi_documents
-from app.services.openapi_overlay import apply_overlay
+from app.services import openapi_documents, openapi_overlay
+from app.services.openapi_overlay import apply_overlays
 from app.services.openapi_parser import OpenApiParser
 SPEC = {
     "openapi": "3.1.0",
@@ -16,6 +16,8 @@ SPEC = {
 }
 def overlay(*actions, **extra):
     return {"overlay": "1.0.0", "info": {"title": "o", "version": "1"}, "actions": list(actions), **extra}
+def apply_overlay(document, overlay_document):
+    return apply_overlays(document, [overlay_document])
 def test_update_merges_objects_and_appends_to_arrays():
     result = apply_overlay(SPEC, overlay(
         {"target": "$.info", "update": {"description": "公開版"}},
@@ -80,3 +82,13 @@ async def test_overlay_with_extends_fetches_its_target(monkeypatch):
 async def test_overlay_field_must_hold_an_overlay():
     with pytest.raises(SafeClientError, match="不是 Overlay"):
         await OpenApiParser.parse(json.dumps(SPEC), None, [json.dumps(SPEC)])
+@pytest.mark.parametrize("action", [
+    {"target": "$.tags", "copy": "$.tags"},
+    {"target": "$.paths.*", "update": {"x-note": "n" * 50}},
+])
+def test_growth_from_actions_is_limited(monkeypatch, action):
+    monkeypatch.setattr(openapi_overlay, "MAX_OPENAPI_TOTAL_BYTES", 400)
+    document = {**SPEC, "tags": ["a", "b"]}
+    assert apply_overlay(document, overlay(action))
+    with pytest.raises(SafeClientError, match="上限"):
+        apply_overlay(document, overlay(*[action] * 12))

@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import authService, { RegisterLoginResult } from '../services/authService';
+import authService, { NewAccount, RegisterLoginResult } from '../services/authService';
 import { User } from '../services/api';
 export function useAuth() {
   const [user, setUser] = useState<User | null>(() => authService.getUser());
@@ -24,11 +24,11 @@ export function useAuth() {
       setLoading(false);
     }
   }, []);
-  const register = useCallback(async (username: string, email: string, password: string): Promise<RegisterLoginResult> => {
+  const register = useCallback(async (account: NewAccount): Promise<RegisterLoginResult> => {
     setLoading(true);
     setError(null);
     try {
-      const result = await authService.register(username, email, password);
+      const result = await authService.register(account);
       if (result.success && result.user) {
         setUser(result.user);
       } else {
@@ -66,6 +66,11 @@ export function useAuth() {
       setLoading(false);
     }
   }, []);
+  const updateEmail = useCallback(async (email: string, currentPassword: string) => {
+    const updated = await authService.updateEmail(email, currentPassword);
+    setUser(updated.user);
+    return updated;
+  }, []);
   const changePassword = useCallback(async (currentPassword: string, newPassword: string, confirmPassword: string) => {
     setLoading(true);
     setError(null);
@@ -93,6 +98,7 @@ export function useAuth() {
     register,
     logout,
     getCurrentUser,
+    updateEmail,
     changePassword,
     isAuthenticated: authService.isAuthenticated(),
   };

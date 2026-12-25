@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.0-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2026.12.1-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -70,7 +70,7 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 ### Agentic RAG 自主研究
 
-- **ReAct 研究迴圈**：`ResearchAgent` 以原生工具呼叫（Native Tool Calling）多輪蒐集資料，沒有輪數上限；模型不再呼叫工具時，該次內容就是最終答案。
+- **ReAct 研究迴圈**：`ResearchAgent` 以原生工具呼叫（Native Tool Calling）多輪蒐集資料；模型不再呼叫工具時，該次內容就是最終答案。一次提問最多呼叫模型 12 輪，用完時以已取得的資料回答。
 - **四個內建工具**：
 
   | 工具 | 用途 |
@@ -82,7 +82,7 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 - **研究歷程**：每一步的工具、參數、結果摘要與耗時以 SSE 即時推送，前端以可摺疊的時間軸呈現。
 - **多模態提問**：對話可附圖片與檔案（每則最多 5 個、單檔 15 MiB、合計 20 MiB），圖片以 `image_url` 交給視覺模型，文字類附件抽取內容併入提問。
-- **對話檔案**：研究助理可以在對話中建立 Word、Excel、PowerPoint、PDF、Markdown、CSV 等檔案與網頁；修改上傳的文件時另存新版本，原檔不變。檔案在該則回答下方或標題列的「對話檔案」清單中預覽與下載，網頁在隔離的 iframe 中直接執行；研究助理要刪除檔案時先經發問者核准。
+- **對話檔案**：研究助理可以在對話中建立 Word、Excel、PowerPoint、PDF、Markdown、CSV 等檔案與網頁；修改上傳的文件時另存新版本，原檔不變。檔案在該則回答下方或標題列的「對話檔案」清單中預覽與下載，網頁在隔離的 iframe 中顯示，其中的腳本要按「執行腳本」才會執行；研究助理要刪除檔案時先經發問者核准。每位使用者的對話、附件與檔案合計最多 200 MiB。
 - **代理模式**：聊天頁可以切換「查證」與「代理」。代理模式參考 Claude Code、Codex，先列計畫、逐步執行並讀回檔案核對，需要時停下來提問，每一步附一句進度說明，也能把獨立的查證工作交給子代理平行進行，介面即時顯示計畫清單與完成數；最多呼叫模型 30 輪，用完時回報進度。
 - **預覽**：對話檔案與知識庫文件不必下載就能預覽（PDF 逐頁轉圖，Word、Excel、PowerPoint 轉成網頁）；回答引用的網頁先以預覽卡顯示標題、網站與摘要；回答內文的 `[n]` 也能按，開啟同一張預覽卡。
 - **對話前文**：每次提問從資料庫帶入最近 `CONVERSATION_HISTORY_MESSAGES` 則訊息，後端重啟不會遺失上下文。
@@ -136,7 +136,7 @@ flowchart LR
 - **動態載入**：啟用中的工具在每次組裝工具定義時從資料庫載入，變更後不需重啟。
 - **呼叫前核准**：有副作用的工具由發問者在對話中核准後才執行，見下方 [工具呼叫核准](#工具呼叫核准)。
 - **只限管理員**：工具由所有使用者的 Agent 共用，`/api/api-tools`、`/api/mcp`、`/api/skills` 與「AI 工具」頁只開放管理員（MCP 的 OAuth 回呼與 client metadata 兩個端點除外）；`stdio` 子行程拿不到後端的金鑰，在空的暫存目錄執行（[ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation.md)）。
-- **憑證加密存放**：自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密後寫入資料庫；管理 API 只回傳 `••••••••`，編輯時保持遮蔽字樣即沿用原值。
+- **憑證加密存放**：自訂 API 工具的標頭與認證設定、MCP 伺服器的環境變數與標頭以 `TOOL_SECRETS_KEY` 加密後寫入資料庫；管理 API 只回傳 `••••••••`，編輯時保持遮蔽字樣即沿用原值。自訂 API 工具改到其他主機，或 OAuth2 的權杖網址改變時，原本的憑證不會沿用，要重新輸入。
 
 ### Agent Skills
 
@@ -145,7 +145,7 @@ flowchart LR
 - **上傳**：「AI 工具 → 上傳技能」可以直接選資料夾、技能目錄的 `.zip`，或只有指示的單一 `SKILL.md`。資料夾中每個含 `SKILL.md` 的目錄各安裝成一個技能，所以能一次裝完 `~/.agents/skills` 這類技能集合；不合規或同名的技能略過並列出原因。
 - **漸進載入**：有啟用的技能時，Agent 多出 `activate_skill` 與 `read_skill_resource` 兩個工具。工具說明只列技能名稱與描述，模型啟用技能後才讀到 `SKILL.md` 內文與檔案清單，需要時再逐一讀取參考檔。
 - **指定技能**：訊息以 `/技能名稱` 開頭時先載入該技能；在輸入框打 `/` 會列出可用的技能。
-- **腳本**：預設不執行。管理員為技能開啟「允許執行腳本」後，Agent 可以用 `run_skill_script` 執行技能內的腳本，每次都要發問者核准（例外見下方 [工具呼叫核准](#工具呼叫核准) 的表格）；腳本以後端的系統帳號執行，**不是沙箱**，只對信任的技能開啟。
+- **腳本**：預設不執行。管理員為技能開啟「允許執行技能內的腳本」後，Agent 可以用 `run_skill_script` 執行技能內的腳本，每次都要發問者核准（例外見下方 [工具呼叫核准](#工具呼叫核准) 的表格）；腳本以後端的系統帳號執行，**不是沙箱**，只對信任的技能開啟。更新技能時，腳本或資源檔有變動就會關閉這項設定，由管理員檢查後重新開啟。
 - **使用範圍**：每個技能可以開放給所有人，或只給指定的帳號。
 
 ### 工具呼叫核准
@@ -154,20 +154,23 @@ Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄�
 
 | 工具類型 | 預設 | 說明 |
 |---|---|---|
-| 內建工具（`search_knowledge_base` 等 4 個） | 不需要 | 只讀取資料，由網址來源與 SSRF 規則把關 |
+| 內建工具（`search_knowledge_base` 等 4 個） | 不需要 | 只讀取資料，由網址來源與 SSRF 規則把關；下一列的情況例外 |
+| 內建的 `web_fetch`，要開啟只在內文中出現的網址 | 這次提問讀過內部資料後需要 | 防止惡意內容用網址把內部資料帶出去；你自己輸入的網址與搜尋結果不詢問，技能的 `allowed-tools` 不能免除 |
 | 自訂 API 工具，方法為 `GET`、`HEAD`、`OPTIONS` | 不需要 | 管理員仍可為個別工具勾選「AI 呼叫前需使用者在對話中確認」 |
-| 自訂 API 工具，其他方法 | 需要 | 升級到 4.0.0 時，既有工具依 HTTP 方法自動回填 |
-| MCP 伺服器 | 需要 | 以伺服器為單位設定，卡片顯示「伺服器 → 工具」 |
+| 自訂 API 工具，其他方法 | 需要 | 沒有設定值的既有工具在後端啟動時依 HTTP 方法自動補上 |
+| MCP 伺服器 | 需要 | 以伺服器為單位設定，卡片顯示「伺服器 → 工具」。關閉核准後，重新探索時若有新增或變更的工具、資源或提示詞，會恢復成需要核准 |
 | 技能腳本 `run_skill_script` | 需要 | 管理員為技能開啟「技能列出的工具免核准」，且它的 `allowed-tools` 列出 `run_skill_script` 時，同一次提問內不再詢問 |
 | 刪除對話檔案 `delete_conversation_file` | 一律需要 | 技能的 `allowed-tools` 也不能免除；使用者自己在介面上刪除不需要核准 |
 
+- 確認卡片可以選「這次提問都允許」，同一次回答中再呼叫同一個工具（技能腳本則是同一支腳本，MCP 資源與提示詞則是同一項，內文中的網址則是同一個網站）就不再詢問；刪除對話檔案每次都要核准。
+- 技能的 `allowed-tools` 列出的 API 工具或 MCP 工具有新增或變更時，「技能列出的工具免核准」會自動關閉，由管理員確認後重新開啟。
 - 待核准項目綁定發問者，其他帳號以同一個 `approval_id` 回覆會得到 `404`。
 - 不是由使用者在對話中發起的 Agent 呼叫沒有人能核准，這類工具一律不執行。
 - 設計背景與取捨見 [ADR-0006](docs/adr/0006-tool-call-approval.md)；[介紹網站](https://scorpio-meow.github.io/AskMiao/#approval) 有可操作的示範。
 
 ### 安全設計
 
-- **認證**：RSA 簽署的 JWT 存取權杖、只能使用一次的重新整理權杖、Argon2 密碼雜湊與登入失敗節流；每次請求都以資料庫中的帳號狀態為準。
+- **認證**：RSA 簽署的 JWT 存取權杖、只能使用一次的重新整理權杖、Argon2 密碼雜湊與登入失敗節流；登出會結束整個工作階段，每次請求都以資料庫中的帳號狀態為準。
 - **出站請求**：網頁讀取、自訂 API 工具與 MCP HTTP 傳輸的每一次連線都逐跳驗證 SSRF，並固定連到驗證過的 IP。
 - **工具**：憑證以 `TOOL_SECRETS_KEY` 加密存放；工具結果包在不可信資料標記內，文件或網頁夾帶的指令不會被執行。
 - **對外**：未預期的錯誤只回傳錯誤代碼，日誌遮蔽密碼與權杖，每個入口都有資源上限。
@@ -179,7 +182,7 @@ Agent 可以自己查資料，但不會自己替你送出申請、刪除紀錄�
 - 串流中可停止回答、失敗可重新傳送；注音與倉頡等輸入法按 Enter 選字不會誤送。
 - 淺色、深色與跟隨系統三種外觀，第一次繪製前套用，不會閃白。
 - 鍵盤與螢幕報讀軟體可完整操作，文字對比達 WCAG AA；手機版面單列頂欄、聊天頁固定一個視窗高度。
-- 刪除前一律確認，網路離線與恢復時提示，非管理員進入管理頁時顯示「沒有權限」頁面。
+- 刪除前一律確認，網路離線與恢復時提示，非管理員進入管理頁時顯示「沒有權限」頁面；在一個分頁登出或變更密碼時，同一個瀏覽器的其他分頁也回到登入頁。
 - 回答中的 Markdown 圖片顯示為點擊後才在新分頁開啟的連結，不會自動向外部主機載入；外部連結在新分頁開啟並標示實際主機。
 
 ## 畫面預覽
@@ -316,7 +319,7 @@ cp .env.example .env
 3. **模型**：`.env` 不需要設定模型商。模型的位址與金鑰在後端啟動後到介面上設定成 API 連線，見步驟 5。
 4. **聯網**：`web_search` 查詢自架的 SearXNG，範本的 `WEB_SEARCH_ENDPOINT` 指向本機的 `http://127.0.0.1:18888/search`，啟動方式見 [設定參考：SearXNG](docs/configuration.md#searxng)。不需要上網時改設 `ENABLE_WEB_SEARCH=false`。
 
-其餘必填設定範本都已提供，在本機開發時可保持範本值：`HOST=127.0.0.1` 只接受本機連線、`RELOAD=false`、`COOKIE_SECURE=false`（以 HTTPS 提供服務時必須改為 `true`）、`ENABLE_API_DOCS=false`、`ALLOW_REGISTRATION=false`（第一位管理員見步驟 4），以及登入失敗節流的四個門檻，各項說明見 [設定](#設定)。接著啟動後端：
+其餘必填設定範本都已提供，在本機開發時可保持範本值：`HOST=127.0.0.1` 只接受本機連線、`RELOAD=false`、`COOKIE_SECURE=false`（以 HTTPS 提供服務時必須改為 `true`）、`ENABLE_API_DOCS=false`、`ALLOW_REGISTRATION=false`（第一位管理員見步驟 4）、`EMAIL_ENABLED=false`（不寄信驗證電子郵件），以及登入失敗節流的四個門檻，各項說明見 [設定](#設定)。接著啟動後端：
 
 ```bash
 python main.py
@@ -351,7 +354,7 @@ bun run dev
 
 「知識庫」、「AI 工具」與「管理後台」只限管理員，而系統不會預先建立管理員帳號。範本的 `ALLOW_REGISTRATION=false` 不開放自行註冊（登入頁不顯示註冊入口，`POST /api/auth/register` 回傳 `403`），帳號由管理員以 `scripts/create_user.py` 建立：
 
-1. 在 `backend/`（已啟用虛擬環境）執行下列指令，依提示輸入兩次密碼。使用者名稱 3 至 50 字，只能包含中文、英文字母、數字、底線與連字號；密碼至少 8 個字元，不能是常見密碼。
+1. 在 `backend/`（已啟用虛擬環境）執行下列指令，依提示輸入兩次密碼。使用者名稱 3 至 50 字，只能包含中文、英文字母、數字、底線與連字號，和電子郵件一樣不分大小寫都不可重複，登入時要輸入原本的大小寫；密碼至少 8 個字元，不能是常見密碼。
 
    ```bash
    python scripts/create_user.py --username admin --email admin@example.com --admin
@@ -399,7 +402,7 @@ docker compose up -d
 
 ## 設定
 
-後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 27 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
+後端設定集中在 `backend/.env`，範本 `backend/.env.example` 已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。共 28 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)；模型商不在 `.env` 設定，而是在介面上建立 API 連線。
 
 每個設定的預設值、範本值與作用，以及供應商路由、資源上限與前端環境變數，見 **[設定參考](docs/configuration.md)**。
 
@@ -427,7 +430,7 @@ docker compose up -d
 
 ## 版本資訊
 
-- **目前版本**：2026.12.0（2026-12-23），變更內容見 [CHANGELOG](CHANGELOG.md)。
+- **目前版本**：2026.12.1（2026-12-25），變更內容見 [CHANGELOG](CHANGELOG.md)。
 - **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版。月份不補零，序號每月從 0 開始。版本號不表示相容與否：不相容的變更（例如新增必填設定、改變 API 權限或索引格式）寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
 - **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__`（OpenAPI 文件與 MCP 交握都引用它）、前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 

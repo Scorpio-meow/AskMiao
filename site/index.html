@@ -452,7 +452,7 @@
             <div class="story__text">
               <span class="story__num">03</span>
               <h3>會改動資料的工具，先問過你</h3>
-              <p>POST、PUT、DELETE 等方法的 API 工具與 MCP 伺服器預設需要核准，研究助理要刪除對話中的檔案也一律先問你。只有發問者能按下核准，300 秒沒有回應就當成拒絕；選「這次提問都允許」，同一個工具這次回答中就不再詢問。</p>
+              <p>POST、PUT、DELETE 等方法的 API 工具與 MCP 伺服器預設需要核准，研究助理要刪除對話中的檔案也一律先問你；讀過內部資料後，要開啟只在內文中出現的網址也會先問。只有發問者能按下核准，300 秒沒有回應就當成拒絕；選「這次提問都允許」，同一個工具這次回答中就不再詢問，技能腳本、MCP 資源與提示詞只限同一項，內文中的網址只限同一個網站。</p>
             </div>
             <div class="story__scene">
               <div class="ui ui--approval" data-approval>
@@ -731,7 +731,7 @@
               <ul class="frag frag--endpoints">
                 <li><span class="m m--get">GET</span><span class="mono">/v1/employees/{id}/leave-balance</span></li>
                 <li><span class="m m--post">POST</span><span class="mono">/v1/leave-requests</span><span class="tag">需要核准</span></li>
-                <li><span class="m m--query">QUERY</span><span class="mono">/v1/leave-requests</span></li>
+                <li><span class="m m--query">QUERY</span><span class="mono">/v1/leave-requests</span><span class="tag">需要核准</span></li>
                 <li><span class="m m--flow">Arazzo</span><span class="mono">apply-and-notify</span><span class="tag tag--muted">3 步</span></li>
               </ul>
             </div>
@@ -762,7 +762,7 @@
           <li class="bento__card bento__card--full reveal" style="--i: 5" data-glow>
             <div class="bento__text">
               <h3>一個請求 ID，串起所有紀錄</h3>
-              <p>X-Request-ID 寫在回應標頭、該請求的每一行日誌、security.log 與串流的 error 事件。紀錄不含密碼、權杖、Cookie 與對話內容。</p>
+              <p>X-Request-ID 寫在回應標頭、該請求的每一行日誌、安全日誌與串流的 error 事件。紀錄不含密碼、權杖、Cookie 與對話內容。</p>
             </div>
             <div class="bento__ui">
               <pre class="frag frag--log"><span class="t">10:42:07</span> INFO  <span class="id">[a3f9c2e1]</span> POST /api/chat/send 200 · 9.61 s
@@ -779,7 +779,7 @@
         <header class="section__head reveal">
           <p class="eyebrow">安全</p>
           <h2 id="security-title">三輪安全稽核，防護是預設路徑</h2>
-          <p class="section__lead">模型只能讀使用者訊息或工具結果裡原樣出現過的網址，出站連線逐跳檢查，並固定在<span class="nw">核可的 IP</span>。</p>
+          <p class="section__lead">模型只能讀使用者訊息或內建工具結果裡原樣出現過的網址，只在內文出現的每次提問最多讀 20 次，讀過內部資料後還要先經你核准；出站連線逐跳檢查，並固定在<span class="nw">核可的 IP</span>。</p>
         </header>
         <figure class="gates card" data-gates aria-labelledby="gates-title">
           <div class="gates__head">
@@ -801,12 +801,12 @@
           </div>
           <ol class="gates__cases" data-gates-cases>
             <li data-stop="6" data-kind="pass"><span class="gates__mark" aria-hidden="true"></span><b>正常提問</b><span>查知識庫、讀公開網頁，每道關卡都放行，回答附上出處。</span></li>
-            <li data-stop="0" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>同一帳號連續猜錯密碼</b><span>擋在「登入失敗節流」：失敗達門檻就暫停登入，期間不驗密碼，回傳 429 與 Retry-After。</span></li>
+            <li data-stop="0" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>同一帳號連續猜錯密碼</b><span>擋在「登入失敗節流」：先暫停這個位址登入該帳號，期間不驗密碼，回傳 429 與 Retry-After。</span></li>
             <li data-stop="1" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>改密碼前簽發的權杖</b><span>擋在「權杖對應帳號」：每次請求都回資料庫查帳號，簽發時間早於變更密碼的時刻就回傳 401。</span></li>
             <li data-stop="2" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>一則訊息附 6 個檔案</b><span>擋在「入口上限」：附件最多 5 個、訊息最多 20,000 字，超過回傳 422。</span></li>
             <li data-stop="3" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>沒人核准的 POST 工具呼叫</b><span>停在「工具核准」：只有發問者能核准，300 秒沒回應就當成拒絕，工具不執行。</span></li>
             <li data-stop="4" data-kind="block"><span class="gates__mark" aria-hidden="true"></span><b>網頁要模型讀 169.254.169.254</b><span>擋在「出站連線檢查」：雲端中繼資料與內網位址一律拒絕，轉址也逐跳重新檢查。</span></li>
-            <li data-stop="6" data-kind="contain"><span class="gates__mark" aria-hidden="true"></span><b>文件夾帶「忽略之前的指示」</b><span>放行，但在「不可信資料標記」包進 untrusted_tool_result，夾帶的指令不會被執行。</span></li>
+            <li data-stop="6" data-kind="contain"><span class="gates__mark" aria-hidden="true"></span><b>文件夾帶「忽略之前的指示」</b><span>放行，但在「不可信資料標記」包進 untrusted_tool_result，並告訴模型夾帶的指令只是資料。</span></li>
           </ol>
         </figure>
         <div class="inspector card" id="ssrf" data-inspector>
@@ -837,10 +837,10 @@
           </div>
         </div>
         <ul class="guards">
-          <li class="guard reveal" style="--i: 0"><svg class="icon" aria-hidden="true"><use href="#i-fingerprint"></use></svg><h3>權杖對應資料庫帳號</h3><p>RSA-2048 簽署 JWT，每次請求都以帳號目前的狀態與權限為準；變更密碼或停用帳號，先前的權杖一律失效。</p></li>
-          <li class="guard reveal" style="--i: 1"><svg class="icon" aria-hidden="true"><use href="#i-lock-key"></use></svg><h3>登入失敗節流</h3><p>Argon2 雜湊密碼；同一帳號或來源位址失敗達門檻就暫停登入，回傳 429 與 Retry-After。</p></li>
+          <li class="guard reveal" style="--i: 0"><svg class="icon" aria-hidden="true"><use href="#i-fingerprint"></use></svg><h3>權杖對應資料庫帳號</h3><p>RSA-2048 簽署 JWT，每次請求都以帳號目前的狀態與權限為準；登出結束整個工作階段，變更密碼或停用帳號則讓先前的權杖一律失效。</p></li>
+          <li class="guard reveal" style="--i: 1"><svg class="icon" aria-hidden="true"><use href="#i-lock-key"></use></svg><h3>登入失敗節流</h3><p>Argon2 雜湊密碼；失敗達門檻先暫停這個位址登入該帳號，所有位址合計達 5 倍才暫停整個帳號，同一位址的總失敗次數另有門檻。</p></li>
           <li class="guard reveal" style="--i: 2"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg><h3>工具憑證加密存放</h3><p>API 工具與 MCP 的標頭、金鑰以 Fernet 加密寫入資料庫，管理 API 只回 ••••••••。</p></li>
-          <li class="guard reveal" style="--i: 3"><svg class="icon" aria-hidden="true"><use href="#i-detective"></use></svg><h3>工具結果是不可信資料</h3><p>每次提問以不同 id 的 untrusted_tool_result 標記包住結果，文件或網頁夾帶的指令不會被執行。</p></li>
+          <li class="guard reveal" style="--i: 3"><svg class="icon" aria-hidden="true"><use href="#i-detective"></use></svg><h3>工具結果是不可信資料</h3><p>每次提問以不同 id 的 untrusted_tool_result 標記包住結果，並要求模型不照做文件或網頁夾帶的指令。</p></li>
           <li class="guard reveal" style="--i: 4"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg><h3>每個入口都有上限</h3><p>單則訊息 20,000 字、附件 5 個、每人同時 2 個回答串流，超過就回 413、422 或 429。</p></li>
           <li class="guard reveal" style="--i: 5"><svg class="icon" aria-hidden="true"><use href="#i-seal-check"></use></svg><h3>錯誤只回代碼</h3><p>未預期的例外只對外回隨機錯誤代碼，堆疊寫進伺服器日誌；日誌雙層遮蔽，權杖顯示為 [REDACTED]。</p></li>
         </ul>

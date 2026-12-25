@@ -1,8 +1,15 @@
+import { isAxiosError } from 'axios';
 import type { ChatAttachment, Conversation, EnabledSkill, Message, PendingToolApproval } from '../../services/api';
 import { parseServerDate } from '../../utils/serverDate';
 const timeFormatter = new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit' });
 const monthDayTimeFormatter = new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const fullDateTimeFormatter = new Intl.DateTimeFormat('zh-TW', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const THINK_OPEN = '<think>';
+const THINK_CLOSE = '</think>';
+const HIDDEN_CHARACTERS = /(?![\t\n\r \u3000])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const codePointLabel = (char: string): string =>
+  `⟦U+${(char.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')}⟧`;
+export const revealHiddenCharacters = (text: string): string => text.replace(HIDDEN_CHARACTERS, codePointLabel);
 const SKILL_COMMAND_PATTERN = /^\/([a-z0-9-]*)$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_DAYS = 7;
@@ -19,14 +26,13 @@ export const formatMessageTime = (value: string, now: Date) => {
   return { label, full: fullDateTimeFormatter.format(date) };
 };
 export const splitThinkContent = (rawContent: string): { thinkContent: string | null; mainContent: string } => {
-  const thinkMatch = rawContent.match(/<think>([\s\S]*?)<\/think>/);
-  if (thinkMatch) {
-    return {
-      thinkContent: thinkMatch[1].trim(),
-      mainContent: rawContent.replace(/<think>[\s\S]*?<\/think>/, '').trim(),
-    };
-  }
-  return { thinkContent: null, mainContent: rawContent };
+  const start = rawContent.indexOf(THINK_OPEN);
+  const end = start === -1 ? -1 : rawContent.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
+  if (end === -1) return { thinkContent: null, mainContent: rawContent };
+  return {
+    thinkContent: rawContent.slice(start + THINK_OPEN.length, end).trim(),
+    mainContent: (rawContent.slice(0, start) + rawContent.slice(end + THINK_CLOSE.length)).trim(),
+  };
 };
 export const messageKey = (message: Pick<Message, 'id' | 'client_key'>, index: number): string =>
   message.client_key ?? (message.id !== undefined ? `id-${message.id}` : `index-${index}`);
@@ -72,8 +78,26 @@ export const canAnswerInPlace = (messages: Message[], question: Message): boolea
     (later) => later.id === undefined || (!later.is_user && later.incomplete === true)
   );
 };
-export const approvalHeadline = (approval: PendingToolApproval): string =>
-  approval.kind === 'file' ? `AI 想${approval.tool_display_name}，需要你確認` : 'AI 想執行外部工具，需要你確認';
+export const describeSendError = (err: unknown): string => {
+  if (isAxiosError(err) && err.response) {
+    const detail = err.response.data?.detail;
+    return typeof detail === 'string' && detail ? detail : '請稍後再試';
+  }
+  if (err instanceof TypeError || isAxiosError(err)) return '無法連線到伺服器，請檢查網路後再試';
+  return err instanceof Error && err.message ? err.message : '請稍後再試';
+};
+const ENCODED_NON_ASCII = /(?:%[89a-f][0-9a-f])+/gi;
+export const readableUrl = (url: string): string => url.replace(ENCODED_NON_ASCII, (encoded) => {
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return encoded;
+  }
+});
+export const approvalHeadline = (approval: PendingToolApproval): string => {
+  if (approval.kind === 'file') return `AI 想${revealHiddenCharacters(approval.tool_display_name)}，需要你確認`;
+  return approval.kind === 'web_link' ? 'AI 想開啟內文中找到的網址，需要你確認' : 'AI 想執行外部工具，需要你確認';
+};
 export const completionAnnouncement = (lastMessage: Message | undefined): string => {
   if (!lastMessage || lastMessage.is_user) return '';
   if (lastMessage.error) return `回答失敗：${lastMessage.error}`;

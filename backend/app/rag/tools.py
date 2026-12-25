@@ -15,11 +15,19 @@ from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.core.error_response import format_ssrf_rejection, log_and_get_error_id
 from app.core.limits import (
+    MAX_DOCUMENT_SUMMARY_CHARS,
     KNOWLEDGE_SEARCH_DEFAULT_RESULTS,
+    MAX_FILENAME_BYTES,
+    MAX_FILTER_KEYWORD_CHARS,
+    MAX_FILTER_KEYWORDS,
     MAX_KB_CATALOG_CHARS,
+    MAX_KB_CATALOG_SUMMARY_CHARS,
     MAX_MCP_CATALOG_CHARS,
+    MAX_SEARCH_QUERY_CHARS,
     MAX_SKILL_CATALOG_CHARS,
     MAX_WEB_SEARCH_RESULTS,
+    MAX_WEB_TITLE_CHARS,
+    MAX_WEB_URL_CHARS,
     WEB_FETCH_MAX_CHARS,
     WEB_FETCH_TIMEOUT_SECONDS,
     WEB_SEARCH_PAGE_PASSAGE_CHARS,
@@ -28,8 +36,18 @@ from app.core.limits import (
     WEB_SEARCH_TIMEOUT_SECONDS,
 )
 from app.core.security_logging import log_fields
+from app.core.tool_names import (
+    BUILTIN_TOOL_NAMES,
+    KNOWLEDGE_TOOL_NAMES,
+    MCP_CATALOG_TOOL_NAMES,
+    MCP_TOOL_PREFIX,
+    SKILL_SCRIPT_TOOL_NAME,
+    SKILL_TOOL_NAMES,
+    WEB_TOOL_NAMES,
+    is_reserved_tool_name,
+)
 from app.rag.file_tools import FILE_TOOL_NAMES, execute_file_tool, file_tool_approval, file_tool_definitions
-from app.rag.dates import DateValue, date_alternation, forms_for
+from app.rag.dates import DateValue, date_alternation, date_pattern, forms_for
 from app.rag.retrievers.hybrid import is_text_chunk, matches_target_document
 from app.core.untrusted_text import untrusted_json, untrusted_text
 from app.rag.web_pages import is_text, is_web_page, read_page, relevant_passages, split_passages
@@ -37,13 +55,23 @@ from app.services import agent_skills
 from app.services.structured_data import merge_record_parts
 from app.services.structured_data.render import RENDERED_HEADER_PATTERN
 logger = logging.getLogger(__name__)
-WEB_TOOL_NAMES = ("web_search", "web_fetch")
-SKILL_TOOL_NAMES = ("activate_skill", "read_skill_resource")
-MCP_CATALOG_TOOL_NAMES = ("read_mcp_resource", "get_mcp_prompt")
-SKILL_SCRIPT_TOOL_NAME = "run_skill_script"
-KNOWLEDGE_TOOL_NAMES = ("search_knowledge_base", "filter_and_count_records")
-BUILTIN_TOOL_NAMES = KNOWLEDGE_TOOL_NAMES + WEB_TOOL_NAMES + SKILL_TOOL_NAMES
-MCP_TOOL_PREFIX = "mcp_"
+TEXT_ARGUMENT_LIMITS = {
+    "search_knowledge_base": {"target_document": MAX_FILENAME_BYTES},
+    "filter_and_count_records": {
+        "target_document": MAX_FILENAME_BYTES,
+        "author": MAX_FILENAME_BYTES,
+        "keyword": MAX_FILTER_KEYWORD_CHARS,
+    },
+    "web_fetch": {"url": MAX_WEB_URL_CHARS},
+}
+def _text_argument_error(tool_name: str, arguments: Dict[str, Any]) -> Optional[str]:
+    for name, limit in TEXT_ARGUMENT_LIMITS.get(tool_name, {}).items():
+        value = arguments.get(name)
+        if value and not isinstance(value, str):
+            return f"{name} 必須是文字"
+        if value and len(value) > limit:
+            return f"{name} 不可超過 {limit} 個字元"
+    return None
 def _tool_kind(name: str) -> str:
     if name in BUILTIN_TOOL_NAMES:
         return "builtin"
@@ -135,6 +163,11 @@ def _expand_target_dates(date_range: str) -> List[DateValue]:
     ):
         values = _date_span(values[0], values[1])
     return list(dict.fromkeys(values))
+def _catalog_summary(description: str) -> str:
+    summary = description[:MAX_DOCUMENT_SUMMARY_CHARS]
+    while (shown := len(untrusted_json(summary))) > MAX_KB_CATALOG_SUMMARY_CHARS:
+        summary = summary[:len(summary) * MAX_KB_CATALOG_SUMMARY_CHARS // shown]
+    return summary
 class ResearchToolRegistry:
     def __init__(self, retriever=None):
         self.retriever = retriever
@@ -229,14 +262,19 @@ class ResearchToolRegistry:
         keywords = [k.strip() for k in re.split(r"[,，、]", (keyword or "").lower()) if k.strip()]
         if len(target_dates) > MAX_TARGET_DATES:
             return {"error": "date_range 包含的日期過多，請縮小範圍或改用月份", "total_count": 0, "records": []}
-        dates_alternation = date_alternation(forms_for(target_dates))
-        dates = re.compile(dates_alternation) if target_dates else None
+        if len(keywords) > MAX_FILTER_KEYWORDS:
+            return {"error": f"keyword 最多 {MAX_FILTER_KEYWORDS} 個關鍵字，請分次查詢", "total_count": 0, "records": []}
+        target = target_document.strip().lower() if target_document else None
+        auth_clean = author.lstrip("@").lower() if author else None
+        forms = forms_for(target_dates)
+        dates_alternation = date_alternation(forms)
+        dates = date_pattern(forms) if target_dates else None
         field_patterns: Dict[str, "re.Pattern[str]"] = {}
         matched_records = []
         record_parts: Dict[Tuple[Any, ...], List[Any]] = {}
         skipped_passages = False
         for doc in docs:
-            if target_document and not matches_target_document(doc, target_document):
+            if target is not None and not matches_target_document(doc, target):
                 continue
             if is_text_chunk(doc):
                 skipped_passages = True
@@ -275,10 +313,8 @@ class ResearchToolRegistry:
                     has_date = dates.search(content) is not None
                 if not has_date:
                     continue
-            if author:
-                auth_clean = author.lstrip("@").lower()
-                if auth_clean not in c_lower:
-                    continue
+            if auth_clean is not None and auth_clean not in c_lower:
+                continue
             if keywords and not any(k in c_lower for k in keywords):
                 continue
             label = first.metadata.get("label")
@@ -318,7 +354,7 @@ class ResearchToolRegistry:
             error_id = log_and_get_error_id(logger, "SearXNG 搜尋失敗", e)
             return {"query": query, "error": f"搜尋服務暫時無法使用（錯誤代碼：{error_id}）", "results": []}
         results = [
-            {"title": item.get("title") or item["url"], "url": item["url"], "snippet": item.get("content") or ""}
+            {"title": (item.get("title") or item["url"])[:MAX_WEB_TITLE_CHARS], "url": item["url"], "snippet": item.get("content") or ""}
             for item in items
             if isinstance(item.get("url"), str) and urlparse(item["url"]).scheme in ("http", "https")
         ][:max_results]
@@ -367,7 +403,7 @@ class ResearchToolRegistry:
                 result["passages"] = passages
     async def web_fetch(self, url: str, query: Optional[str] = None) -> Dict[str, Any]:
         from app.core.ssrf_protection import (
-            DnsPool, RemoteStatusError, SSRFProtectionError, UnsupportedContentTypeError, validate_url_ssrf,
+            DnsPool, FetchTimeoutError, RemoteStatusError, SSRFProtectionError, UnsupportedContentTypeError, validate_url_ssrf,
         )
         if not is_web_fetch_domain_allowed(url):
             return {"url": url, "error": "該網址的網域不在 WEB_FETCH_ALLOWED_DOMAINS 允許清單內", "content": ""}
@@ -386,6 +422,9 @@ class ResearchToolRegistry:
             error_id = log_and_get_error_id(logger, f"web_fetch 內容不是網頁或文字 ({url})", e, logging.WARNING)
             reason = "這個網址是 PDF 檔，不是網頁，無法讀取 PDF" if e.content_type == "application/pdf" else "這個網址是二進位檔案，不是網頁或文字，無法讀取"
             return {"url": url, "error": f"網頁讀取失敗：{reason}（錯誤代碼：{error_id}）", "content": ""}
+        except FetchTimeoutError as e:
+            error_id = log_and_get_error_id(logger, f"web_fetch 讀取逾時 ({url})", e, logging.WARNING)
+            return {"url": url, "error": f"網頁讀取失敗：網站回應太慢，超過時間上限（錯誤代碼：{error_id}）", "content": ""}
         except (SSRFProtectionError, ValueError) as e:
             error_id = log_and_get_error_id(logger, f"web_fetch 遭安全防護或格式驗證拒絕 ({url})", e)
             return {"url": url, "error": f"網頁讀取失敗：該網址遭安全防護拒絕、不是網頁或格式無效（錯誤代碼：{error_id}）", "content": ""}
@@ -393,7 +432,7 @@ class ResearchToolRegistry:
             error_id = log_and_get_error_id(logger, f"web_fetch 失敗 ({url})", e)
             return {"url": url, "error": f"無法存取該網址（錯誤代碼：{error_id}）", "content": ""}
         passages = await asyncio.to_thread(relevant_passages, query, split_passages(blocks), WEB_FETCH_MAX_CHARS) if query else []
-        return {"url": url, "title": title or url, "content": "\n\n".join(passages) if passages else text[:WEB_FETCH_MAX_CHARS]}
+        return {"url": url, "title": (title or url)[:MAX_WEB_TITLE_CHARS], "content": "\n\n".join(passages) if passages else text[:WEB_FETCH_MAX_CHARS]}
     def _generate_knowledge_base_description(self) -> Tuple[str, List[str]]:
         global _kb_description_cache
         with _kb_description_lock:
@@ -437,7 +476,7 @@ class ResearchToolRegistry:
         filenames: List[str] = []
         catalog_chars = 0
         for idx, (filename, desc) in enumerate(doc_items, start=1):
-            line = f"{idx}. {untrusted_json(prompts.KNOWLEDGE_BASE_ENTRY.format(filename=filename, description=desc))}"
+            line = f"{idx}. {untrusted_json(prompts.KNOWLEDGE_BASE_ENTRY.format(filename=filename, description=_catalog_summary(desc)))}"
             catalog_chars += len(line)
             if catalog_chars > MAX_KB_CATALOG_CHARS:
                 doc_descriptions.append(prompts.KNOWLEDGE_BASE_UNLISTED.format(count=len(doc_items) - idx + 1))
@@ -567,11 +606,14 @@ class ResearchToolRegistry:
             from app.models.database import SessionLocal
             from app.models import CustomApiTool, McpServer
             from app.services.external_tool_definitions import external_tool_definition
-            from app.services.mcp_service import McpManager
+            from app.services.mcp_service import mcp_tool_definitions
             from app.services.openapi_parser import fit_tool_name
             db = SessionLocal()
             custom_tools = db.query(CustomApiTool).filter(CustomApiTool.is_enabled == True).order_by(CustomApiTool.id).all()
             for ct in custom_tools:
+                if is_reserved_tool_name(ct.name):
+                    logger.warning("自訂 API 工具 %s 的名稱保留給內建工具或 MCP 工具，未提供給模型，請重新匯入或重新建立", ct.name)
+                    continue
                 p_schema = {"type": "object", "properties": {}}
                 if ct.parameters_schema:
                     try:
@@ -582,21 +624,9 @@ class ResearchToolRegistry:
                 desc = ct.description or ct.display_name or ct.name
                 about = {"title": ct.display_name, "description": desc}
                 base_tools.append(external_tool_definition(fit_tool_name(ct.name), prompts.CUSTOM_API_TOOL, about, p_schema))
-            mcp_servers = db.query(McpServer).filter(McpServer.is_enabled == True).order_by(McpServer.id).all()
-            for ms in mcp_servers:
-                if ms.discovered_tools:
-                    try:
-                        tools_list = json.loads(ms.discovered_tools)
-                        for mt in tools_list:
-                            fdef = McpManager.convert_mcp_tool_to_function_def(
-                                server_name=ms.name,
-                                server_display_name=ms.display_name,
-                                mcp_tool=mt
-                            )
-                            if fdef is not None:
-                                base_tools.append(fdef)
-                    except Exception as e:
-                        logger.warning(f"解析 MCP 伺服器 {ms.name} 工具快取失敗: {e}")
+            all_servers = db.query(McpServer).order_by(McpServer.id).all()
+            mcp_servers = [ms for ms in all_servers if ms.is_enabled]
+            base_tools.extend(mcp_tool_definitions(all_servers)[0])
             base_tools.extend(self._mcp_catalog_tool_definitions(mcp_servers))
             db.close()
         except Exception as e:
@@ -761,36 +791,31 @@ class ResearchToolRegistry:
         skill = await asyncio.to_thread(self._visible_skill, name, user_id)
         if skill is None:
             return {"error": f"沒有啟用中的技能：{name}"}
-        return await asyncio.to_thread(agent_skills.activate_skill, name, bool(skill.allow_scripts), bool(skill.preapprove_tools))
+        return await asyncio.to_thread(agent_skills.activate_skill, name, bool(skill.allow_scripts), skill.allowed_tools if skill.preapprove_tools else None)
     async def read_skill_resource(self, skill: str, path: str, user_id: Optional[int] = None) -> Dict[str, Any]:
         if await asyncio.to_thread(self._visible_skill, skill, user_id) is None:
             return {"error": f"沒有啟用中的技能：{skill}"}
         return await asyncio.to_thread(agent_skills.read_skill_resource, skill, path)
     async def run_skill_script(self, arguments: Dict[str, Any], user_id: Optional[int] = None) -> Dict[str, Any]:
         name = str(arguments.get("skill", ""))
-        skill = await asyncio.to_thread(self._visible_skill, name, user_id)
-        if skill is None or not skill.allow_scripts:
+        async def allowed() -> bool:
+            skill = await asyncio.to_thread(self._visible_skill, name, user_id)
+            return skill is not None and bool(skill.allow_scripts)
+        if not await allowed():
             return {"error": f"技能「{name}」沒有啟用或不允許執行腳本"}
         try:
-            return await agent_skills.run_skill_script(name, str(arguments.get("path", "")), arguments.get("args"), arguments.get("stdin"))
+            return await agent_skills.run_skill_script(
+                name, str(arguments.get("path", "")), arguments.get("args"), arguments.get("stdin"), allowed
+            )
         except Exception as e:
             error_id = log_and_get_error_id(logger, f"執行技能 {name} 的腳本失敗", e)
             return {"error": f"執行技能腳本失敗（錯誤代碼：{error_id}）"}
     @staticmethod
     def _find_mcp_tool(db, name: str):
         from app.models import McpServer
-        from app.services.mcp_service import mcp_function_name
-        for ms in db.query(McpServer).filter(McpServer.is_enabled == True).all():
-            if not ms.discovered_tools:
-                continue
-            try:
-                tools_list = json.loads(ms.discovered_tools)
-            except Exception:
-                continue
-            for mt in tools_list:
-                if mcp_function_name(ms.name, mt.get("name", "")) == name:
-                    return ms, mt.get("name")
-        return None, None
+        from app.services.mcp_service import published_mcp_tools
+        server, tool = published_mcp_tools(db.query(McpServer).order_by(McpServer.id).all()).get(name, (None, None))
+        return (server, tool["name"]) if server is not None and server.is_enabled else (None, None)
     @staticmethod
     def _find_custom_api_tool(db, name: str):
         from app.models import CustomApiTool
@@ -817,6 +842,7 @@ class ResearchToolRegistry:
             program = os.path.basename(interpreter[0]) if interpreter else "?"
             return {"kind": "skill_script", "display_name": f"{arguments.get('skill', '')} → {path}", "target": f"本機指令 {program}"}
         from app.models.database import SessionLocal
+        from app.services.arazzo import has_outdated_targets
         db = SessionLocal()
         try:
             if name in MCP_CATALOG_TOOL_NAMES:
@@ -830,7 +856,7 @@ class ResearchToolRegistry:
                     return {"kind": "mcp", "display_name": f"{server.display_name} → {tool_name}", "target": self._mcp_target(server)}
                 return None
             tool = self._find_custom_api_tool(db, name)
-            if tool is not None and tool.requires_approval:
+            if tool is not None and (tool.requires_approval or has_outdated_targets(tool.workflow_definition)):
                 configured_url = tool.url or f"{(tool.base_url or '').rstrip('/')}/{(tool.path or '').lstrip('/')}"
                 target = f"{(tool.method or 'GET').upper()} {_url_host(configured_url)}"
                 if tool.workflow_definition:
@@ -900,10 +926,15 @@ class ResearchToolRegistry:
             return await execute_file_tool(name, arguments, user_id, conversation_id)
         if name in WEB_TOOL_NAMES and not settings.ENABLE_WEB_SEARCH:
             return {"error": f"聯網工具已停用（ENABLE_WEB_SEARCH=false）: {name}"}
+        argument_error = _text_argument_error(name, arguments)
+        if argument_error is not None:
+            return {"error": argument_error}
+        query = arguments.get("query")
+        if name in ("search_knowledge_base", "web_search") and (not isinstance(query, str) or not query.strip()):
+            return {"error": prompts.SEARCH_QUERY_REQUIRED}
+        if isinstance(query, str) and len(query) > MAX_SEARCH_QUERY_CHARS:
+            query = query.strip()[:MAX_SEARCH_QUERY_CHARS]
         if name == "search_knowledge_base":
-            query = arguments.get("query")
-            if not isinstance(query, str) or not query.strip():
-                return {"error": prompts.SEARCH_QUERY_REQUIRED}
             top_k = max(1, int(arguments.get("top_k", KNOWLEDGE_SEARCH_DEFAULT_RESULTS)))
             target_document = arguments.get("target_document")
             return await self.search_knowledge_base(query, top_k, target_document)
@@ -915,12 +946,10 @@ class ResearchToolRegistry:
             limit = int(arguments.get("limit", 50))
             return await self.filter_and_count_records(date_range, author, keyword, target_document, limit)
         elif name == "web_search":
-            query = arguments.get("query", "")
             max_results = int(arguments.get("max_results", 5))
             return await self.web_search(query, max_results)
         elif name == "web_fetch":
             url = arguments.get("url", "")
-            query = arguments.get("query")
             return await self.web_fetch(url, query.strip() or None if isinstance(query, str) else None)
         elif name == "activate_skill":
             return await self.activate_skill(str(arguments.get("name", "")), user_id)

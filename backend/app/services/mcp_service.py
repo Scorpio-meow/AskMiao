@@ -1,4 +1,6 @@
 import asyncio
+from collections import Counter
+import hashlib
 import json
 import logging
 import os
@@ -8,10 +10,21 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 import httpx
 from app import __version__, prompts
 from app.core.error_response import format_client_error, log_and_get_error_id
+from app.core.limits import (
+    MAX_MCP_LIST_CHARS,
+    MAX_MCP_LIST_SECONDS,
+    MAX_MCP_SERVER_EXPANDED_CHARS,
+    MAX_MCP_SERVER_TOOLS_CHARS,
+    MAX_MCP_TOOL_CHARS,
+    MAX_MCP_TOOL_DEFINITIONS_CHARS,
+    MAX_MCP_TOOLS,
+    MAX_TOOL_NAME_CHARS,
+)
+from app.core.security_logging import truncate_log_value
 from app.core.ssrf_protection import DnsPool, SSRFSafeTransport, same_origin, send_following_redirects
 from app.services.external_tool_definitions import external_tool_definition
 from app.services.mcp_tools import (
@@ -25,6 +38,7 @@ from app.services.mcp_tools import (
     tool_result,
 )
 from app.services.openapi_parser import fit_tool_name
+from app.services.spec_budget import Budget
 logger = logging.getLogger(__name__)
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MCP_LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -54,14 +68,68 @@ MAX_MCP_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_MCP_STDIO_LINE_BYTES = MAX_MCP_HTTP_RESPONSE_BYTES
 MCP_STDERR_TAIL_BYTES = 2048
 MAX_MCP_HTTP_REDIRECTS = 5
+PROTOCOL_VERSION_PATTERN = re.compile(r"[0-9A-Za-z.-]{1,32}")
 MCP_TOOL_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+FUNCTION_NAME_HASH_CHARS = 8
+LOGGED_SKIPPED_TOOLS = 5
+SSE_EVENT_END = re.compile(rb"\r?\n\r?\n")
+SSE_EVENT_END_MAX_BYTES = 4
 def mcp_function_name(server_name: str, tool_name: str) -> str:
     clean_server = re.sub(r'[^a-zA-Z0-9_]', '_', server_name).lower()
     clean_tool = re.sub(r'[^a-zA-Z0-9_]', '_', tool_name).lower()
     return fit_tool_name(f"mcp_{clean_server}_{clean_tool}")
+def _distinct_function_name(name: str, server_name: str, tool_name: str) -> str:
+    digest = hashlib.sha256(json.dumps([server_name, tool_name]).encode("utf-8")).hexdigest()[:FUNCTION_NAME_HASH_CHARS]
+    return f"{name[:MAX_TOOL_NAME_CHARS - FUNCTION_NAME_HASH_CHARS - 1]}_{digest}"
+def possible_function_names(server_name: str, tool_name: str) -> List[str]:
+    name = mcp_function_name(server_name, tool_name)
+    return [name, _distinct_function_name(name, server_name, tool_name)]
+def published_mcp_tools(servers: Iterable[Any]) -> Dict[str, Tuple[Any, Dict[str, Any]]]:
+    tools: Dict[Tuple[str, str], Tuple[Any, Dict[str, Any]]] = {}
+    for server in servers:
+        try:
+            listed = json.loads(server.discovered_tools or "[]")
+        except ValueError as e:
+            logger.warning("解析 MCP 伺服器 %s 工具快取失敗: %s", server.name, e)
+            continue
+        for tool in listed if isinstance(listed, list) else []:
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                tools.setdefault((server.name, tool["name"]), (server, tool))
+    names = {key: mcp_function_name(*key) for key in tools}
+    distinct = set()
+    while True:
+        uses = Counter(names.values())
+        clashing = [key for key, name in names.items() if uses[name] > 1 and key not in distinct]
+        if not clashing:
+            break
+        distinct.update(clashing)
+        names.update({key: _distinct_function_name(names[key], *key) for key in clashing})
+    return {name: tools[key] for key, name in names.items() if uses[name] == 1}
+def mcp_tool_definitions(servers: Iterable[Any]) -> Tuple[List[Dict[str, Any]], List[Tuple[Any, str]]]:
+    definitions: List[Dict[str, Any]] = []
+    omitted: List[Tuple[Any, str]] = []
+    total = 0
+    for function_name, (server, tool) in published_mcp_tools(servers).items():
+        if not server.is_enabled:
+            continue
+        definition = McpManager.convert_mcp_tool_to_function_def(server.name, server.display_name, tool, function_name)
+        if definition is None:
+            continue
+        size = len(json.dumps(definition, ensure_ascii=False))
+        if total + size > MAX_MCP_TOOL_DEFINITIONS_CHARS:
+            omitted.append((server, tool["name"]))
+            continue
+        total += size
+        definitions.append(definition)
+    if omitted:
+        shown = "、".join(f"{server.name}/{name}" for server, name in omitted[:LOGGED_SKIPPED_TOOLS])
+        logger.warning(
+            "MCP 工具定義合計超過 %d 字，有 %d 項未提供給模型（只列前 %d 項）：%s", MAX_MCP_TOOL_DEFINITIONS_CHARS, len(omitted), LOGGED_SKIPPED_TOOLS, shown
+        )
+    return definitions, omitted
 class McpRpcError(RuntimeError):
     def __init__(self, error: Any):
-        super().__init__(f"MCP JSON-RPC 錯誤: {error}")
+        super().__init__(f"MCP JSON-RPC 錯誤: {truncate_log_value(str(error))}")
         self.code = error.get("code") if isinstance(error, dict) else None
         self.data = error.get("data") if isinstance(error, dict) else None
 class McpInputRequiredError(RuntimeError):
@@ -76,7 +144,7 @@ class McpHttpStatusError(RuntimeError):
         self.www_authenticate = www_authenticate
 class McpInsufficientScopeError(RuntimeError):
     def __init__(self, scopes: List[str]):
-        super().__init__(f"MCP 伺服器要求額外的 OAuth scope: {' '.join(scopes)}")
+        super().__init__(f"MCP 伺服器要求額外的 OAuth scope: {truncate_log_value(' '.join(scopes))}")
         self.scopes = scopes
 def _is_response_to(message: Any, req_id: int) -> bool:
     return isinstance(message, dict) and message.get("id") == req_id and "method" not in message
@@ -90,7 +158,7 @@ def _rpc_result(message: Dict[str, Any]) -> Dict[str, Any]:
     if result_type == "input_required":
         raise McpInputRequiredError("MCP 伺服器要求額外輸入（elicitation、sampling 或 roots），AskMiao 不提供這類互動")
     if result_type != "complete":
-        raise RuntimeError(f"MCP 伺服器回應的 resultType 無法辨識: {result_type!r}")
+        raise RuntimeError(f"MCP 伺服器回應的 resultType 無法辨識: {truncate_log_value(repr(result_type))}")
     return result
 def _modern_params(params: Dict[str, Any], version: str) -> Dict[str, Any]:
     meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
@@ -110,7 +178,7 @@ def _select_version(supported: Any) -> Optional[str]:
         return MCP_PROTOCOL_VERSION
     return next((version for version in MCP_LEGACY_PROTOCOL_VERSIONS if version in supported), None)
 def _incompatible_versions(supported: Any) -> RuntimeError:
-    return RuntimeError(f"MCP 伺服器支援的協定版本 {supported!r} 都與 AskMiao 不相容")
+    return RuntimeError(f"MCP 伺服器支援的協定版本 {truncate_log_value(repr(supported))} 都與 AskMiao 不相容")
 def _discover_info(result: Dict[str, Any], version: str) -> Dict[str, Any]:
     meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
     server_info = meta.get(f"{MCP_META_PREFIX}serverInfo")
@@ -120,34 +188,41 @@ def _discover_info(result: Dict[str, Any], version: str) -> Dict[str, Any]:
         "serverInfo": server_info if isinstance(server_info, dict) else {},
         "supportedVersions": result.get("supportedVersions") if isinstance(result.get("supportedVersions"), list) else [],
     }
-async def _list_all(request, method: str, key: str) -> List[Any]:
+def _json_chars(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+async def _list_all(request, method: str, key: str, enough_items: Optional[int] = None) -> List[Any]:
     items: List[Any] = []
     params: Dict[str, Any] = {}
-    for _ in range(MAX_MCP_TOOL_PAGES):
-        result = await request(method, params)
-        page = result.get(key, [])
-        if isinstance(page, list):
-            items.extend(page)
-        cursor = result.get("nextCursor")
-        if not cursor:
-            return items
-        params = {"cursor": cursor}
+    total = 0
+    async with asyncio.timeout(MAX_MCP_LIST_SECONDS):
+        for _ in range(MAX_MCP_TOOL_PAGES):
+            result = await request(method, params)
+            total += _json_chars(result)
+            if total > MAX_MCP_LIST_CHARS:
+                raise RuntimeError(f"MCP 清單 {method} 合計超過 {MAX_MCP_LIST_CHARS} 字")
+            page = result.get(key, [])
+            if isinstance(page, list):
+                items.extend(page)
+            cursor = result.get("nextCursor")
+            if not cursor or (enough_items is not None and len(items) >= enough_items):
+                return items
+            params = {"cursor": cursor}
     raise RuntimeError(f"MCP 清單 {method} 超過 {MAX_MCP_TOOL_PAGES} 頁")
 def _text(value: Any, limit: int) -> Optional[str]:
     return value[:limit] if isinstance(value, str) else None
 def _usable_resources(items: List[Any]) -> List[Dict[str, Any]]:
-    resources = []
+    resources: Dict[str, Dict[str, Any]] = {}
     for item in items[:MAX_MCP_CATALOG_ITEMS]:
         if isinstance(item, dict) and isinstance(item.get("uri"), str) and len(item["uri"]) <= MAX_MCP_URI_CHARS:
-            resources.append({
+            resources.setdefault(item["uri"], {
                 "uri": item["uri"],
                 "name": _text(item.get("name"), 200) or item["uri"],
                 "description": _text(item.get("description"), MAX_MCP_CATALOG_DESCRIPTION_CHARS),
                 "mimeType": _text(item.get("mimeType"), 100),
             })
-    return resources
+    return list(resources.values())
 def _usable_prompts(items: List[Any]) -> List[Dict[str, Any]]:
-    prompts = []
+    prompts: Dict[str, Dict[str, Any]] = {}
     for item in items[:MAX_MCP_CATALOG_ITEMS]:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not MCP_TOOL_NAME_PATTERN.fullmatch(item["name"]):
             continue
@@ -160,30 +235,36 @@ def _usable_prompts(items: List[Any]) -> List[Dict[str, Any]]:
             for arg in item.get("arguments") or []
             if isinstance(arg, dict) and isinstance(arg.get("name"), str) and MCP_TOOL_NAME_PATTERN.fullmatch(arg["name"])
         ]
-        prompts.append({
+        prompts.setdefault(item["name"], {
             "name": item["name"],
             "description": _text(item.get("description"), MAX_MCP_CATALOG_DESCRIPTION_CHARS),
             "arguments": arguments,
         })
-    return prompts
-def _sse_events(buffer: bytes) -> Tuple[List[Tuple[str, str]], bytes]:
-    events = []
-    normalized = buffer.replace(b"\r\n", b"\n")
-    *raw_events, rest = normalized.split(b"\n\n")
-    for raw in raw_events:
-        name = "message"
-        data_lines = []
-        for line in raw.decode("utf-8", errors="replace").split("\n"):
-            if line.startswith("event:"):
-                name = line[6:].strip()
-            elif line.startswith("data:"):
-                value = line[5:]
-                data_lines.append(value[1:] if value.startswith(" ") else value)
-        if data_lines:
-            events.append((name, "\n".join(data_lines)))
-    return events, rest
-def _sse_messages(buffer: bytes) -> Tuple[List[Any], bytes]:
-    events, rest = _sse_events(buffer)
+    return list(prompts.values())
+def _sse_event(raw: bytes) -> Optional[Tuple[str, str]]:
+    name = "message"
+    data_lines = []
+    for line in raw.replace(b"\r\n", b"\n").decode("utf-8", errors="replace").split("\n"):
+        if line.startswith("event:"):
+            name = line[6:].strip()
+        elif line.startswith("data:"):
+            value = line[5:]
+            data_lines.append(value[1:] if value.startswith(" ") else value)
+    return (name, "\n".join(data_lines)) if data_lines else None
+class SseReader:
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+    def feed(self, chunk: bytes) -> List[Tuple[str, str]]:
+        position = max(0, len(self._buffer) - SSE_EVENT_END_MAX_BYTES + 1)
+        self._buffer += chunk
+        events = []
+        consumed = 0
+        while (end := SSE_EVENT_END.search(self._buffer, max(position, consumed))) is not None:
+            events.append(_sse_event(bytes(self._buffer[consumed:end.start()])))
+            consumed = end.end()
+        del self._buffer[:consumed]
+        return [event for event in events if event is not None]
+def _sse_messages(events: List[Tuple[str, str]]) -> List[Any]:
     messages = []
     for name, data in events:
         if name != "message":
@@ -192,23 +273,41 @@ def _sse_messages(buffer: bytes) -> Tuple[List[Any], bytes]:
             messages.append(json.loads(data))
         except json.JSONDecodeError:
             logger.debug("略過無法解析的 MCP SSE 事件")
-    return messages, rest
+    return messages
 def _usable_tools(tools: List[Dict[str, Any]], transport_type: str) -> List[Dict[str, Any]]:
-    usable = []
+    usable: Dict[str, Dict[str, Any]] = {}
+    skipped: List[str] = []
+    total = 0
+    expansion = Budget(MAX_MCP_SERVER_EXPANDED_CHARS, McpToolDefinitionError, "這台伺服器的工具定義展開後合計超過上限")
     for tool in tools:
         name = tool.get("name") if isinstance(tool, dict) else None
         if not isinstance(name, str) or not MCP_TOOL_NAME_PATTERN.fullmatch(name):
-            logger.warning("略過名稱不合規則的 MCP 工具: %r", name)
+            skipped.append("名稱不合規則")
+            continue
+        size = _json_chars(tool)
+        if name in usable:
+            skipped.append(f"{name}: 名稱重複")
+            continue
+        if size > MAX_MCP_TOOL_CHARS:
+            skipped.append(f"{name}: 定義超過 {MAX_MCP_TOOL_CHARS} 字")
+            continue
+        if len(usable) >= MAX_MCP_TOOLS or total + size > MAX_MCP_SERVER_TOOLS_CHARS:
+            skipped.append(f"{name}: 超過每台伺服器 {MAX_MCP_TOOLS} 項或合計 {MAX_MCP_SERVER_TOOLS_CHARS} 字的上限")
             continue
         try:
-            function_parameters(tool.get("inputSchema"))
+            if _json_chars(function_parameters(tool.get("inputSchema"), expansion)) > MAX_MCP_TOOL_DEFINITIONS_CHARS:
+                raise McpToolDefinitionError(f"參數定義展開後超過 {MAX_MCP_TOOL_DEFINITIONS_CHARS} 字")
             if transport_type != "stdio":
                 header_parameters(tool.get("inputSchema"))
         except McpToolDefinitionError as e:
-            logger.warning("略過定義不合規則的 MCP 工具 %s: %s", name, e)
+            skipped.append(f"{name}: {e}")
             continue
-        usable.append(tool)
-    return usable
+        usable[name] = tool
+        total += size
+    if skipped:
+        shown = "；".join(str(truncate_log_value(reason)) for reason in skipped[:LOGGED_SKIPPED_TOOLS])
+        logger.warning("略過 %d 項 MCP 工具（只列前 %d 項）：%s", len(skipped), LOGGED_SKIPPED_TOOLS, shown)
+    return list(usable.values())
 def _tool_input_schema(tools: Any, name: str) -> Any:
     for tool in tools if isinstance(tools, list) else []:
         if isinstance(tool, dict) and tool.get("name") == name:
@@ -302,6 +401,8 @@ class McpSession:
     def _use_legacy(self, result: Dict[str, Any], requested: str) -> Dict[str, Any]:
         self.modern = False
         negotiated = result.get("protocolVersion")
+        if isinstance(negotiated, str) and not PROTOCOL_VERSION_PATTERN.fullmatch(negotiated):
+            raise _incompatible_versions([negotiated])
         self.protocol_version = negotiated if isinstance(negotiated, str) else requested
         return result
 class McpStdioClient(McpSession):
@@ -425,7 +526,7 @@ class McpStdioClient(McpSession):
                 if _is_response_to(data, req_id):
                     return _rpc_result(data)
             except json.JSONDecodeError:
-                logger.debug(f"[MCP Stdio Log] {line_str}")
+                logger.debug("[MCP Stdio Log] %s", truncate_log_value(line_str))
                 continue
     async def connect(self, hint: Optional[str]) -> Dict[str, Any]:
         if hint in MCP_LEGACY_PROTOCOL_VERSIONS:
@@ -534,7 +635,9 @@ class McpHttpClient(McpSession):
                 follow_redirects=False,
                 transport=SSRFSafeTransport(DnsPool.CONFIGURED_ENDPOINT),
             ) as client:
-                await asyncio.wait_for(client.delete(self.url, headers=headers), timeout=self.timeout)
+                request = client.build_request("DELETE", self.url, headers=headers)
+                response = await asyncio.wait_for(client.send(request, stream=True), timeout=self.timeout)
+                await response.aclose()
         except Exception as e:
             logger.debug("關閉 MCP session 失敗: %s", e)
     async def _send_notification(self, method: str) -> None:
@@ -566,7 +669,7 @@ class McpHttpClient(McpSession):
                     raise RuntimeError(f"HTTP MCP 伺服器回應超過 {MAX_MCP_HTTP_RESPONSE_BYTES} 位元組上限")
                 is_sse = resp.headers.get("content-type", "").split(";")[0].strip().lower() == "text/event-stream"
                 chunks = []
-                buffer = b""
+                events = SseReader()
                 total = 0
                 async for chunk in resp.aiter_bytes():
                     total += len(chunk)
@@ -575,15 +678,14 @@ class McpHttpClient(McpSession):
                     if not is_sse:
                         chunks.append(chunk)
                         continue
-                    messages, buffer = _sse_messages(buffer + chunk)
-                    for message in messages:
+                    for message in _sse_messages(events.feed(chunk)):
                         if _is_response_to(message, payload["id"]):
                             return _rpc_result(message)
+                    await asyncio.sleep(0)
             finally:
                 await resp.aclose()
             if is_sse:
-                messages, _ = _sse_messages(buffer + b"\n\n")
-                for message in messages:
+                for message in _sse_messages(events.feed(b"\n\n")):
                     if _is_response_to(message, payload["id"]):
                         return _rpc_result(message)
                 raise RuntimeError("HTTP MCP 伺服器的 SSE 串流結束前沒有回應")
@@ -697,15 +799,14 @@ class McpLegacySseClient(McpSession):
             raise RuntimeError("MCP SSE 伺服器指定的 endpoint 屬於其他來源，已拒絕")
         self._post_url = target
     async def _read_stream(self) -> None:
-        buffer = b""
+        events = SseReader()
         total = 0
         try:
             async for chunk in self._stream.aiter_bytes():
                 total += len(chunk)
                 if total > MAX_MCP_HTTP_RESPONSE_BYTES:
                     raise RuntimeError(f"HTTP MCP 伺服器回應超過 {MAX_MCP_HTTP_RESPONSE_BYTES} 位元組上限")
-                events, buffer = _sse_events(buffer + chunk)
-                for name, data in events:
+                for name, data in events.feed(chunk):
                     if name == "endpoint":
                         if not self._endpoint.done():
                             self._endpoint.set_result(data.strip())
@@ -720,6 +821,7 @@ class McpLegacySseClient(McpSession):
                         future = self._pending.pop(message.get("id"), None)
                         if future is not None and not future.done():
                             future.set_result(message)
+                await asyncio.sleep(0)
             raise RuntimeError("MCP SSE 串流已結束")
         except Exception as e:
             for future in [self._endpoint, *self._pending.values()]:
@@ -894,7 +996,7 @@ class McpManager:
         headers = dict(cls._json_value(server_dict.get("headers"), {}) or {})
         if server_dict.get("oauth_authorized") and server_dict.get("id") is not None:
             from app.services import mcp_oauth
-            token = await mcp_oauth.access_token(server_dict["id"], force_refresh=force_refresh)
+            token = await mcp_oauth.access_token(server_dict["id"], server_dict.get("url"), force_refresh=force_refresh)
             if token:
                 headers["Authorization"] = f"Bearer {token}"
         return headers
@@ -941,6 +1043,9 @@ class McpManager:
         if server_dict.get("id") is not None and client.protocol_version:
             cls._negotiated_versions[server_dict["id"]] = client.protocol_version
     @classmethod
+    def forget_negotiated_version(cls, server_id: int) -> None:
+        cls._negotiated_versions.pop(server_id, None)
+    @classmethod
     async def _run(cls, server_dict: Dict[str, Any], action, use_hint: bool = True) -> Any:
         hint = (cls._negotiated_versions.get(server_dict.get("id")) or server_dict.get("protocol_version")) if use_hint else None
         try:
@@ -963,22 +1068,25 @@ class McpManager:
             return
         scopes = challenge.get("scope", "").split()
         if server_dict.get("id") is not None and scopes:
-            mcp_oauth.save_scope_challenge(server_dict["id"], scopes)
+            mcp_oauth.save_scope_challenge(server_dict["id"], server_dict.get("url"), scopes)
         raise McpInsufficientScopeError(scopes) from error
     @classmethod
-    async def discover_server_tools(cls, server_dict: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, List[Dict[str, Any]]]]:
+    async def discover_server_tools(cls, server_dict: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
         transport_type = server_dict.get("transport_type", "stdio")
         async def discover(client, init_res):
-            tools = _usable_tools(await client.list_tools(), transport_type)
+            listed = await client.list_tools()
+            tools = await asyncio.to_thread(_usable_tools, listed, transport_type)
             capabilities = init_res.get("capabilities") or {}
-            catalog = {"resources": [], "prompts": []}
+            catalog = {"resources": [], "prompts": [], "skipped_tools": len(listed) - len(tools)}
             for kind, method in (("resources", "resources/list"), ("prompts", "prompts/list")):
                 if kind not in capabilities:
                     continue
                 try:
-                    items = await _list_all(client.request, method, kind)
+                    items = await _list_all(client.request, method, kind, MAX_MCP_CATALOG_ITEMS)
                 except Exception as e:
                     log_and_get_error_id(logger, f"探索 MCP {kind} 失敗", e, logging.WARNING)
+                    if not (isinstance(e, McpRpcError) and e.code == METHOD_NOT_FOUND_ERROR):
+                        catalog[kind] = None
                     continue
                 catalog[kind] = _usable_resources(items) if kind == "resources" else _usable_prompts(items)
             return tools, {**init_res, "protocolVersion": client.protocol_version}, catalog
@@ -1031,7 +1139,8 @@ class McpManager:
         cls,
         server_name: str,
         server_display_name: str,
-        mcp_tool: Dict[str, Any]
+        mcp_tool: Dict[str, Any],
+        function_name: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         t_name = mcp_tool.get("name", "")
         try:
@@ -1044,4 +1153,4 @@ class McpManager:
         if not isinstance(desc, str) or not desc.strip():
             desc = prompts.MCP_TOOL_PLACEHOLDER.format(server=server_display_name, title=title)
         about = {"server": server_display_name, "title": title, "description": desc}
-        return external_tool_definition(mcp_function_name(server_name, t_name), prompts.MCP_TOOL, about, parameters)
+        return external_tool_definition(function_name or mcp_function_name(server_name, t_name), prompts.MCP_TOOL, about, parameters)

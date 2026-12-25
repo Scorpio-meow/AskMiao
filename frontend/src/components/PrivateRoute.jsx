@@ -23,9 +23,10 @@ export const AdminRoute = ({ element }) => {
   return element;
 };
 export const PublicRoute = ({ element }) => {
+  const location = useLocation();
   const { isAuthenticated } = useAuth();
   if (isAuthenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={location.state?.from?.pathname || '/'} replace />;
   }
   return element;
 }; export default PrivateRoute;

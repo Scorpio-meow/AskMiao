@@ -4,6 +4,7 @@ import { useLlmProviders } from '../../hooks/useLlmProviders';
 import ConnectionFormDialog from '../../components/LlmConnections/ConnectionFormDialog';
 import ConnectionTestDialog from '../../components/LlmConnections/ConnectionTestDialog';
 import ConnectionList from '../../components/LlmConnections/ConnectionList';
+import { requestErrorMessage } from '../../components/LlmConnections/requestErrorMessage';
 import { Alert, Button, ConfirmDialog, Icon, Spinner } from '../../components/ui';
 import styles from '../AdminDashboard.module.css';
 export default function SharedConnectionsCard({ users, refreshKey, onConnectionsChanged }) {
@@ -32,6 +33,21 @@ export default function SharedConnectionsCard({ users, refreshKey, onConnections
       .map((id) => users.find((user) => user.id === id)?.username)
       .filter(Boolean);
     return names.length > 0 ? `可使用的帳號：${names.join('、')}` : '可使用的帳號：無';
+  };
+  const handleEdit = async (connection) => {
+    const finishLoading = (next) => setEditing((prev) => (prev?.loadingId === connection.id ? next : prev));
+    setError('');
+    setEditing({ loadingId: connection.id });
+    try {
+      const latest = await llmConnectionService.getShared();
+      setConnections(latest);
+      const current = latest.find(({ id }) => id === connection.id);
+      finishLoading(current ? { connection: current } : null);
+      if (!current) setError(`「${connection.name}」已被刪除`);
+    } catch (err) {
+      finishLoading(null);
+      setError(requestErrorMessage(err, `無法取得「${connection.name}」的最新內容，請稍後再試`));
+    }
   };
   const handleSaved = (message) => {
     setEditing(null);
@@ -83,12 +99,14 @@ export default function SharedConnectionsCard({ users, refreshKey, onConnections
           label="共用 API 連線"
           describeAccess={describeAccess}
           onTest={setTesting}
-          onEdit={(connection) => setEditing({ connection })}
+          loadingId={editing?.loadingId}
+          onEdit={handleEdit}
           onDelete={setPendingDelete}
         />
       )}
-      {editing && providers?.length > 0 && (
+      {editing && !editing.loadingId && providers?.length > 0 && (
         <ConnectionFormDialog
+          key={editing.connection?.id ?? 'new'}
           connection={editing.connection}
           shared
           providers={providers}

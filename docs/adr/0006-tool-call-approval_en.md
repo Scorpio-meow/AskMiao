@@ -65,3 +65,12 @@ Extends [ADR-0003](./0003-rrf-relevance-citations-and-tool-trust_en.md) and [ADR
 - The columns are added and backfilled automatically at startup; no manual migration is needed. After the upgrade every existing MCP server requires approval, so users will see confirmation cards at first; admins can turn it off per server on the AI tools page.
 - API clients must handle the new SSE events `approval_required` and `approval_resolved` and offer a way to approve; clients that do not will wait for the 300-second timeout, and that tool call counts as denied.
 - To roll back, restore the code; the old version ignores the two columns. However, in a brand-new database created by the new version these columns are `NOT NULL` without a default, so the old version fails to create tools; drop the two columns or give them a default first.
+
+---
+
+## Amendments
+
+- **2026-12-25 | Approval returns when an MCP catalog changes**: an admin who turns approval off decides on the tools seen at that time. When rediscovery finds new or changed tools, resources, or prompts, the server's `requires_approval` goes back to `true`, the response marks it with `approval_reset`, and the admin decides again after a review; nothing changes when items only disappear or on the first successful discovery. Trade-off: after an MCP server is updated, the admin may have to turn approval off once more.
+- **2026-12-25 | Scope of "allow for this question"**: a user can let the same tool run without asking again within one question. Skill scripts are covered per skill and script path, MCP resources per server and URI, and MCP prompts per server and name, so another item still asks; `delete_conversation_file` needs approval every time. Both the outcome of approvals and skipped approvals are written to the security log (`TOOL_APPROVAL_RESOLVED`, `TOOL_APPROVAL_SKIPPED`).
+- **2026-12-25 | The built-in `web_fetch` sometimes needs approval too**: once a question has read internal data, reading a URL that appears only in content needs approval first (`kind` is `web_link`); "allow for this question" covers only the same site, and skills cannot waive it. See the [ADR-0003 amendments](0003-rrf-relevance-citations-and-tool-trust_en.md#amendments) for the reasons.
+- **2026-12-25 | Empty flags are filled on every start**: point 1's backfill ran only once, when the column was added; now every start also fills an empty `requires_approval` of tools and servers by the same rules.

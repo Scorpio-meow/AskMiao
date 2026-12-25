@@ -1,5 +1,6 @@
 
 import calendar
+import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any
@@ -101,14 +102,20 @@ class TokenManager:
         return jwt.encode(to_encode, RSA_PRIVATE_KEY, algorithm=ALGORITHM)
     
     @staticmethod
+    def _decode(token: str, verify_exp: bool) -> Dict[str, Any]:
+        if "=" in token:
+            raise jwt.DecodeError("Token padding is not allowed")
+        return jwt.decode(
+            token,
+            RSA_PUBLIC_KEY,
+            algorithms=[ALGORITHM],
+            options={"verify_signature": True, "verify_exp": verify_exp, "require": ["exp"]}
+        )
+
+    @staticmethod
     def decode_token(token: str) -> Dict[str, Any]:
         try:
-            return jwt.decode(
-                token,
-                RSA_PUBLIC_KEY,
-                algorithms=[ALGORITHM],
-                options={"verify_signature": True, "verify_exp": True, "require": ["exp"]}
-            )
+            return TokenManager._decode(token, verify_exp=True)
         except jwt.PyJWTError as exc:
             logger.warning("無效的認證權杖: %s", type(exc).__name__)
             raise HTTPException(
@@ -120,12 +127,7 @@ class TokenManager:
     @staticmethod
     def decode_token_ignoring_expiry(token: str) -> Dict[str, Any]:
         try:
-            return jwt.decode(
-                token,
-                RSA_PUBLIC_KEY,
-                algorithms=[ALGORITHM],
-                options={"verify_signature": True, "verify_exp": False, "require": ["exp"]}
-            )
+            return TokenManager._decode(token, verify_exp=False)
         except jwt.PyJWTError:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -153,24 +155,26 @@ def resolve_token_user(db: Session, payload: Dict[str, Any]) -> User:
     user = db.query(User).filter(User.id == user_id).first()
     if user is None or not user.is_active or user.tokens_valid_after is None:
         raise invalid
-    if issued_at < _numeric_date(user.tokens_valid_after):
+    valid_after = _numeric_date(user.tokens_valid_after)
+    if issued_at < valid_after or payload.get("epoch", valid_after) != valid_after:
         raise invalid
     bind_request_user(user.id)
     return user
-def get_current_user_from_token(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: Session = Depends(get_db)
-) -> Dict[str, Any]:
-    token = credentials.credentials
+def user_for_access_token(db: Session, token: str) -> User:
     payload = TokenManager.decode_token(token)
-    ensure_not_revoked(db, token)
+    ensure_not_revoked(db, token, payload)
     if not TokenManager.verify_token_type(payload, "access"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="權杖類型無效",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user = resolve_token_user(db, payload)
+    return resolve_token_user(db, payload)
+def get_current_user_from_token(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    user = user_for_access_token(db, credentials.credentials)
     return {
         "user_id": user.id,
         "username": user.username,
@@ -194,9 +198,21 @@ async def get_current_admin_user(
         )
     
     return current_user
-def create_token_pair(user_data: Dict[str, Any]) -> Dict[str, str]:
+def token_subject(user: User) -> Dict[str, Any]:
+    return {
+        "user_id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "role": user.role,
+        "is_admin": user.is_admin,
+        "tokens_valid_after": user.tokens_valid_after
+    }
+def create_token_pair(user_data: Dict[str, Any], session_id: Optional[str] = None) -> Dict[str, str]:
+    session_claims = {"sub": str(user_data["user_id"]), "sid": session_id or secrets.token_hex(16)}
+    if user_data.get("tokens_valid_after") is not None:
+        session_claims["epoch"] = _numeric_date(user_data["tokens_valid_after"])
     token_data = {
-        "sub": str(user_data["user_id"]),
+        **session_claims,
         "username": user_data.get("username"),
         "email": user_data.get("email"),
         "role": user_data.get("role", "user"),
@@ -204,7 +220,7 @@ def create_token_pair(user_data: Dict[str, Any]) -> Dict[str, str]:
     }
     
     access_token = TokenManager.create_access_token(token_data)
-    refresh_token = TokenManager.create_refresh_token({"sub": str(user_data["user_id"])})
+    refresh_token = TokenManager.create_refresh_token(session_claims)
     
     return {
         "access_token": access_token,
@@ -213,7 +229,7 @@ def create_token_pair(user_data: Dict[str, Any]) -> Dict[str, str]:
     }
 def verify_refresh_token(db: Session, token: str) -> Dict[str, Any]:
     payload = TokenManager.decode_token(token)
-    ensure_not_revoked(db, token)
+    ensure_not_revoked(db, token, payload)
 
     if not TokenManager.verify_token_type(payload, "refresh"):
         raise HTTPException(
@@ -236,8 +252,8 @@ class RevokedTokenError(HTTPException):
             detail="權杖已被撤銷",
             headers={"WWW-Authenticate": "Bearer"},
         )
-def ensure_not_revoked(db: Session, token: str) -> None:
-    if is_revoked(db, token):
+def ensure_not_revoked(db: Session, token: str, payload: Dict[str, Any]) -> None:
+    if is_revoked(db, token, payload.get("sid")):
         raise RevokedTokenError()
 def revoke_token(db: Session, token: str) -> bool:
     try:

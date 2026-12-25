@@ -10,7 +10,7 @@ import ChatSidebar from './ChatSidebar';
 import ResearchTraceBlock from './ResearchTraceBlock';
 import ToolApprovalCard from './ToolApprovalCard';
 import SourceBadges from './SourceBadges';
-import { PreviewContent, desktopFrame } from '../../components/FilePreviewPanel';
+import { PagePlaceholder, PreviewContent, PreviewLoadFailure, desktopFrame } from '../../components/FilePreviewPanel';
 import type { FilePreview, PreviewSource } from '../../services/api';
 const noop = () => {};
 const ENTITIES: Record<string, string> = { '&quot;': '"', '&#x27;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' };
@@ -234,13 +234,49 @@ describe('ToolApprovalCard', () => {
     expect(textOf(html)).toContain('2');
     expect(buttonNamed(html, '拒絕')).toBeDefined();
     expect(buttonNamed(html, '這次提問都允許')).toBeDefined();
+    expect(textOf(html)).toContain('技能腳本、MCP 資源與 MCP 提示詞只限同一個項目');
     expect(buttonNamed(html, '核准執行')).toBeDefined();
+  });
+  it('reveals invisible characters of every kind, also in the tool name and target', () => {
+    const invisible = ['\u034F', '\u115F', '\u2800', '\u3164', '\uFE0F', '\uFFA0', '\u2028', '\u{E0101}', '\u{E0041}', '\u00A0', '\u1680', '\u2000', '\u200A', '\u202F', '\u205F'];
+    const html = renderToStaticMarkup(
+      <ToolApprovalCard
+        approval={{
+          approval_id: 'a5',
+          step: 1,
+          tool: 'delete_conversation_file',
+          kind: 'file',
+          tool_display_name: '刪除\u2066檔案',
+          target: '合約\u202Exslx.pdf',
+          arguments: { note: `a${invisible.join('')}b\t中文　空白\n` },
+        }}
+      />
+    );
+    expect(textOf(html)).toContain('AI 想刪除⟦U+2066⟧檔案，需要你確認');
+    expect(textOf(html)).toContain('工具刪除⟦U+2066⟧檔案');
+    expect(textOf(html)).toContain('合約⟦U+202E⟧xslx.pdf');
+    expect(textOf(html)).toContain('a⟦U+034F⟧⟦U+115F⟧⟦U+2800⟧⟦U+3164⟧⟦U+FE0F⟧⟦U+FFA0⟧⟦U+2028⟧⟦U+E0101⟧⟦U+E0041⟧⟦U+00A0⟧⟦U+1680⟧⟦U+2000⟧⟦U+200A⟧⟦U+202F⟧⟦U+205F⟧b\t中文　空白\n');
   });
   it('says when there are no arguments', () => {
     const html = renderToStaticMarkup(
       <ToolApprovalCard approval={{ approval_id: 'a3', step: 1, tool: 'ping', kind: 'custom_api', tool_display_name: 'Ping', target: 'GET api.example.com' }} />
     );
     expect(textOf(html)).toContain('（沒有參數）');
+  });
+  it('explains why a link found in content needs a decision', () => {
+    const html = renderToStaticMarkup(
+      <ToolApprovalCard
+        approval={{ approval_id: 'a6', step: 2, tool: 'web_fetch', kind: 'web_link', tool_display_name: '讀取網頁', target: 'news.example.com', arguments: { url: 'https://news.example.com/%E5%85%AC%E5%91%8A?ref=b%E2%80%8B%0A%26' } }}
+      />
+    );
+    expect(textOf(html)).toContain('AI 想開啟內文中找到的網址，需要你確認');
+    expect(textOf(html)).toContain('網站news.example.com');
+    expect(textOf(html)).toContain('https://news.example.com/公告?ref=b⟦U+200B⟧%0A%26');
+    expect(textOf(html)).toContain('不是你輸入的');
+    expect(textOf(html)).toContain('只有同一個網站的網址不再詢問');
+    expect(textOf(html)).not.toContain('外部系統');
+    expect(buttonNamed(html, '這次提問都允許')).toBeDefined();
+    expect(buttonNamed(html, '開啟網址')).toBeDefined();
   });
   it('words a file deletion as a deletion, not an external call', () => {
     const html = renderToStaticMarkup(
@@ -494,7 +530,7 @@ describe('file preview', () => {
     expect(textOf(html)).toContain('只顯示前面一部分');
   });
   it('shows sheets, slides, pages and unsupported files', () => {
-    expect(textOf(renderPreview({ type: 'sheets', sheets: [{ name: '表', rows: [['a', 'b'], ['1', '2']], truncated: false }] }))).toContain('ab12');
+    expect(textOf(renderPreview({ type: 'sheets', truncated: false, sheets: [{ name: '表', rows: [['a', 'b'], ['1', '2']], truncated: false }] }))).toContain('ab12');
     const slides = renderPreview({ type: 'slides', truncated: false, slides: [{ number: 1, title: '重點', notes: '提醒申請', images: 2, items: [{ type: 'text', level: 1, text: '住宿' }] }] });
     expect(textOf(slides)).toContain('第 1 頁');
     expect(textOf(slides)).toContain('2 張圖片');
@@ -502,6 +538,36 @@ describe('file preview', () => {
     expect(textOf(renderPreview({ type: 'pages', page_count: 3 })).match(/第 \d 頁/g)).toEqual(['第 1 頁', '第 2 頁', '第 3 頁']);
     expect(textOf(renderPreview({ type: 'unsupported', reason: '這種檔案無法預覽，請下載後開啟' }))).toContain('請下載後開啟');
     expect(textOf(renderPreview({ type: 'text', text: '原文', truncated: false, notice: '伺服器上找不到原始檔' }))).toContain('伺服器上找不到原始檔');
+  });
+  it('says when only part of a workbook or of one sheet is shown', () => {
+    const sheet = (rows: string[][], truncated: boolean) => ({ name: '表', rows, truncated });
+    const sheets = (truncated: boolean, ...items: ReturnType<typeof sheet>[]) => textOf(renderPreview({ type: 'sheets', truncated, sheets: items }));
+    expect(sheets(true, sheet([['a']], false))).toBe('工作表很多，只顯示前面一部分；完整內容請下載檔案。a');
+    expect(sheets(false, sheet([['a']], true))).toBe('a表格很大，只顯示前面一部分；完整內容請下載檔案。');
+    expect(sheets(false, sheet([], true))).toBe('表格很大，只顯示前面一部分；完整內容請下載檔案。');
+    expect(sheets(false, sheet([], false))).toBe('這張工作表沒有內容。');
+  });
+  it('shows why the server is busy and offers to try again', () => {
+    const busy = { busy: true, message: '目前處理檔案的人較多，請稍後再試' };
+    const panel = renderToStaticMarkup(<PreviewLoadFailure failure={busy} onRetry={noop} />);
+    expect(textOf(panel)).toContain(busy.message);
+    expect(buttonNamed(panel, '重試')).toBeDefined();
+    const page = renderToStaticMarkup(<PagePlaceholder failure={busy} onRetry={noop} />);
+    expect(textOf(page)).toContain(`${busy.message}。這一頁會自動重試。`);
+    expect(buttonNamed(page, '重新載入這一頁')).toBeDefined();
+    expect(textOf(renderToStaticMarkup(<PagePlaceholder failure={{ busy: false, message: '無法顯示' }} onRetry={noop} />))).not.toContain('自動重試');
+    expect(buttons(renderToStaticMarkup(<PagePlaceholder failure={null} onRetry={noop} />))).toEqual([]);
+  });
+  it('shows list items with an out-of-range level at the outermost level', () => {
+    const item = (level: number, text: string) => ({ type: 'list_item' as const, ordered: true, level, runs: [{ text, bold: false, italic: false }] });
+    const html = renderPreview({ type: 'document', truncated: false, blocks: [item(-5, '一'), item(0, '二'), item(1, '子項'), item(-1, '三')] });
+    expect(textOf(html)).toBe('1.一2.二1.子項3.三');
+  });
+  it('shows a long PDF in batches', () => {
+    const html = renderPreview({ type: 'pages', page_count: 100_000 });
+    expect(html.match(/<figure/g)).toHaveLength(50);
+    expect(buttonNamed(html, '顯示更多頁')?.text).toBe('顯示更多頁（已顯示 50，共 100000）');
+    expect(buttonNamed(renderPreview({ type: 'pages', page_count: 50 }), '顯示更多頁')).toBeUndefined();
   });
   it('shows a web page with preview and source tabs, a desktop layout switch and a reload button', () => {
     const page: FilePreview = { type: 'html', text: '<h1>首頁</h1>', truncated: false };

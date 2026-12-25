@@ -1,17 +1,12 @@
 import itertools
 from typing import Any, Iterator, List, Optional, Sequence, Tuple
-from .models import StructuredDataError, StructuredRecord
-from .render import CONTEXT_HEADER, array_header
-from .values import is_link, is_scalar, make_label, render_scalar, unique_links
+from .models import StructuredRecord, TextBudget
+from .render import CONTEXT_HEADER, array_header, header_size
+from .values import is_link, is_scalar, make_label, render_scalar, shortened, unique_links
 class _TreeFlattener:
-    def __init__(self, ignore_fields: Sequence[str], node_budget: int):
+    def __init__(self, ignore_fields: Sequence[str], budget: TextBudget):
         self.ignore = {field.lower() for field in ignore_fields}
-        self.node_budget = node_budget
-        self.visited = 0
-    def _visit(self, count: int) -> None:
-        self.visited += count
-        if self.visited > self.node_budget:
-            raise StructuredDataError("結構化資料展開後的節點數超過原始文字長度")
+        self.budget = budget
     def is_ignored(self, key: Any) -> bool:
         return str(key).lower() in self.ignore
     def flatten(self, value: Any) -> Tuple[List[Tuple[Optional[str], str]], List[str]]:
@@ -20,7 +15,7 @@ class _TreeFlattener:
         self._walk(value, "", fields, links)
         return fields, links
     def _walk(self, value: Any, path: str, fields: list, links: list) -> None:
-        self._visit(1)
+        self.budget.spend(len(path) + 1)
         if isinstance(value, dict):
             for key, child in value.items():
                 if self.is_ignored(key):
@@ -31,11 +26,10 @@ class _TreeFlattener:
         if isinstance(value, (list, tuple, set, frozenset)):
             items = list(value)
             if items and all(is_scalar(item) for item in items):
-                self._visit(len(items))
                 rendered = [text for text in (render_scalar(item) for item in items) if text]
                 links.extend(text for text in rendered if is_link(text))
                 if rendered:
-                    fields.append((path or None, ", ".join(rendered)))
+                    self._add_field(path, ", ".join(rendered), fields)
                 return
             for index, item in enumerate(items):
                 self._walk(item, f"{path}[{index}]", fields, links)
@@ -44,7 +38,10 @@ class _TreeFlattener:
         if text:
             if is_link(text):
                 links.append(text)
-            fields.append((path or None, text))
+            self._add_field(path, text, fields)
+    def _add_field(self, path: str, text: str, fields: list) -> None:
+        self.budget.spend(len(text) + 2)
+        fields.append((path or None, text))
 def _label_of(item: Any, label_fields: Sequence[str], flattener: _TreeFlattener) -> Optional[str]:
     if not isinstance(item, dict):
         return None
@@ -68,9 +65,10 @@ def _entries(root: Any, flattener: _TreeFlattener) -> Tuple[Optional[dict], Iter
     group_keys = _object_array_keys(root, flattener)
     if not group_keys:
         return None, iter([(None, 1, root)])
-    context = {key: value for key, value in root.items() if key not in group_keys}
+    grouped = set(group_keys)
+    context = {key: value for key, value in root.items() if key not in grouped}
     return context, (
-        (str(key), position, element)
+        (shortened(str(key)), position, element)
         for key in group_keys
         for position, element in enumerate(root[key], start=1)
     )
@@ -78,11 +76,11 @@ def records_from_tree(
     root: Any,
     label_fields: Sequence[str],
     ignore_fields: Sequence[str],
-    node_budget: int,
+    budget: TextBudget,
 ) -> List[StructuredRecord]:
     if not isinstance(root, (list, dict)):
         return []
-    flattener = _TreeFlattener(ignore_fields, node_budget)
+    flattener = _TreeFlattener(ignore_fields, budget)
     counter = itertools.count(1)
     records: List[StructuredRecord] = []
     context, entries = _entries(root, flattener)
@@ -103,10 +101,12 @@ def records_from_tree(
         fields, links = flattener.flatten(item)
         if not fields:
             continue
+        header, label = array_header(position, group), _label_of(item, label_fields, flattener)
+        budget.spend(header_size(header, label))
         records.append(StructuredRecord(
             record_index=next(counter),
-            header=array_header(position, group),
-            label=_label_of(item, label_fields, flattener),
+            header=header,
+            label=label,
             fields=tuple(fields),
             links=unique_links(links),
             group=group,

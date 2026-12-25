@@ -6,6 +6,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote_plus
 import httpx
+from app.core.security_logging import truncate_log_value
 from app.core.ssrf_protection import DnsPool, SSRFSafeTransport, send_following_redirects
 MAX_OAUTH_RESPONSE_BYTES = 256 * 1024
 OAUTH_TIMEOUT_SECONDS = 15.0
@@ -59,7 +60,7 @@ async def oauth_request(
     return await asyncio.wait_for(perform(), timeout=OAUTH_TIMEOUT_SECONDS)
 def token_from_response(status: int, data: Dict[str, Any]) -> Dict[str, Any]:
     if status >= 400 or "error" in data:
-        raise OAuthError(f"OAuth 權杖端點拒絕請求：{data.get('error', status)}")
+        raise OAuthError(f"OAuth 權杖端點拒絕請求：{truncate_log_value(str(data.get('error', status)))}")
     if not isinstance(data.get("access_token"), str) or not data["access_token"]:
         raise OAuthError("OAuth 權杖端點沒有回傳 access_token")
     return data

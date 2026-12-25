@@ -102,7 +102,7 @@ class ChatService:
         attachment_budget = MAX_HISTORY_ATTACHMENT_CHARS
         history = []
         for msg in rows:
-            content = msg.content
+            entry = {"role": "user" if msg.is_user else "assistant", "content": msg.content}
             if msg.is_user and msg.context_used and attachment_budget > 0:
                 doc_contexts = []
                 for att in _stored_attachments(msg):
@@ -111,10 +111,11 @@ class ChatService:
                         doc_contexts.append(attachment_context(att["filename"], text, att.get("file_id")))
                         attachment_budget -= len(text)
                     elif att.get("file_id") is not None:
-                        doc_contexts.append(attachment_context(att["filename"], prompts.ATTACHMENT_NO_TEXT, att["file_id"]))
-                content = query_with_attachments(content, doc_contexts)
-            if content:
-                history.append({"role": "user" if msg.is_user else "assistant", "content": content})
+                        doc_contexts.append(attachment_context(att["filename"], prompts.ATTACHMENT_TEXT_NOT_KEPT, att["file_id"]))
+                if doc_contexts:
+                    entry.update(content=query_with_attachments(msg.content, doc_contexts), typed=msg.content)
+            if entry["content"]:
+                history.append(entry)
         history.reverse()
         while history and history[0]["role"] != "user":
             history.pop(0)
@@ -171,22 +172,24 @@ class ChatService:
         documents = []
         for attachment in attachments:
             attachment.file_id = None
+            attachment.filename = clean_filename(attachment.filename)
             if attachment.data_url and not attachment.file_type.lower().startswith("image/"):
-                documents.append((attachment, clean_filename(attachment.filename), base64.b64decode(attachment.data_url.split(",", 1)[1])))
-        stored = [attachment for attachment, _, _ in documents]
+                documents.append((attachment, base64.b64decode(attachment.data_url.split(",", 1)[1])))
+        stored = [attachment for attachment, _ in documents]
         context = self._attachment_context(attachments, stored) if attachments else None
         if attachments:
             owned = db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user_id).first()
             ensure_file_capacity(db, owned.id if owned else None, len(documents))
-            self.ensure_attachment_quota(db, user_id, len(context) + sum(len(data) for _, _, data in documents))
+        stored_text = len((content + (context or "")).encode("utf-8"))
+        self.ensure_attachment_quota(db, user_id, stored_text + sum(len(data) for _, data in documents))
         message = self.save_message(db, user_id, content, True, conversation_id, context_used=context, model_name=model_name)
         if documents:
-            for attachment, filename, data in documents:
+            for attachment, data in documents:
                 attachment.file_id = add_file(
                     db,
                     conversation_id=message.conversation_id,
                     user_id=user_id,
-                    filename=filename,
+                    filename=attachment.filename,
                     data=data,
                     origin="user",
                     parent=None,
@@ -243,18 +246,17 @@ class ChatService:
         db.commit()
         db.refresh(message)
         return message
-    def save_attachment_texts(self, db: Session, message_id: int, contents: List[Optional[str]]) -> None:
-        message = db.query(Message).filter(Message.id == message_id).first()
-        if not message or not message.context_used:
+    def save_attachment_texts(self, db: Session, user_id: int, conversation_id: int, message_id: int, contents: List[Optional[str]]) -> None:
+        message = self.get_owned_message(db, message_id, user_id)
+        if not message or message.conversation_id != conversation_id or not message.context_used:
             return
         context = json.loads(message.context_used)
         for attachment, content in zip(context["attachments"], contents):
             if content:
                 attachment["content"] = content
         updated = json.dumps(context, ensure_ascii=False)
-        user_id = db.query(Conversation.user_id).filter(Conversation.id == message.conversation_id).scalar()
         try:
-            self.ensure_attachment_quota(db, user_id, len(updated) - len(message.context_used))
+            self.ensure_attachment_quota(db, user_id, len(updated.encode("utf-8")) - len(message.context_used.encode("utf-8")))
         except AttachmentQuotaExceeded:
             return
         message.context_used = updated

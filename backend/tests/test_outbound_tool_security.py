@@ -54,10 +54,11 @@ async def test_path_parameters_cannot_change_request_target(public_dns, upstream
         "parameters_schema": {"type": "object", "properties": {"petId": {"type": "string"}}},
         "param_locations": {"petId": "path"},
     }
-    await execute_http_api_tool(tool, {"petId": "../../admin/users?all=1#x"}, "test_tool")
-    assert upstream["sent"][0].url.raw_path == b"/v1/pets/..%2F..%2Fadmin%2Fusers%3Fall%3D1%23x"
-    result = await execute_http_api_tool(tool, {"petId": ".."}, "test_tool")
-    assert result["status_code"] == 400
+    await execute_http_api_tool(tool, {"petId": "admin/users?all=1#x"}, "test_tool")
+    assert upstream["sent"][0].url.raw_path == b"/v1/pets/admin%2Fusers%3Fall%3D1%23x"
+    for refused in ("../../admin/users", "..", "a/../b", ""):
+        result = await execute_http_api_tool(tool, {"petId": refused}, "test_tool")
+        assert result["status_code"] == 400
     assert len(upstream["sent"]) == 1
 @pytest.mark.anyio
 async def test_undeclared_arguments_are_rejected_before_sending(public_dns, upstream):
@@ -311,7 +312,8 @@ for line in sys.stdin:
     sys.stdout.flush()
 """
 @pytest.mark.anyio
-async def test_stdio_server_runs_in_an_empty_workdir_and_large_output_does_not_hang():
+async def test_stdio_server_runs_in_an_empty_workdir_and_large_output_does_not_hang(monkeypatch):
+    monkeypatch.setattr(mcp_service, "MAX_MCP_TOOL_CHARS", 300_000)
     server = {"transport_type": "stdio", "command": sys.executable, "args": ["-c", STDIO_SERVER], "timeout": 10}
     tools, init_info, _ = await McpManager.discover_server_tools(server)
     assert len(tools[0]["description"]) == 200000

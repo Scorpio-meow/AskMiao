@@ -25,13 +25,20 @@
 
 `postgres` 與 `backend` 的時區由 `deploy/docker-compose.yml` 的 `TZ` 決定，使用者在其他時區時兩處一起改成當地的 IANA 時區名稱。
 
-四個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 允許的請求本文最多 120 MiB，SSE 串流不經緩衝，讀寫逾時 900 秒（`deploy/nginx.conf`）。nginx 的存取紀錄不含查詢字串，因為預覽網址帶有短效權杖。前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
+四個容器都在 compose 的 `askmiao-net` 網路（子網路 `NETWORK_SUBNET`），`web` 固定使用 `WEB_CONTAINER_IP`。nginx 的行為由 `deploy/nginx.conf` 決定：
+
+- 請求本文最多 1 MiB，超過時回傳 `413`。只有 `/api/chat/send`、`/api/documents/upload`、`/api/skills/upload` 與 `/api/skills/upload-folder` 放寬到 120 MiB，而且邊收邊轉給後端，不先存在容器裡；每個路徑實際的上限由後端決定，見 [設定參考：資源上限](configuration.md#資源上限)。
+- SSE 串流不經緩衝，讀寫逾時 900 秒。
+- 存取紀錄不含查詢字串，因為預覽網址帶有短效權杖；路徑最多記錄 512 個字元，User-Agent 最多 256 個字元。
+- 前端頁面由 nginx 加上 `X-Frame-Options: DENY`；`/api/` 的反框架標頭由後端送出，因為網頁檔的隔離預覽（`/api/chat/files/{file_id}/view`）需要讓 AskMiao 自己以 iframe 嵌入。
+
+每個容器輸出的日誌最多保留 5 個 10 MB 的檔案，超過時刪除最舊的。這項設定寫在 `deploy/docker-compose.yml` 的 `x-logging`（`json-file` 日誌驅動程式），主機 `daemon.json` 的日誌設定對這四個容器不生效。`postgres` 只記錄錯誤的摘要，不記錄出錯的 SQL，因為 SQL 裡帶有使用者的資料。
 
 ## 需求
 
 - Docker Engine 與 Compose v2（`docker compose` 指令）。
 - 執行 `deploy/gen-env.sh` 需要 bash 與 openssl。
-- 建議使用啟用 Landlock 的 Linux 核心（`cat /sys/kernel/security/lsm` 的輸出含 `landlock`），文件解析行程才會有檔案隔離；沒有時仍可執行，但後端日誌會出現警告。核心 6.7 以上另會禁止解析行程建立 TCP 連線。
+- 建議使用啟用 Landlock 的 Linux 核心（`cat /sys/kernel/security/lsm` 的輸出含 `landlock`），文件解析行程才會有檔案隔離；沒有時仍可執行，但後端日誌會出現警告。解析行程在 x86-64 與 ARM64 的 Linux 上都不能使用網路，不需要 Landlock。
 - 第一次啟動會下載約 1.2 GB 的模型到 `backend_data` volume，主機需要能連上 Hugging Face。
 - 模型的位址與金鑰不寫在設定檔，啟動後在介面上設定成 API 連線（見 [部署步驟](#部署步驟) 第 5 步）。
 
@@ -48,22 +55,32 @@ cd AskMiao/deploy
 
 ```bash
 PUBLIC_ORIGIN=https://askmiao.example.com \
-WEB_PORT=8080 \
+WEB_PORT=127.0.0.1:8080 \
 NETWORK_SUBNET=172.31.240.0/24 \
 WEB_CONTAINER_IP=172.31.240.10 \
+FRONT_PROXY_IP=172.31.240.1 \
 BACKEND_MEMORY_LIMIT=6g \
 ./gen-env.sh
 ```
 
+這個例子是同一台主機上另有反向代理提供 HTTPS 的情況。前方沒有反向代理、直接以 HTTP 提供時，`PUBLIC_ORIGIN` 用 `http://` 網址（例如 `http://192.0.2.10:8080`），`WEB_PORT` 只寫連接埠（例如 `8080`），`FRONT_PROXY_IP` 那一行可以省略。
+
 | 變數 | 說明 |
 |---|---|
-| `PUBLIC_ORIGIN` | 使用者在瀏覽器開啟 AskMiao 的來源（協定、主機與連接埠）。寫入 `ALLOWED_ORIGINS`；以 `https://` 開頭時 `COOKIE_SECURE` 設為 `true` |
-| `WEB_PORT` | 主機上對應到 `web` 容器 80 埠的連接埠 |
+| `PUBLIC_ORIGIN` | 使用者在瀏覽器開啟 AskMiao 的來源（協定、主機與連接埠）。寫入 `ALLOWED_ORIGINS` 與 `PUBLIC_URL`（啟用寄信後，信中連結使用的網址）；以 `https://` 開頭時 `COOKIE_SECURE` 設為 `true` |
+| `WEB_PORT` | 主機上對應到 `web` 容器 80 埠的連接埠，例如 `8080`。寫成 `127.0.0.1:8080` 時，只有主機本身連得到 |
 | `NETWORK_SUBNET` | compose 內部網路的子網路。請選不會和公司內網、VPN 或主機上其他 Docker 網路重疊的網段 |
 | `WEB_CONTAINER_IP` | `web` 容器在該子網路中的固定 IP，寫入 `FORWARDED_ALLOW_IPS`，讓後端採信 nginx 轉送的 `X-Forwarded-For` |
-| `BACKEND_MEMORY_LIMIT` | 後端容器的記憶體上限，超過時容器會被系統終止並重新啟動。以後端平時的用量加上 4 GiB 的文件解析空間估算（同時解析兩個聊天附件各 1 GiB，加上一個管理員上傳 2 GiB）；管理員會同時上傳多個檔案時，每多一個再加 2 GiB |
+| `FRONT_PROXY_IP` | 前方的反向代理連到 `web` 容器時使用的來源位址。nginx 只採信這個位址送來的 `X-Forwarded-For` 與 `X-Forwarded-Proto`。`PUBLIC_ORIGIN` 是 `https://` 時必填，填法見 [以 HTTPS 對外提供](#以-https-對外提供)；前方沒有反向代理時是空值，但 `deploy/.env` 一定要有這一行，否則 `docker compose` 拒絕啟動 |
+| `BACKEND_MEMORY_LIMIT` | 後端容器的記憶體上限，超過時容器會被系統終止並重新啟動。估算方式見下方 |
 
-`gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`，以及上表的五個值。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
+`BACKEND_MEMORY_LIMIT` 以後端平時的用量加上 5 GiB 的文件解析空間估算（同時解析兩個聊天附件各 1 GiB，加上一個管理員上傳 2 GiB，以及閒置與備用的解析行程約 1 GiB）。下列情況再往上加：
+
+- 管理員會同時上傳多個檔案時，每多一個加 2 GiB。
+- 匯入 OpenAPI 規格的解析最多使用 1 GiB，會和文件解析同時進行時加上。
+- 很多人會同時附上大檔案時，加上附件本身的用量：全站同時保留在記憶體中的附件請求最多 512 MiB，連同處理時的副本，全部是文件時估計約 0.7 GiB，全部是圖片且同時送給模型時約 1.7 GiB。
+
+`gen-env.sh` 複製 `backend/.env.example`，再在檔尾加上部署用的設定：`HOST=0.0.0.0`、`ENVIRONMENT=production`、`COOKIE_SECURE`、隨機產生的 `TOOL_SECRETS_KEY`、`POSTGRES_PASSWORD` 與 `POSTGRES_APP_PASSWORD`、`POSTGRES_APP_USER=askmiao_app`、指向 `postgres:5432` 的 `DATABASE_URL`、`searxng` 容器用的 `WEB_SEARCH_ENDPOINT` 與 `SEARXNG_SECRET`，以及上表的六個值（`PUBLIC_ORIGIN` 寫成 `ALLOWED_ORIGINS` 與 `PUBLIC_URL`，`WEB_CONTAINER_IP` 另外寫入 `FORWARDED_ALLOW_IPS`）。寄信預設關閉（`EMAIL_ENABLED=false`），需要時見 [啟用寄信](#6-啟用寄信選用)。檔案權限只有擁有者可讀寫；`deploy/.env` 已存在時腳本拒絕覆寫。
 
 這份檔案同時是 compose 的變數來源與後端容器的環境變數；後端用不到的 `POSTGRES_PASSWORD`、`POSTGRES_APP_USER`、`POSTGRES_APP_PASSWORD` 與 `SEARXNG_SECRET` 在後端容器中會被設為空值。其他設定（例如 `MAX_FILE_SIZE_MB`、`ALLOW_REGISTRATION`）可以直接編輯 `deploy/.env`，各項說明見 [設定參考](configuration.md)。
 
@@ -90,14 +107,81 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 
 以瀏覽器開啟 `PUBLIC_ORIGIN`，用管理員登入後，到「管理後台 → 共用 API 連線」建立連線，再到「知識庫」上傳文件，步驟與 [README：上傳文件並開始提問](../README.md#5-上傳文件並開始提問) 相同。
 
+### 6. 啟用寄信（選用）
+
+要在註冊與變更電子郵件時寄信驗證，需要一台可以寄信的郵件伺服器（SMTP）。不需要時跳過這一步。
+
+1. 編輯 `deploy/.env`，把 `EMAIL_ENABLED` 改為 `true`，並填入郵件伺服器的設定。`PUBLIC_URL` 已由 `gen-env.sh` 設為 `PUBLIC_ORIGIN`；較早產生的檔案沒有這一行，要自己加上。含有 `$` 或 `#` 的值要用單引號包住：
+
+   ```bash
+   EMAIL_ENABLED=true
+   PUBLIC_URL=https://askmiao.example.com
+   SMTP_HOST=smtp.example.com
+   SMTP_PORT=587
+   SMTP_SECURITY=starttls
+   SMTP_USERNAME=askmiao@example.com
+   SMTP_PASSWORD='你的 SMTP 密碼'
+   EMAIL_FROM=askmiao@example.com
+   ```
+
+2. 套用設定。設定不完整時後端無法啟動，`docker compose logs backend` 會寫出原因：
+
+   ```bash
+   docker compose up -d
+   ```
+
+3. 寄一封測試信，把位址換成自己的：
+
+   ```bash
+   docker compose exec backend python scripts/send_test_email.py you@example.com
+   ```
+
+後端容器必須連得到郵件伺服器的連接埠，請確認主機與公司的防火牆允許。`SMTP_HOST` 不可填 `localhost`，在容器中它指的是容器本身。各項設定、現有帳號的處理與次數上限見 [設定參考：寄信](configuration.md#寄信)。
+
 ## 以 HTTPS 對外提供
 
 `web` 容器只提供 HTTP。對外以 HTTPS 提供時，在主機上或前方的反向代理終結 TLS，再轉送到 `WEB_PORT`：
 
 - `PUBLIC_ORIGIN` 要填使用者實際開啟的 `https://` 網址，重新整理權杖的 Cookie 才會設定 `Secure`。
-- 前方的反向代理要允許與容器內 nginx 相同的 120 MiB 請求本文，關閉 SSE 回應的緩衝，並把讀取逾時設為 900 秒以上，否則長時間的研究會被中斷。
-- 前方的反向代理不要對 `/api/` 的回應一律加上 `X-Frame-Options: DENY`，否則研究助理做的網頁無法在對話中預覽。
-- 容器內的 nginx 以 `X-Forwarded-For: $remote_addr` 轉送，前方還有一層反向代理時，後端看到的來源位址都是那一層代理，速率限制與依位址的登入節流會由所有使用者共用。調整門檻時請參考 [設定參考：登入失敗節流](configuration.md#登入失敗節流)。
+- `FRONT_PROXY_IP` 要填反向代理連到 `web` 容器時使用的來源位址：
+  - 代理在同一台主機上：填 `NETWORK_SUBNET` 的閘道位址，也就是網段的第一個位址（例如 `172.31.240.1`）。這時 `WEB_PORT` 必須寫成 `127.0.0.1:8080`，只讓主機本身連線，因為從主機轉進容器的連線看起來都來自閘道。
+  - 代理在另一台主機上：填那台主機的 IP，並以防火牆讓 `WEB_PORT` 只接受它的連線。
+- 反向代理要自己填入 `X-Forwarded-For`（實際的用戶端位址）與 `X-Forwarded-Proto`（`https`），不可以沿用用戶端送來的值，並以 `Host` 轉送使用者開啟的主機名稱。速率限制與登入節流依這個用戶端位址計算；MCP 的 OAuth 回呼網址由協定與主機名稱組成，不含連接埠，所以要用到 MCP 的 OAuth 時，對外請使用 443 埠。
+- 反向代理只對 `/api/chat/send`、`/api/documents/upload`、`/api/skills/upload` 與 `/api/skills/upload-folder` 允許 120 MiB 的請求本文，並在這四個路徑關閉請求緩衝；其他路徑限制為 1 MiB。
+- 反向代理要關閉 SSE 回應的緩衝，並把讀取逾時設為 900 秒以上，否則長時間的研究會被中斷。
+- 反向代理不要對 `/api/` 的回應一律加上 `X-Frame-Options: DENY`，否則研究助理做的網頁無法在對話中預覽。
+
+以同一台主機上的 nginx 為例：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name askmiao.example.com;
+    ssl_certificate /etc/nginx/certs/askmiao.crt;
+    ssl_certificate_key /etc/nginx/certs/askmiao.key;
+
+    client_max_body_size 1m;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 900s;
+    proxy_send_timeout 900s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location ~ ^/api/(chat/send|documents/upload|skills/upload|skills/upload-folder)/?$ {
+        client_max_body_size 120m;
+        proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+
+設定後從另一台電腦開啟 AskMiao，再執行 `docker compose logs web`：存取紀錄的每一行，服務名稱（`web-1  |`）後面應該是那台電腦的位址。如果每個人都顯示同一個位址，那就是反向代理實際使用的來源位址，把它填進 `FRONT_PROXY_IP` 後執行 `docker compose up -d`。位址沒有設定正確時，速率限制與依位址的登入節流會由所有使用者共用，見 [設定參考：登入失敗節流](configuration.md#登入失敗節流)。
 
 ## 資料保存與備份
 
@@ -106,7 +190,7 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 | `postgres_data` | `/var/lib/postgresql/data` | 使用者、對話、文件與片段（`rag_chunks`）、工具、技能與 API 連線的資料 |
 | `backend_data` | `/app/data` | 上傳的原始檔、FAISS 與 BM25 索引、Agent Skills 的技能檔案（`SKILLS_DIR`）、模型快取 |
 | `backend_keys` | `/app/keys` | 簽署 JWT 的 RSA 金鑰。遺失後所有人都要重新登入 |
-| `backend_logs` | `/app/logs` | `app.log` 與 `security.log` |
+| `backend_logs` | `/app/logs` | `app.log`、`security.log`（登入與存取的安全事件）與 `security-admin.log`（管理操作） |
 
 備份時一併保存：
 
@@ -119,15 +203,15 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 ## 更新到新版本
 
 1. 先閱讀 [升級指南](upgrading.md) 中從目前版本到新版本的每一節，並備份資料。
-2. 更新原始碼後，在 `deploy/` 重新建置並啟動：
+2. 更新原始碼後，在 `deploy/` 重新建置並啟動。停止後端時最多再等 5 秒，還沒完成的回答會中止，不會儲存，請在沒有人使用時更新：
 
    ```bash
    docker compose up -d --build
    ```
 
-3. 新版本新增的必填設定要手動加進 `deploy/.env`（`gen-env.sh` 不會覆寫既有檔案），例如 8.0.0 新增的 `LOG_DIR`、9.0.0 新增的 `WEB_SEARCH_ENDPOINT` 與 `SEARXNG_SECRET`。缺少時後端無法啟動，`docker compose logs backend` 會列出欄位名稱。
+3. 新版本新增的必填設定要手動加進 `deploy/.env`（`gen-env.sh` 不會覆寫既有檔案），例如 `EMAIL_ENABLED`、8.0.0 新增的 `LOG_DIR`、9.0.0 新增的 `WEB_SEARCH_ENDPOINT` 與 `SEARXNG_SECRET`。缺少時後端無法啟動，`docker compose logs backend` 會列出欄位名稱；缺少 `deploy/docker-compose.yml` 使用的變數（例如 `BACKEND_MEMORY_LIMIT` 與 `FRONT_PROXY_IP`）時，`docker compose` 會直接拒絕啟動並指出名稱。
 
-資料表的新欄位在後端啟動時自動補上，不需要另外執行遷移。
+資料表的新欄位在後端啟動時自動補上，不需要另外執行遷移。上次沒有完成索引的文件，會在後端啟動後於背景重建索引，完成前搜尋不到。
 
 ## 常用指令
 
@@ -137,6 +221,8 @@ docker compose exec backend python scripts/create_user.py --username admin --ema
 |---|---|
 | `docker compose ps` | 查看四個服務的狀態與健康檢查結果 |
 | `docker compose logs -f backend` | 追蹤後端日誌 |
+| `docker compose logs web` | 查看 nginx 的存取紀錄，服務名稱後面是用戶端位址 |
+| `docker compose exec backend curl -s http://127.0.0.1:8001/health` | 查看後端的健康狀態。`security_log` 是 `failing` 時，安全事件寫不進日誌檔，請檢查磁碟空間與 `backend_logs` 的權限 |
 | `docker compose up -d` | 修改 `deploy/.env` 後套用：重建設定有變更的容器（`restart` 不會重新讀取 `deploy/.env`） |
 | `docker compose exec backend python scripts/<腳本>` | 執行維運腳本，見 [README：維運腳本](architecture.md#維運腳本) |
 | `docker compose down` | 停止並移除容器，保留 volume |

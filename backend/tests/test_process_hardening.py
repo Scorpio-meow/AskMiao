@@ -12,7 +12,7 @@ from app.api import auth as auth_api
 from app.api import chat as chat_api
 from app.core import security as security_module
 from app.core.rsa_keys import RSAKeyManager
-from app.core.limits import MAX_LOG_FIELD_CHARS, MAX_LOGIN_IDENTIFIER_CHARS
+from app.core.limits import MAX_LOG_FIELD_CHARS, MAX_LOGGED_MESSAGE_CHARS, MAX_LOGGED_TRACEBACK_LINES, MAX_LOGIN_IDENTIFIER_CHARS
 from app.core.security_logging import SingleLineMessageFormatter, security_logger, truncate_log_value
 from app.core.user_context import get_current_user_id
 from app.rag import tokenizers
@@ -42,6 +42,24 @@ def test_log_messages_cannot_forge_extra_lines():
     assert traceback_lines[0] == "    | Traceback (most recent call last):"
     assert all(line.startswith("    | ") for line in traceback_lines)
     assert traceback_lines[-1] == "    | 2026-10-31 - app - ERROR - forged\\r\\u001b[2K\\u2028x"
+def test_long_messages_are_cut_before_they_are_escaped():
+    formatter = SingleLineMessageFormatter("%(message)s")
+    try:
+        raise ValueError("\x1b" * 1_000_000)
+    except ValueError:
+        record = logging.LogRecord("app", logging.ERROR, __file__, 1, "\x1b" * 1_000_000, (), sys.exc_info())
+    message, *lines = formatter.format(record).splitlines()
+    assert message.startswith("\\u001b" * 100) and len(message) < MAX_LOGGED_MESSAGE_CHARS + 20
+    assert sum(map(len, lines)) < 5_000
+def test_an_error_with_many_lines_does_not_fill_the_log():
+    try:
+        raise ValueError("first" + "\nmore" * 50_000 + "\nlast")
+    except ValueError:
+        record = logging.LogRecord("app", logging.ERROR, __file__, 1, "failed", (), sys.exc_info())
+    _, *lines = SingleLineMessageFormatter("%(message)s").format(record).splitlines()
+    assert len(lines) == MAX_LOGGED_TRACEBACK_LINES + 1
+    assert lines[0] == "    | Traceback (most recent call last):" and lines[-1] == "    | last"
+    assert sum("行)" in line for line in lines) == 1
 @pytest.mark.anyio
 async def test_password_hashing_runs_off_the_event_loop(monkeypatch):
     loop_thread = threading.get_ident()
@@ -50,6 +68,7 @@ async def test_password_hashing_runs_off_the_event_loop(monkeypatch):
         seen.append(threading.get_ident())
         return None
     monkeypatch.setattr(auth_api, "authenticate_user", fake_authenticate)
+    monkeypatch.setattr(auth_api, "find_login_account", lambda db, identifier: None)
     request = type("R", (), {"client": None, "method": "POST", "url": type("U", (), {"path": "/api/auth/login"})(), "headers": {}})()
     with pytest.raises(Exception):
         await auth_api.login(UserLogin(username="someone", password="wrong"), request, response=None, db=None)

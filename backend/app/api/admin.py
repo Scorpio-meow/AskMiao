@@ -1,6 +1,7 @@
 import asyncio
 import json
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.models.database import get_db
@@ -9,21 +10,21 @@ from app.core.rag_manager import get_rag_system
 from app.core.error_response import SafeClientError
 from app.core.jwt_auth import get_current_admin_user, validate_password_strength
 from app.core.limits import MAX_PASSWORD_CHARS
-from app.crud.crud_user import create_account, update_user_password
+from app.crud.crud_user import create_account, is_email_taken, is_username_taken, update_user_password
 from app.core.cache import cache_response, invalidate_cache
 from app.core.security_logging import log_security_event
 from app.services.agent_instructions import delete_user_instructions, get_instructions, set_instructions
 from app.services.conversation_files import delete_files_for_conversations
 from app.services.llm_connections import remove_user_connections, set_user_shared_access, user_connection_access
 from app.api.documents import DOCUMENT_LIST_COLUMNS, delete_document_and_log
-from app.schemas.auth import UserProfile, validate_username
+from app.schemas.auth import EmailAddress, UserProfile, validate_username
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 router = APIRouter()
 class UserUpdate(BaseModel):
     username: Optional[str] = Field(default=None, min_length=3, max_length=50)
-    email: Optional[EmailStr] = None
+    email: Optional[EmailAddress] = None
     is_active: Optional[bool] = None
     is_admin: Optional[bool] = None
     @field_validator("username")
@@ -274,23 +275,16 @@ async def update_user(
         raise HTTPException(status_code=400, detail="不能停用自己的帳號或移除自己的管理員權限")
     before = {field: getattr(user, field) for field in ("username", "email", "is_active", "is_admin")}
     
-    if user_update.username is not None:
-        existing_user = db.query(User).filter(
-            User.username == user_update.username, 
-            User.id != user_id
-        ).first()
-        if existing_user:
+    if user_update.username is not None and user_update.username != user.username:
+        if is_username_taken(db, user_update.username, except_user_id=user_id):
             raise HTTPException(status_code=400, detail="使用者名稱已存在")
         user.username = user_update.username
     
-    if user_update.email is not None:
-        existing_user = db.query(User).filter(
-            User.email == user_update.email, 
-            User.id != user_id
-        ).first()
-        if existing_user:
+    if user_update.email is not None and user_update.email != user.email:
+        if is_email_taken(db, user_update.email, except_user_id=user_id):
             raise HTTPException(status_code=400, detail="電子郵件已存在")
         user.email = user_update.email
+        user.email_verified_at = None
     
     if user_update.is_active is not None:
         if user.is_active and not user_update.is_active:
@@ -309,7 +303,11 @@ async def update_user(
         for field in before
         if before[field] != getattr(user, field)
     }
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="使用者名稱或電子郵件已被使用")
     db.refresh(user)
     if changes:
         log_security_event("ADMIN_USER_UPDATED", request=request, user_id=current_user["user_id"], details={

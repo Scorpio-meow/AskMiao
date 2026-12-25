@@ -1,11 +1,58 @@
 from typing import Any, Dict, List, Optional, Set, Tuple
-from app.core.limits import MAX_OPENAPI_SCHEMA_DEPTH, MAX_OPENAPI_SCHEMA_REFS
+from app.core.limits import MAX_OPENAPI_SCHEMA_DEPTH, MAX_OPENAPI_SCHEMA_REFS, SCHEMA_NODE_CHARS
 from app.services.openapi_documents import SpecDocuments, join_uri
+from app.services.spec_budget import JSON_NODE_CHARS
 JSON_TYPES = ("string", "number", "integer", "boolean", "array", "object")
 KEPT_KEYWORDS = (
     "format", "minimum", "maximum", "minLength", "maxLength", "pattern", "minItems", "maxItems",
     "uniqueItems", "multipleOf", "minProperties", "maxProperties",
 )
+FIELD_KEYWORDS = (
+    "properties", "required", "propertyNames", "dependencies", "dependentRequired", "dependentSchemas",
+    "allOf", "anyOf", "oneOf", "not", "if", "enum", "const",
+)
+NESTED_FIELD_KEYWORDS = ("properties", "patternProperties", "allOf", "anyOf", "oneOf", "$ref", "$dynamicRef")
+NESTED_SCHEMA_KEYS = ("properties", "additionalProperties", "items")
+def is_free_form(schema: Dict[str, Any]) -> bool:
+    kind = schema.get("type")
+    allows_object = kind in (None, "object") or (isinstance(kind, list) and "object" in kind)
+    is_closed = schema.get("additionalProperties") is False or schema.get("unevaluatedProperties") is False
+    return allows_object and not is_closed and not any(map(schema.get, FIELD_KEYWORDS))
+def allows_object(schema: Any) -> bool:
+    if not isinstance(schema, dict):
+        return True
+    kind = schema.get("type")
+    if kind is None:
+        options = schema.get("anyOf") or schema.get("oneOf") or []
+        return all(map(allows_object, schema.get("allOf") or [])) and (not options or any(map(allows_object, options)))
+    return "object" in kind if isinstance(kind, list) else kind == "object"
+def _conditional_schemas(schema: Dict[str, Any]) -> List[Any]:
+    dependent = [schema[key] for key in ("dependentSchemas", "dependencies") if isinstance(schema.get(key), dict)]
+    return [schema.get("then"), schema.get("else"), *(part for parts in dependent for part in parts.values())]
+def object_fields(schema: Any) -> Tuple[Dict[str, Any], Optional[bool]]:
+    if not isinstance(schema, dict):
+        return {}, None
+    extra = schema.get("additionalProperties")
+    stated = [extra is True or isinstance(extra, dict)] if "additionalProperties" in schema else []
+    if schema.get("patternProperties") or "$ref" in schema or "$dynamicRef" in schema:
+        stated = [True]
+    options = [option for option in schema.get("anyOf") or schema.get("oneOf") or [] if allows_object(option)]
+    alternatives = [object_fields(option) for option in options]
+    if any(is_open for _, is_open in alternatives) or any(not isinstance(option, dict) or is_free_form(option) for option in options):
+        stated.append(True)
+    elif options and all(is_open is False for _, is_open in alternatives):
+        stated.append(False)
+    parts = [object_fields(part) for part in schema.get("allOf") or []]
+    stated += [is_open for _, is_open in parts if is_open is not None]
+    conditional = [object_fields(part) for part in (schema.get("if"), *_conditional_schemas(schema))]
+    stated += [True for _, is_open in conditional if is_open]
+    declared: Dict[str, List[Any]] = {}
+    own = schema["properties"] if isinstance(schema.get("properties"), dict) else {}
+    for fields in (own, *(found for found, _ in alternatives + parts + conditional)):
+        for name, field in fields.items():
+            declared.setdefault(name, []).append(field)
+    fields = {name: found[0] if len(found) == 1 else {"anyOf": found} for name, found in declared.items()}
+    return fields, all(stated) if stated else None
 class SchemaNormalizer:
     def __init__(self, docs: SpecDocuments, json_schema_2020: bool, for_request: bool):
         self.docs = docs
@@ -15,27 +62,28 @@ class SchemaNormalizer:
         self.warnings: List[str] = []
     def normalize(self, schema: Any, base: str) -> Dict[str, Any]:
         return self._normalize(schema, base, frozenset(), 0)
-    def _deref(self, schema: Dict[str, Any], base: str, stack: frozenset) -> Tuple[Optional[Dict[str, Any]], str, frozenset, Optional[str]]:
+    def _deref(self, schema: Dict[str, Any], base: str, stack: frozenset) -> Tuple[Optional[Dict[str, Any]], str, frozenset, Dict[str, Any]]:
         ref = schema.get("$ref") if "$ref" in schema else schema.get("$dynamicRef")
         target_uri = join_uri(base, ref) if isinstance(ref, str) else None
         if target_uri is None or target_uri in stack:
-            return None, base, stack, f"遞迴結構：{ref}"
+            return None, base, stack, {"description": f"遞迴結構：{ref}"}
         if self.resolved_refs >= MAX_OPENAPI_SCHEMA_REFS:
-            return None, base, stack, f"參照目標: {ref}"
+            return None, base, stack, {"description": f"參照目標: {ref}", "additionalProperties": True}
         self.resolved_refs += 1
         try:
             target, target_base = self.docs.resolve(ref, base)
         except (KeyError, IndexError, ValueError, TypeError):
             self.warnings.append(f"無法解析之參照: {ref}")
-            return None, base, stack, f"無法解析之參照: {ref}"
+            return None, base, stack, {"description": f"無法解析之參照: {ref}"}
         if target is True:
             target = {}
         if not isinstance(target, dict):
-            return None, base, stack, f"無法解析之參照: {ref}"
-        return target, target_base, stack | {target_uri}, None
+            return None, base, stack, {"description": f"無法解析之參照: {ref}"}
+        return target, target_base, stack | {target_uri}, {}
     def _normalize(self, schema: Any, base: str, stack: frozenset, depth: int) -> Dict[str, Any]:
         if schema is True or schema is None:
             return {}
+        self.docs.budget.spend(SCHEMA_NODE_CHARS)
         if not isinstance(schema, dict):
             return {"type": "string"}
         if depth > MAX_OPENAPI_SCHEMA_DEPTH:
@@ -45,7 +93,8 @@ class SchemaNormalizer:
         if "$ref" in schema or "$dynamicRef" in schema:
             target, target_base, next_stack, failure = self._deref(schema, base, stack)
             if target is None:
-                return {"type": "object", "description": failure}
+                self.docs.budget.spend(len(failure["description"]))
+                return {"type": "object", **failure}
             resolved = self._normalize(target, target_base, next_stack, depth + 1)
             siblings = {k: v for k, v in schema.items() if k not in ("$ref", "$dynamicRef")}
             if not siblings:
@@ -62,6 +111,8 @@ class SchemaNormalizer:
         for key in ("oneOf", "anyOf"):
             if isinstance(schema.get(key), list) and schema[key]:
                 parts.append(self._choice(schema[key], schema.get("discriminator"), base, stack, depth))
+        if any(isinstance(part, dict) and any(map(part.get, NESTED_FIELD_KEYWORDS)) for part in _conditional_schemas(schema)):
+            parts.append({"type": "object", "additionalProperties": True})
         if not parts:
             return own
         return self._merge_all(parts + ([own] if self._meaningful(own) else []))
@@ -77,7 +128,7 @@ class SchemaNormalizer:
             return raw, []
         if raw == "file":
             return "string", []
-        if "properties" in schema or "additionalProperties" in schema:
+        if "properties" in schema or "additionalProperties" in schema or "patternProperties" in schema:
             return "object", []
         if "items" in schema or "prefixItems" in schema:
             return "array", []
@@ -123,12 +174,12 @@ class SchemaNormalizer:
                 for name, prop in props.items():
                     if self.for_request and isinstance(prop, dict) and prop.get("readOnly") is True:
                         continue
-                    kept[name] = self._normalize(prop, base, stack, depth + 1)
+                    kept[str(name)] = self._normalize(prop, base, stack, depth + 1)
                 cleaned["properties"] = kept
                 required = [str(r) for r in schema.get("required") or [] if isinstance(r, str) and r in kept]
                 if required:
                     cleaned["required"] = required
-            extra = schema.get("additionalProperties")
+            extra = True if schema.get("patternProperties") else schema.get("additionalProperties")
             if isinstance(extra, bool):
                 cleaned["additionalProperties"] = extra
             elif isinstance(extra, dict):
@@ -146,23 +197,40 @@ class SchemaNormalizer:
                 cleaned["items"] = {}
         if notes:
             cleaned["description"] = "；".join(notes)
+        self.docs.budget.spend_value({key: value for key, value in cleaned.items() if key not in NESTED_SCHEMA_KEYS})
+        self.docs.budget.spend_value(list(cleaned.get("properties", ())))
         return cleaned
+    def _is_free_form(self, option: Any, base: str, stack: frozenset) -> bool:
+        counted, self.resolved_refs = self.resolved_refs, 0
+        while isinstance(option, dict) and ("$ref" in option or "$dynamicRef" in option) and is_free_form(option):
+            option, base, stack, _ = self._deref(option, base, stack)
+        self.resolved_refs = counted
+        return isinstance(option, dict) and is_free_form(option)
     def _choice(self, options: List[Any], discriminator: Any, base: str, stack: frozenset, depth: int) -> Dict[str, Any]:
+        options = [option for option in options if not isinstance(option, dict) or option.get("type") != "null"] or options
         variants = [self._normalize(option, base, stack, depth + 1) for option in options]
+        if len(variants) == 1 and not discriminator:
+            return variants[0]
         labels = []
         for option, variant in zip(options, variants):
             if isinstance(option, dict) and isinstance(option.get("$ref"), str):
                 labels.append(option["$ref"].rsplit("/", 1)[-1])
             else:
                 labels.append(variant.get("description", "").split("；")[0] or variant.get("type", "物件"))
-        if all(v.get("type") == "object" for v in variants):
+        objects = [v for v in variants if v.get("type") == "object"]
+        if objects == variants or (len(objects) > 1 and variants[0].get("type") == "object"):
             properties: Dict[str, Any] = {}
-            for variant in variants:
+            for variant in objects:
                 for name, prop in (variant.get("properties") or {}).items():
                     properties.setdefault(name, prop)
-            required_sets = [set(v.get("required") or []) for v in variants]
+            required_sets = [set(v.get("required") or []) for v in objects]
             common = set.intersection(*required_sets) if required_sets else set()
             merged: Dict[str, Any] = {"type": "object", "properties": properties}
+            if any(v.get("additionalProperties") for v in objects) or any(
+                variant.get("type") == "object" and not variant.get("properties") and self._is_free_form(option, base, stack)
+                for option, variant in zip(options, variants)
+            ):
+                merged["additionalProperties"] = True
             if common:
                 merged["required"] = sorted(common)
             if isinstance(discriminator, dict) and isinstance(discriminator.get("propertyName"), str):
@@ -172,6 +240,7 @@ class SchemaNormalizer:
                 properties[prop_name] = {**properties.get(prop_name, {"type": "string"}), "enum": values}
                 merged["required"] = sorted(set(merged.get("required", [])) | {prop_name})
             merged["description"] = f"以下格式擇一：{'、'.join(labels)}"
+            self.docs.budget.spend(len(merged["description"]))
             return merged
         non_null = [v for v in variants if v]
         first = dict(non_null[0]) if non_null else {"type": "string"}
@@ -184,23 +253,25 @@ class SchemaNormalizer:
         return first
     def _merge_all(self, parts: List[Dict[str, Any]]) -> Dict[str, Any]:
         merged: Dict[str, Any] = {}
-        descriptions: List[str] = []
+        descriptions: Dict[str, None] = {}
         required: Set[str] = set()
         for part in parts:
             for key, value in part.items():
                 if key == "description":
-                    if value and value not in descriptions:
-                        descriptions.append(value)
+                    if value:
+                        descriptions[value] = None
                 elif key == "required":
+                    self.docs.budget.spend(JSON_NODE_CHARS * len(value))
                     required.update(value)
                 elif key == "properties":
+                    self.docs.budget.spend(JSON_NODE_CHARS * len(value))
                     props = merged.setdefault("properties", {})
                     for name, prop in value.items():
                         props[name] = self._merge_all([props[name], prop]) if name in props else prop
                 elif key == "type":
                     if merged.get("type") in (None, "string"):
                         merged["type"] = value
-                elif key not in merged:
+                elif key not in merged or (key == "additionalProperties" and value is False):
                     merged[key] = value
         if "properties" in merged:
             merged["type"] = "object"
@@ -208,5 +279,6 @@ class SchemaNormalizer:
         if required and "properties" in merged:
             merged["required"] = sorted(r for r in required if r in merged["properties"])
         if descriptions:
+            self.docs.budget.spend(sum(map(len, descriptions)))
             merged["description"] = "；".join(descriptions)
         return merged

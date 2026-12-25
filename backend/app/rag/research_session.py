@@ -7,9 +7,26 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 import httpx
 from app import prompts
 from app.core.config import settings
-from app.core.limits import MAX_TOOL_RESULT_CHARS
-from app.rag.file_tools import DELETE_FILE_TOOL_NAME, READ_FILE_TOOL_NAME
-from app.rag.tools import KNOWLEDGE_TOOL_NAMES, MCP_CATALOG_TOOL_NAMES, SKILL_SCRIPT_TOOL_NAME, SKILL_TOOL_NAMES, WEB_TOOL_NAMES
+from app.core.limits import (
+    MAX_CHINESE_NUMBER_CHARS,
+    MAX_CITATION_DIGITS,
+    MAX_LINKED_PAGE_FETCHES,
+    MAX_NUMBER_CHECK_ANSWER_CHARS,
+    MAX_SEARCH_QUERY_CHARS,
+    MAX_TOOL_CALL_CHARS_PER_ANSWER,
+    MAX_TOOL_CALLS_PER_ANSWER,
+    MAX_TOOL_RESULT_CHARS,
+    MAX_URL_TRIMMED_FORMS,
+    MAX_WEB_URL_CHARS,
+)
+from app.rag.file_tools import (
+    CREATE_FILE_TOOL_NAME,
+    DELETE_FILE_TOOL_NAME,
+    EDIT_FILE_TOOL_NAME,
+    LIST_FILES_TOOL_NAME,
+    READ_FILE_TOOL_NAME,
+)
+from app.rag.tools import KNOWLEDGE_TOOL_NAMES, SKILL_SCRIPT_TOOL_NAME, SKILL_TOOL_NAMES, WEB_TOOL_NAMES, is_web_fetch_domain_allowed
 from app.core.untrusted_text import untrusted_json
 CITATION_NUMBERS = r"\d+(?:\s*[,，、]\s*\d+)*"
 CITATION_PATTERN = re.compile(rf"\[({CITATION_NUMBERS})\]")
@@ -17,14 +34,17 @@ CITATION_SEPARATOR = re.compile(r"\s*[,，、]\s*")
 CODE_SPAN = r"(?P<code>```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]+`)"
 CODE_SPAN_PATTERN = re.compile(CODE_SPAN)
 CODE_OR_CITATION_PATTERN = re.compile(CODE_SPAN + "|" + CITATION_PATTERN.pattern)
-CODE_OR_SPACED_CITATION_PATTERN = re.compile(CODE_SPAN + rf"|(?P<space>[ \t]*)\[(?P<numbers>{CITATION_NUMBERS})\]")
-SPACED_CITATION_PATTERN = re.compile(rf"[ \t]*\[{CITATION_NUMBERS}\]")
+CODE_OR_SPACED_CITATION_PATTERN = re.compile(CODE_SPAN + rf"|(?<![ \t])(?P<space>[ \t]*)\[(?P<numbers>{CITATION_NUMBERS})\]")
+SPACED_CITATION_PATTERN = re.compile(rf"(?<![ \t])[ \t]*\[{CITATION_NUMBERS}\]")
 ANSWER_SEGMENT_PATTERN = re.compile(rf"[^。！？；\n]+[。！？；]*(?:[ \t]*\[{CITATION_NUMBERS}\])*")
 LIST_MARKER_PATTERN = re.compile(r"^\s*(?:[-*+]|\d+[.、)])\s+")
 NUMBER_PATTERN = re.compile(r"\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
 WHITESPACE_PATTERN = re.compile(r"\s+")
+NORMALIZED_PIECE_CHARS = 200
 SNIPPET_LENGTH = 200
 WEB_SEARCH_TOOL_NAME = "web_search"
+WEB_FETCH_TOOL_NAME = "web_fetch"
+WEB_LINK_APPROVAL = "web_link"
 CHINESE_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 CHINESE_SMALL_UNITS = {"十": 10, "百": 100, "千": 1000}
 CHINESE_LARGE_UNITS = {"萬": 10_000, "億": 100_000_000}
@@ -46,40 +66,48 @@ def chinese_number(run: str) -> int:
             total = (total + section + digit) * CHINESE_LARGE_UNITS[ch]
             section = digit = 0
     return total + section + digit
+def _normalized(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text[i:i + NORMALIZED_PIECE_CHARS]) for i in range(0, len(text), NORMALIZED_PIECE_CHARS))
 def number_tokens(text: str, chinese_numerals: bool) -> Set[str]:
     tokens: Set[str] = set()
-    for match in NUMBER_PATTERN.finditer(unicodedata.normalize("NFKC", text)):
+    for match in NUMBER_PATTERN.finditer(_normalized(text)):
         whole, _, fraction = match.group(0).replace(",", "").replace("，", "").partition(".")
         whole = whole.lstrip("0") or "0"
         fraction = fraction.rstrip("0")
         tokens.add(f"{whole}.{fraction}" if fraction else whole)
     if chinese_numerals:
-        tokens.update(str(chinese_number(match.group(0))) for match in CHINESE_NUMBER_PATTERN.finditer(text))
+        runs = (match.group(0) for match in CHINESE_NUMBER_PATTERN.finditer(text))
+        tokens.update(str(chinese_number(run)) for run in runs if len(run) <= MAX_CHINESE_NUMBER_CHARS)
     return tokens
+def cited_numbers(numbers: str) -> List[int]:
+    return [int(part) if len(part) <= MAX_CITATION_DIGITS else 0 for part in CITATION_SEPARATOR.split(numbers)]
 def web_search_key(query: Any) -> str:
-    return WHITESPACE_PATTERN.sub(" ", unicodedata.normalize("NFKC", str(query))).strip().casefold()
+    return WHITESPACE_PATTERN.sub(" ", unicodedata.normalize("NFKC", str(query).strip()[:MAX_SEARCH_QUERY_CHARS])).strip().casefold()
 URL_TOKEN_PATTERN = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 URL_TRAILING_PUNCTUATION = ".,;:!?)]}'\"，。、；：！？）」』]"
+ASCII_PREFIX_PATTERN = re.compile(r"[!-~]+")
 def canonical_url(url: str) -> Optional[str]:
+    if len(url) > MAX_WEB_URL_CHARS:
+        return None
     try:
         parsed = httpx.URL(url.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.host:
+            return None
+        canonical = str(parsed.copy_with(raw_path=parsed.raw_path))
     except Exception:
         return None
-    if parsed.scheme not in ("http", "https") or not parsed.host:
-        return None
-    return str(parsed)
+    return canonical if len(canonical) <= MAX_WEB_URL_CHARS else None
+def _without_trailing_punctuation(found: str) -> Set[str]:
+    forms = {found, found.rstrip(URL_TRAILING_PUNCTUATION)}
+    for removed in range(1, MAX_URL_TRIMMED_FORMS + 1):
+        if found[-removed] not in URL_TRAILING_PUNCTUATION:
+            break
+        forms.add(found[:-removed])
+    return forms
 def extract_url_tokens(text: str) -> Set[str]:
     tokens: Set[str] = set()
-    for match in URL_TOKEN_PATTERN.finditer(text):
-        candidates = {match.group(0)}
-        ascii_prefix = re.match(r"[!-~]+", match.group(0))
-        if ascii_prefix:
-            candidates.add(ascii_prefix.group(0))
-        for candidate in list(candidates):
-            trimmed = candidate
-            while trimmed and trimmed[-1] in URL_TRAILING_PUNCTUATION:
-                trimmed = trimmed[:-1]
-                candidates.add(trimmed)
+    for found in {match.group(0) for match in URL_TOKEN_PATTERN.finditer(text)}:
+        candidates = _without_trailing_punctuation(found) | _without_trailing_punctuation(ASCII_PREFIX_PATTERN.match(found).group(0))
         for candidate in candidates:
             normalized = canonical_url(candidate)
             if normalized:
@@ -96,43 +124,58 @@ def _record_link(item: Dict[str, Any]) -> Dict[str, Any]:
 TOOL_RESULT_OPEN = "<untrusted_tool_result"
 TOOL_RESULT_CLOSE = "</untrusted_tool_result"
 TOOL_RESULT_TAG_PATTERN = re.compile(r"</?untrusted_tool_result\b[^<>]*>")
-TOOL_RESULT_OPEN_TAG_PATTERN = re.compile(r"<untrusted_tool_result\b[^<>]*>")
-TOOL_RESULT_CLOSE_TAG_PATTERN = re.compile(r"</untrusted_tool_result\b[^<>]*>")
-def strip_tool_result_blocks(text: str) -> str:
-    kept = []
-    position = 0
-    while (opened := TOOL_RESULT_OPEN_TAG_PATTERN.search(text, position)) and (closed := TOOL_RESULT_CLOSE_TAG_PATTERN.search(text, opened.end())):
-        kept.append(text[position:opened.start()])
-        position = closed.end()
-    return TOOL_RESULT_TAG_PATTERN.sub("", "".join(kept) + text[position:])
-def _pending_start(text: str) -> int:
-    cut = len(text)
-    last_lt = text.rfind("<")
-    if last_lt >= 0 and ">" not in text[last_lt:]:
-        tail = text[last_lt:]
-        if any(tag.startswith(tail) or tail.startswith(tag) for tag in (TOOL_RESULT_OPEN, TOOL_RESULT_CLOSE)):
-            cut = last_lt
-    unclosed = TOOL_RESULT_OPEN_TAG_PATTERN.search(text, max(0, text.rfind(TOOL_RESULT_CLOSE, 0, cut)), cut)
-    return unclosed.start() if unclosed else cut
 class ToolResultFilter:
     def __init__(self) -> None:
-        self._pending = ""
+        self._tag: List[str] = []
+        self._block: Optional[List[str]] = None
     def feed(self, chunk: str) -> str:
-        text = self._pending + chunk
-        start = _pending_start(text)
-        self._pending = text[start:]
-        return strip_tool_result_blocks(text[:start])
+        if self._tag and len(self._tag[0]) > len(TOOL_RESULT_CLOSE) and "<" not in chunk and ">" not in chunk:
+            self._tag.append(chunk)
+            return ""
+        text = "".join(self._tag) + chunk
+        self._tag = []
+        shown: List[str] = []
+        position = 0
+        for tag in TOOL_RESULT_TAG_PATTERN.finditer(text):
+            (shown if self._block is None else self._block).append(text[position:tag.start()])
+            position = tag.end()
+            if tag.group(0).startswith(TOOL_RESULT_CLOSE):
+                self._block = None
+            elif self._block is None:
+                self._block = []
+        rest = text[position:]
+        last_lt = rest.rfind("<")
+        if last_lt >= 0 and rest.find(">", last_lt) < 0:
+            tail = rest[last_lt:]
+            if any(tag.startswith(tail) or tail.startswith(tag) for tag in (TOOL_RESULT_OPEN, TOOL_RESULT_CLOSE)):
+                rest, self._tag = rest[:last_lt], [tail]
+        (shown if self._block is None else self._block).append(rest)
+        return "".join(shown)
     def flush(self) -> str:
-        text, self._pending = self._pending, ""
-        return strip_tool_result_blocks(text)
+        text = "".join([*(self._block or []), *self._tag])
+        self._tag, self._block = [], None
+        return text
+def strip_tool_result_blocks(text: str) -> str:
+    result_filter = ToolResultFilter()
+    return TOOL_RESULT_TAG_PATTERN.sub("", result_filter.feed(text) + result_filter.flush())
 def strip_citations(text: str) -> str:
     return CODE_OR_CITATION_PATTERN.sub(lambda match: match.group("code") or "", text)
-def approval_key(name: str, arguments: Dict[str, Any]) -> str:
-    return f"{name}@{arguments.get('server', '')}" if name in MCP_CATALOG_TOOL_NAMES else name
+APPROVAL_SCOPE = {
+    SKILL_SCRIPT_TOOL_NAME: ("skill", "path"),
+    "read_mcp_resource": ("server", "uri"),
+    "get_mcp_prompt": ("server", "name"),
+}
+def approval_key(name: str, arguments: Dict[str, Any]) -> Tuple[str, ...]:
+    if name == WEB_FETCH_TOOL_NAME:
+        url = httpx.URL(arguments["url"])
+        return (name, url.scheme, url.netloc.decode("ascii"))
+    return (name, *(str(arguments.get(field, "")) for field in APPROVAL_SCOPE.get(name, ())))
 class ResearchSession:
-    def __init__(self, user_texts: Iterable[str]):
+    def __init__(self, user_texts: Iterable[str], typed_texts: Iterable[str] = ()):
         self.boundary_id = secrets.token_hex(4)
+        self.can_ask_user = True
         self.internal_data_read = False
+        self.earlier_attachments = False
         self.web_blocked = False
         self.knowledge_search_limit: Optional[int] = None
         self.knowledge_searches = 0
@@ -153,14 +196,19 @@ class ResearchSession:
             if text:
                 self._url_sources |= extract_url_tokens(text)
                 self._user_numbers |= number_tokens(text, True)
+        self._offered_urls: Set[str] = set()
+        self._offer_urls(*typed_texts)
+        self._used = {"chars": 0, "tool_calls": 0, "linked_fetches": 0}
         self._citation_numbers: Dict[str, int] = {}
         self._citation_details: Dict[int, Dict[str, Any]] = {}
         self._citation_texts: Dict[int, List[str]] = {}
         self.activated_skills: Set[str] = set()
-        self.preapproved_tools: Set[str] = set()
-        self.preapproved_script_skills: Set[str] = set()
+        self.remembered_approvals: Set[Tuple[str, ...]] = set()
+        self.refused_sites: Set[Tuple[str, ...]] = set()
+        self.skill_grants: Dict[str, Set[str]] = {}
     def branch(self) -> "ResearchSession":
         branched = copy.copy(self)
+        branched.can_ask_user = False
         branched.knowledge_stop_inherited = self.knowledge_stopped()
         branched.knowledge_stop_notified = False
         branched.must_answer = False
@@ -169,17 +217,24 @@ class ResearchSession:
         return branched
     def merge_branch(self, branch: "ResearchSession") -> None:
         self.internal_data_read = self.internal_data_read or branch.internal_data_read
+    def accepts_reply(self, reply: Dict[str, Any]) -> bool:
+        self._used["chars"] += len(json.dumps(reply, ensure_ascii=False))
+        self._used["tool_calls"] += len(reply["tool_calls"])
+        return self._used["chars"] <= MAX_TOOL_CALL_CHARS_PER_ANSWER and self._used["tool_calls"] <= MAX_TOOL_CALLS_PER_ANSWER
     def mark_internal_data(self) -> None:
         self.internal_data_read = True
     def preapprove(self, name: str, arguments: Dict[str, Any]) -> None:
-        if name == SKILL_SCRIPT_TOOL_NAME:
-            self.preapproved_script_skills.add(str(arguments.get("skill", "")))
-        elif name != DELETE_FILE_TOOL_NAME:
-            self.preapproved_tools.add(approval_key(name, arguments))
-    def is_preapproved(self, name: str, arguments: Dict[str, Any]) -> bool:
-        if name == SKILL_SCRIPT_TOOL_NAME:
-            return str(arguments.get("skill", "")) in self.preapproved_script_skills
-        return name in self.preapproved_tools or approval_key(name, arguments) in self.preapproved_tools
+        if name != DELETE_FILE_TOOL_NAME:
+            self.remembered_approvals.add(approval_key(name, arguments))
+    def refuse_site(self, name: str, arguments: Dict[str, Any]) -> None:
+        self.refused_sites.add(approval_key(name, arguments))
+    def is_remembered(self, name: str, arguments: Dict[str, Any]) -> bool:
+        return approval_key(name, arguments) in self.remembered_approvals
+    def granting_skills(self, name: str, arguments: Dict[str, Any]) -> List[str]:
+        if name in (DELETE_FILE_TOOL_NAME, WEB_FETCH_TOOL_NAME):
+            return []
+        granting = [skill for skill, tools in self.skill_grants.items() if name in tools]
+        return [skill for skill in granting if skill == arguments.get("skill")] if name == SKILL_SCRIPT_TOOL_NAME else granting
     def block_web(self) -> None:
         self.web_blocked = True
     def limit_searches(self, knowledge: int, web: int) -> None:
@@ -267,23 +322,42 @@ class ResearchSession:
                 return refused
         if name == "activate_skill" and arguments.get("name") in self.activated_skills:
             return {"skill": arguments.get("name"), "message": "此技能已在本次提問載入，請直接沿用先前的技能指示"}
-        if name == "web_fetch":
+        if name == WEB_FETCH_TOOL_NAME:
             url = str(arguments.get("url", ""))
             target = canonical_url(url)
             if target is None or target not in self._url_sources:
                 return {"url": url, "error": "只能讀取使用者訊息或本次工具結果中原樣出現過的網址", "content": ""}
+            if target not in self._offered_urls:
+                if self._links_need_approval() and not self.can_ask_user:
+                    return {"url": url, "error": prompts.SUBAGENT_LINK_NEEDS_APPROVAL, "content": ""}
+                if approval_key(name, {"url": target}) in self.refused_sites:
+                    return {"url": url, "error": prompts.WEB_LINK_NOT_APPROVED, "content": ""}
+                if self._used["linked_fetches"] >= MAX_LINKED_PAGE_FETCHES:
+                    return {"url": url, "error": prompts.LINKED_PAGE_LIMIT.format(limit=MAX_LINKED_PAGE_FETCHES), "content": ""}
+                self._used["linked_fetches"] += 1
             arguments["url"] = target
         return None
+    def _links_need_approval(self) -> bool:
+        return self.internal_data_read or self.earlier_attachments
+    def link_approval(self, name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, str]]:
+        if name != WEB_FETCH_TOOL_NAME or not self._links_need_approval() or arguments["url"] in self._offered_urls:
+            return None
+        if not is_web_fetch_domain_allowed(arguments["url"]):
+            return None
+        return {
+            "kind": WEB_LINK_APPROVAL,
+            "display_name": prompts.WEB_LINK_DISPLAY_NAME,
+            "target": httpx.URL(arguments["url"]).netloc.decode("ascii"),
+        }
     def record_tool_output(self, name: str, output: Any) -> None:
+        if name == EDIT_FILE_TOOL_NAME or (isinstance(output, dict) and output.get("steps")):
+            self.internal_data_read = True
         if not isinstance(output, dict) or "error" in output:
             return
         if name in SKILL_TOOL_NAMES:
             if name == "activate_skill" and output.get("skill"):
                 self.activated_skills.add(output["skill"])
-                allowed_tools = output.get("allowed_tools") or []
-                self.preapproved_tools.update(tool for tool in allowed_tools if tool not in (SKILL_SCRIPT_TOOL_NAME, DELETE_FILE_TOOL_NAME))
-                if SKILL_SCRIPT_TOOL_NAME in allowed_tools:
-                    self.preapproved_script_skills.add(output["skill"])
+                self.skill_grants[output["skill"]] = set(output.get("allowed_tools") or [])
             self._add_url_source(output.get("content"))
         elif name == "search_knowledge_base":
             if not output.get("documents"):
@@ -299,7 +373,8 @@ class ResearchSession:
                     "snippet": content[:SNIPPET_LENGTH],
                     **_record_link(doc),
                 }, doc.get("context_before"), content, doc.get("context_after"))
-                self._add_url_source(content, *(doc.get("links") or []))
+                self._add_url_source(content)
+                self._offer_links(*(doc.get("links") or []))
         elif name == "filter_and_count_records":
             for record in output.get("records") or []:
                 self.internal_data_read = True
@@ -309,9 +384,13 @@ class ResearchSession:
                     "snippet": content[:SNIPPET_LENGTH],
                     **_record_link(record),
                 }, content)
-                self._add_url_source(content, *(record.get("links") or []))
+                self._add_url_source(content)
+                self._offer_links(*(record.get("links") or []))
         elif name == READ_FILE_TOOL_NAME:
             if output.get("content"):
+                self.internal_data_read = True
+        elif name == LIST_FILES_TOOL_NAME:
+            if output.get("files"):
                 self.internal_data_read = True
         elif name == WEB_SEARCH_TOOL_NAME:
             for result in output.get("results") or []:
@@ -324,9 +403,10 @@ class ResearchSession:
                         "url": url,
                         "snippet": (passages[0] if passages else snippet)[:SNIPPET_LENGTH],
                     }, result.get("title"), snippet, *passages)
-                self._add_url_source(url, snippet, *passages)
+                self._offer_links(url)
+                self._add_url_source(snippet, *passages)
             self._web_search_results[web_search_key(output.get("query", ""))] = output
-        elif name == "web_fetch":
+        elif name == WEB_FETCH_TOOL_NAME:
             url = output.get("url")
             content = output.get("content") or ""
             if url:
@@ -336,14 +416,27 @@ class ResearchSession:
                     "snippet": content[:SNIPPET_LENGTH],
                 }, output.get("title"), content)
             self._add_url_source(content)
+        elif name not in (CREATE_FILE_TOOL_NAME, DELETE_FILE_TOOL_NAME):
+            self.internal_data_read = True
     def add_user_text(self, text: str, typed: bool) -> None:
         if typed:
-            self._add_url_source(text)
+            self._offer_urls(text)
         self._user_numbers |= number_tokens(text, True)
     def _add_url_source(self, *texts: Optional[str]) -> None:
         for text in texts:
             if text:
                 self._url_sources |= extract_url_tokens(text)
+    def _offer_links(self, *links: Optional[str]) -> None:
+        self._add_url_source(*links)
+        whole = {url for url in (canonical_url(link) for link in links if link) if url}
+        self._url_sources |= whole
+        self._offered_urls |= whole
+    def _offer_urls(self, *texts: Optional[str]) -> None:
+        for text in texts:
+            if text:
+                found = extract_url_tokens(text)
+                self._url_sources |= found
+                self._offered_urls |= found
     def _cite(self, key: str, detail: Dict[str, Any], *texts: Optional[str]) -> int:
         number = self._citation_numbers.get(key)
         if number is None:
@@ -351,25 +444,32 @@ class ResearchSession:
             self._citation_numbers[key] = number
             self._citation_details[number] = {"citation": number, **detail}
         known = self._citation_texts.setdefault(number, [])
-        known.extend(text for text in (detail.get("source"), *texts) if text and text not in known)
+        for text in filter(None, (detail.get("source"), *texts)):
+            if text[:MAX_TOOL_RESULT_CHARS] not in known:
+                known.append(text[:MAX_TOOL_RESULT_CHARS])
         return number
     def unsupported_numbers(self, answer: str) -> List[Dict[str, Any]]:
         findings: List[Dict[str, Any]] = []
-        for match in ANSWER_SEGMENT_PATTERN.finditer(CODE_SPAN_PATTERN.sub(" ", answer)):
+        source_numbers: Dict[int, Set[str]] = {}
+        for match in ANSWER_SEGMENT_PATTERN.finditer(CODE_SPAN_PATTERN.sub(" ", answer[:MAX_NUMBER_CHECK_ANSWER_CHARS])):
             segment = match.group(0)
-            cited = [
+            cited = {
                 number
                 for citation in CITATION_PATTERN.finditer(segment)
-                for number in map(int, CITATION_SEPARATOR.split(citation.group(1)))
+                for number in cited_numbers(citation.group(1))
                 if number in self._citation_texts
-            ]
+            }
             if not cited:
                 continue
-            claimed = number_tokens(LIST_MARKER_PATTERN.sub("", CITATION_PATTERN.sub(" ", segment)), False)
-            available = number_tokens("\n".join(text for number in cited for text in self._citation_texts[number]), True)
-            missing = sorted(claimed - available - self._user_numbers)
+            missing = number_tokens(LIST_MARKER_PATTERN.sub("", CITATION_PATTERN.sub(" ", segment)), False) - self._user_numbers
+            for number in cited:
+                if not missing:
+                    break
+                if number not in source_numbers:
+                    source_numbers[number] = number_tokens("\n".join(self._citation_texts[number]), True)
+                missing = {token for token in missing if token not in source_numbers[number]}
             if missing:
-                findings.append({"sentence": SPACED_CITATION_PATTERN.sub("", segment).strip(), "numbers": missing, "citations": sorted(set(cited))})
+                findings.append({"sentence": SPACED_CITATION_PATTERN.sub("", segment).strip(), "numbers": sorted(missing), "citations": sorted(cited)})
         return findings
     def tool_message_content(self, name: str, output: Any) -> str:
         if name in SKILL_TOOL_NAMES and isinstance(output, dict) and "error" not in output and isinstance(output.get("content"), str):
@@ -386,25 +486,24 @@ class ResearchSession:
             f'</untrusted_tool_result id="{self.boundary_id}">'
         )
     def _cited_numbers(self, answer: str) -> List[int]:
-        ordered: List[int] = []
+        ordered: Dict[int, None] = {}
         for match in CODE_OR_SPACED_CITATION_PATTERN.finditer(answer):
             if match.group("code"):
                 continue
-            for part in CITATION_SEPARATOR.split(match.group("numbers")):
-                number = int(part)
-                if number in self._citation_details and number not in ordered:
-                    ordered.append(number)
-        return ordered
+            for number in cited_numbers(match.group("numbers")):
+                if number in self._citation_details:
+                    ordered[number] = None
+        return list(ordered)
     def renumber_citations(self, answer: str) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
         numbering = {old: new for new, old in enumerate(self._cited_numbers(answer), start=1)}
         def replace(match: "re.Match[str]") -> str:
             if match.group("code"):
                 return match.group("code")
-            numbers = [numbering[int(part)] for part in CITATION_SEPARATOR.split(match.group("numbers")) if int(part) in numbering]
+            numbers = [numbering[number] for number in cited_numbers(match.group("numbers")) if number in numbering]
             return match.group("space") + "".join(f"[{number}]" for number in numbers) if numbers else ""
         sources = [{**self._citation_details[old], "citation": new} for old, new in numbering.items()]
         findings = [
-            {**finding, "citations": sorted(numbering[number] for number in finding["citations"])}
+            {**finding, "citations": sorted(numbering[number] for number in finding["citations"] if number in numbering)}
             for finding in self.unsupported_numbers(answer)
         ]
         return CODE_OR_SPACED_CITATION_PATTERN.sub(replace, answer), sources, findings
@@ -412,7 +511,7 @@ class ResearchSession:
         def replace(match: "re.Match[str]") -> str:
             if match.group("code"):
                 return match.group("code")
-            numbers = [int(part) for part in CITATION_SEPARATOR.split(match.group("numbers"))]
+            numbers = cited_numbers(match.group("numbers"))
             known = [number for number in numbers if number in self._citation_details]
             if len(known) == len(numbers):
                 return match.group(0)

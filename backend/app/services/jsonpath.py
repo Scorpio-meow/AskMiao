@@ -1,12 +1,19 @@
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from app.core.error_response import SafeClientError
+from app.core.limits import MAX_JSONPATH_WORK
+from app.services.linear_regex import LinearRegex, RegexTooLarge, UnsupportedRegex
+from app.services.spec_budget import Budget
 Location = Tuple[Union[str, int], ...]
 MAX_JSONPATH_CHARS = 2000
 MAX_JSONPATH_NODES = 100_000
+LOCATION_STEPS_PER_NODE = 32
+COMPARED_CHARS_PER_STEP = 1_000
 NOTHING = object()
 class JsonPathError(SafeClientError):
+    pass
+class JsonPathLimit(JsonPathError):
     pass
 @dataclass(frozen=True)
 class Node:
@@ -255,20 +262,20 @@ class _Parser:
         return node
 def _normalize_index(index: int, length: int) -> int:
     return index + length if index < 0 else index
-def _slice_indices(start, end, step, length) -> List[int]:
+def _slice_indices(start, end, step, length) -> range:
     step = 1 if step is None else step
     if step == 0:
-        return []
+        return range(0)
     if step > 0:
         lower = 0 if start is None else _normalize_index(start, length)
         upper = length if end is None else _normalize_index(end, length)
         lower, upper = min(max(lower, 0), length), min(max(upper, 0), length)
-        return list(range(lower, upper, step))
+        return range(lower, upper, step)
     upper = length - 1 if start is None else _normalize_index(start, length)
     lower = -1 if end is None else _normalize_index(end, length)
     upper, lower = min(max(upper, -1), length - 1), min(max(lower, -1), length - 1)
-    return list(range(upper, lower, step))
-def _iregexp(pattern: str) -> Optional[re.Pattern]:
+    return range(upper, lower, step)
+def _iregexp(pattern: str) -> str:
     translated = []
     in_class = False
     i = 0
@@ -288,32 +295,31 @@ def _iregexp(pattern: str) -> Optional[re.Pattern]:
             continue
         translated.append(ch)
         i += 1
-    try:
-        return re.compile("".join(translated))
-    except re.error:
-        return None
+    return "".join(translated)
 class _Evaluator:
-    def __init__(self, root: Any):
+    def __init__(self, root: Any, work: Budget):
         self.root = root
         self.visited = 0
+        self.work = work
+        self.patterns: Dict[Tuple[str, str], Optional[LinearRegex]] = {}
     def run(self, query: Tuple, current: Node) -> List[Node]:
         start = Node((), self.root) if query[1] == "$" else current
         nodes = [start]
         for kind, selectors in query[2]:
             nodes = self.segment(nodes, kind, selectors)
         return nodes
-    def _count(self, n: int) -> None:
-        self.visited += n
+    def _count(self, n: int, location: Location = ()) -> None:
+        self.visited += n * (1 + len(location) // LOCATION_STEPS_PER_NODE)
         if self.visited > MAX_JSONPATH_NODES:
-            raise JsonPathError("JSONPath 選取的節點數超過上限")
+            raise JsonPathLimit("JSONPath 選取的節點數超過上限")
     def segment(self, nodes: List[Node], kind: str, selectors: List[Tuple]) -> List[Node]:
         out: List[Node] = []
         for node in nodes:
             targets = self.descendants(node) if kind == "descendant" else [node]
             for target in targets:
+                self.work.spend(len(selectors))
                 for selector in selectors:
                     out.extend(self.select(target, selector))
-        self._count(len(out))
         return out
     def descendants(self, node: Node) -> List[Node]:
         ordered: List[Node] = []
@@ -321,41 +327,48 @@ class _Evaluator:
         while stack:
             current = stack.pop()
             ordered.append(current)
-            children = self.children(current)
-            self._count(len(children))
-            stack.extend(reversed(children))
+            stack.extend(reversed(self.counted_children(current)))
         return ordered
     @staticmethod
-    def children(node: Node) -> List[Node]:
+    def children(node: Node) -> Iterator[Node]:
         value = node.value
-        if isinstance(value, dict):
-            return [Node(node.location + (k,), v) for k, v in value.items()]
-        if isinstance(value, list):
-            return [Node(node.location + (i,), v) for i, v in enumerate(value)]
-        return []
+        if isinstance(value, (dict, list)):
+            for key, child in value.items() if isinstance(value, dict) else enumerate(value):
+                yield Node(node.location + (key,), child)
+    def counted_children(self, node: Node) -> List[Node]:
+        if isinstance(node.value, (dict, list)):
+            self._count(len(node.value), node.location)
+        return list(self.children(node))
     def select(self, node: Node, selector: Tuple) -> List[Node]:
         value = node.value
         kind = selector[0]
         if kind == "name":
             if isinstance(value, dict) and selector[1] in value:
+                self._count(1, node.location)
                 return [Node(node.location + (selector[1],), value[selector[1]])]
             return []
         if kind == "wildcard":
-            return self.children(node)
+            return self.counted_children(node)
         if kind == "index":
             if isinstance(value, list):
                 index = _normalize_index(selector[1], len(value))
                 if 0 <= index < len(value):
+                    self._count(1, node.location)
                     return [Node(node.location + (index,), value[index])]
             return []
         if kind == "slice":
             if isinstance(value, list):
-                return [Node(node.location + (i,), value[i]) for i in _slice_indices(selector[1], selector[2], selector[3], len(value))]
+                indices = _slice_indices(selector[1], selector[2], selector[3], len(value))
+                self._count(len(indices), node.location)
+                return [Node(node.location + (i,), value[i]) for i in indices]
             return []
         if kind == "filter":
-            return [child for child in self.children(node) if self.truthy(selector[1], child)]
+            found = [child for child in self.children(node) if self.truthy(selector[1], child)]
+            self._count(len(found), node.location)
+            return found
         return []
     def truthy(self, expr: Tuple, current: Node) -> bool:
+        self.work.spend(1)
         kind = expr[0]
         if kind == "or":
             return self.truthy(expr[1], current) or self.truthy(expr[2], current)
@@ -402,24 +415,35 @@ class _Evaluator:
         pattern = self.value_of(args[1], current)
         if not isinstance(value, str) or not isinstance(pattern, str):
             return False
-        compiled = _iregexp(pattern)
-        if compiled is None:
-            return False
-        return bool(compiled.fullmatch(value) if name == "match" else compiled.search(value))
-    @staticmethod
-    def _same(a: Any, b: Any) -> bool:
+        compiled = self.pattern(pattern, name)
+        return compiled is not None and compiled.matches(value)
+    def pattern(self, pattern: str, name: str) -> Optional[LinearRegex]:
+        if (pattern, name) not in self.patterns:
+            try:
+                self.patterns[pattern, name] = LinearRegex(_iregexp(pattern), self.work.spend, whole=name == "match")
+            except RegexTooLarge as e:
+                raise JsonPathLimit(str(e)) from e
+            except UnsupportedRegex:
+                self.patterns[pattern, name] = None
+        return self.patterns[pattern, name]
+    def _same(self, a: Any, b: Any) -> bool:
+        self.work.spend(1)
         if a is NOTHING or b is NOTHING:
             return a is NOTHING and b is NOTHING
         if isinstance(a, bool) or isinstance(b, bool):
             return isinstance(a, bool) and isinstance(b, bool) and a == b
         if isinstance(a, (int, float)) and isinstance(b, (int, float)):
             return a == b
+        if isinstance(a, dict) and isinstance(b, dict):
+            if len(a) != len(b):
+                return False
+            self.work.spend(len(a))
+            return a.keys() == b.keys() and all(self._same(a[k], b[k]) for k in a)
         if type(a) is not type(b):
             return False
         if isinstance(a, list):
-            return len(a) == len(b) and all(_Evaluator._same(x, y) for x, y in zip(a, b))
-        if isinstance(a, dict):
-            return a.keys() == b.keys() and all(_Evaluator._same(a[k], b[k]) for k in a)
+            return len(a) == len(b) and all(self._same(x, y) for x, y in zip(a, b))
+        self.work.spend(len(a) // COMPARED_CHARS_PER_STEP if isinstance(a, str) else 0)
         return a == b
     def compare(self, op: str, a: Any, b: Any) -> bool:
         if op == "==":
@@ -433,12 +457,20 @@ class _Evaluator:
         numeric = isinstance(a, (int, float)) and isinstance(b, (int, float))
         if not numeric and not (isinstance(a, str) and isinstance(b, str)):
             return False
+        self.work.spend(0 if numeric else len(a) // COMPARED_CHARS_PER_STEP)
         return a < b if op == "<" else a > b
 def compile_query(path: str) -> Tuple:
     if len(path) > MAX_JSONPATH_CHARS:
-        raise JsonPathError("JSONPath 運算式過長")
-    return _Parser(path).query()
-def query(document: Any, path: str) -> List[Node]:
-    return _Evaluator(document).run(compile_query(path), Node((), document))
-def values(document: Any, path: str) -> List[Any]:
-    return [node.value for node in query(document, path)]
+        raise JsonPathLimit("JSONPath 運算式過長")
+    try:
+        return _Parser(path).query()
+    except RecursionError as e:
+        raise JsonPathError("JSONPath 運算式的巢狀層數過深") from e
+def query(document: Any, path: str, work: Optional[Budget] = None) -> List[Node]:
+    work = work or Budget(MAX_JSONPATH_WORK, JsonPathError, "JSONPath 運算量超過上限")
+    try:
+        return _Evaluator(document, work).run(compile_query(path), Node((), document))
+    except RecursionError as e:
+        raise JsonPathLimit("JSONPath 處理的資料巢狀層數過深") from e
+def values(document: Any, path: str, work: Optional[Budget] = None) -> List[Any]:
+    return [node.value for node in query(document, path, work)]

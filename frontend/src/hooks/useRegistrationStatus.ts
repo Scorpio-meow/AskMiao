@@ -1,20 +1,20 @@
 import { useEffect, useState } from 'react';
-import authService from '../services/authService';
-export function useRegistrationStatus(): boolean | null {
-  const [open, setOpen] = useState<boolean | null>(null);
+import authService, { RegistrationStatus } from '../services/authService';
+export function useRegistrationStatus(): RegistrationStatus | null {
+  const [status, setStatus] = useState<RegistrationStatus | null>(null);
   useEffect(() => {
     let active = true;
-    authService.isRegistrationOpen()
-      .then((enabled) => {
-        if (active) setOpen(enabled);
+    authService.getRegistrationStatus()
+      .then((current) => {
+        if (active) setStatus(current);
       })
       .catch(() => {
-        if (active) setOpen(false);
+        if (active) setStatus({ enabled: false, emailVerification: false });
       });
     return () => {
       active = false;
     };
   }, []);
-  return open;
+  return status;
 }
 export default useRegistrationStatus;

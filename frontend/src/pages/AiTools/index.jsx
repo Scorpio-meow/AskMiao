@@ -23,13 +23,14 @@ import { CatalogSection, RowList, RowSkeleton, SectionMessage } from './CatalogP
 import CustomToolRow from './CustomToolRow';
 import McpServerFormDialog from './McpServerFormDialog';
 import McpServerRow from './McpServerRow';
+import McpToolChanges from './McpToolChanges';
 import McpToolTestDialog from './McpToolTestDialog';
 import OpenApiImportDialog from './OpenApiImportDialog';
 import SkillAccessDialog from './SkillAccessDialog';
 import SkillDetailDialog from './SkillDetailDialog';
 import SkillRow from './SkillRow';
 import SkillUploadDialog from './SkillUploadDialog';
-import { getRequestErrorMessage } from './shared';
+import { describeResult, getRequestErrorMessage, openInNewTab } from './shared';
 import styles from './AiTools.module.css';
 const ADD_ACTIONS = [
   { key: 'import', label: '匯入 API 規格', icon: 'upload', dialog: { type: 'import' } },
@@ -52,14 +53,30 @@ export default function AiTools() {
   const [addMenuAnchor, setAddMenuAnchor] = useState(null);
   useDocumentTitle('AI 工具');
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'info', key: 0 });
+  const [followUps, setFollowUps] = useState([]);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [mcpPresets, setMcpPresets] = useState([]);
   const [discoveringId, setDiscoveringId] = useState(null);
+  const [discovery, setDiscovery] = useState(null);
+  const [authorization, setAuthorization] = useState(null);
   const showSnackbar = (message, severity) => {
     setSnackbar((prev) => ({ open: true, message, severity, key: prev.key + 1 }));
   };
+  const dismissFollowUp = (key) => setFollowUps((prev) => prev.filter((item) => item.key !== key));
+  const showResult = (message, name) => {
+    const { title, followUp } = describeResult(message, name);
+    if (!followUp) {
+      showSnackbar(title, 'success');
+      return;
+    }
+    const key = title + followUp;
+    dismissFollowUp(key);
+    setFollowUps((prev) => [...prev, { key, title, followUp }]);
+    showSnackbar(`${title}。需要注意的事項列在頁面上方`, 'warning');
+  };
+  const dropAuthorization = (serverId) => setAuthorization((prev) => (prev?.serverId === serverId ? null : prev));
   const fetchAllTools = useCallback(async () => {
     try {
       setLoading(true);
@@ -135,9 +152,9 @@ export default function AiTools() {
     setDeleting(true);
     try {
       if (type === 'tool') {
-        await apiToolService.deleteTool(item.id);
+        const { message } = await apiToolService.deleteTool(item.id);
         setCustomTools((prev) => prev.filter((t) => t.id !== item.id));
-        showSnackbar(`已刪除工具「${item.display_name}」`, 'success');
+        showResult(message, item.display_name);
       } else if (type === 'skill') {
         await skillService.deleteSkill(item.id);
         setSkills((prev) => prev.filter((s) => s.id !== item.id));
@@ -145,6 +162,8 @@ export default function AiTools() {
       } else {
         await mcpService.deleteServer(item.id);
         setMcpServers((prev) => prev.filter((s) => s.id !== item.id));
+        setDiscovery((prev) => (prev?.server.id === item.id ? null : prev));
+        dropAuthorization(item.id);
         showSnackbar(`已刪除 MCP 伺服器「${item.display_name}」`, 'success');
       }
     } catch (err) {
@@ -156,9 +175,12 @@ export default function AiTools() {
     }
   };
   const closeDialog = () => setDialog(null);
-  const handleDialogSaved = (message) => {
+  const handleDialogSaved = (message, name) => {
+    const savedServerId = dialog?.type === 'mcpForm' ? dialog.server?.id : undefined;
+    setDiscovery((prev) => (prev?.server.id === savedServerId ? null : prev));
+    dropAuthorization(savedServerId);
     setDialog(null);
-    showSnackbar(message, 'success');
+    showResult(message, name);
     fetchAllTools();
   };
   const handleToggleMcpServer = async (serverId) => {
@@ -184,25 +206,26 @@ export default function AiTools() {
     }
   };
   const handleStartOAuth = async (server) => {
-    const popup = window.open('', '_blank');
+    setAuthorization({ serverId: server.id });
     try {
-      const res = await mcpService.startOAuth(server.id);
-      if (popup) {
-        popup.opener = null;
-        popup.location.href = res.authorization_url;
-      } else {
-        window.location.assign(res.authorization_url);
-      }
-      showSnackbar('已開啟授權頁面，完成登入後回到這裡重新探索工具', 'info');
+      const { issuer, authorization_url: url } = await mcpService.startOAuth(server.id);
+      const { host } = new URL(url);
+      setAuthorization((prev) => (prev?.serverId === server.id ? { serverId: server.id, issuer, host, url } : prev));
     } catch (err) {
-      popup?.close();
+      dropAuthorization(server.id);
       console.warn('啟動 OAuth 授權失敗:', describeRequestError(err));
       showSnackbar(getRequestErrorMessage(err, '啟動 OAuth 授權失敗'), 'error');
     }
   };
+  const handleOpenAuthorization = () => {
+    openInNewTab(authorization.url);
+    setAuthorization(null);
+    showSnackbar('已開啟授權頁面，完成登入後回到這裡重新探索工具', 'info');
+  };
   const handleRevokeOAuth = async (server) => {
     try {
       const res = await mcpService.revokeOAuth(server.id);
+      dropAuthorization(server.id);
       setMcpServers((prev) => prev.map((s) => (s.id === server.id ? res.server : s)));
       showSnackbar(res.message, 'success');
     } catch (err) {
@@ -229,7 +252,8 @@ export default function AiTools() {
       setMcpServers((prev) =>
         prev.map((s) => (s.id === serverId ? res.server : s))
       );
-      showSnackbar(res.message, 'success');
+      setDiscovery(res);
+      showResult(res.message, res.server.display_name);
     } catch (err) {
       console.warn('探索 MCP 伺服器失敗:', describeRequestError(err));
       showSnackbar(getRequestErrorMessage(err, '連線與探索 MCP 工具失敗'), 'error');
@@ -324,6 +348,12 @@ export default function AiTools() {
           </ul>
         </Alert>
       )}
+      {followUps.map(({ key, title, followUp }) => (
+        <Alert key={key} severity="warning" role="note" className={styles.attention} onClose={() => dismissFollowUp(key)}>
+          <strong className={styles.attentionTitle}>{title}</strong>
+          {followUp}
+        </Alert>
+      ))}
       <div className={styles.toolbar}>
         <div className={styles.filterTabs} role="group" aria-label="工具分類">
           {CATEGORY_FILTERS.map((filter) => {
@@ -413,6 +443,7 @@ export default function AiTools() {
               </Button>
             )}
           >
+            {discovery && <McpToolChanges result={discovery} onClose={() => setDiscovery(null)} />}
             {renderSectionBody({
               items: catalog.mcp,
               failed: loadState.failed.mcp,
@@ -429,7 +460,10 @@ export default function AiTools() {
                   onToggle={handleToggleMcpServer}
                   onDiscover={() => handleDiscoverMcpServer(server.id)}
                   onEdit={() => setDialog({ type: 'mcpForm', server })}
+                  authorization={authorization?.serverId === server.id ? authorization : null}
                   onStartOAuth={() => handleStartOAuth(server)}
+                  onOpenAuthorization={handleOpenAuthorization}
+                  onCancelAuthorization={() => setAuthorization(null)}
                   onRevokeOAuth={() => handleRevokeOAuth(server)}
                   onTestTool={(tool) => setDialog({ type: 'mcpTest', server, tool })}
                   onDelete={() => setPendingDelete({ type: 'server', item: server })}

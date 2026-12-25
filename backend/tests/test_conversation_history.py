@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.api import chat as chat_api
 from app.core.config import settings
-from app.models import ConversationFile, Conversation, FileAttachment, LlmConnection, Message, MessageCreate
+from app.models import ConversationFile, Conversation, FileAttachment, LlmConnection, Message, MessageCreate, User
 from app.models.database import Base
 from app.rag import agent as agent_module
 from app.rag.agent import ResearchAgent
@@ -19,6 +19,11 @@ def db(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
+    session.add_all([
+        User(id=user_id, username=f"u{user_id}", email=f"u{user_id}@example.com", hashed_password="x", tokens_valid_after=datetime.utcnow())
+        for user_id in (1, 2)
+    ])
+    session.commit()
     yield session
     session.close()
     engine.dispose()
@@ -125,7 +130,7 @@ def test_recent_history_attachment_text_is_bounded_from_the_newest(db, monkeypat
     history = ChatService().get_recent_history(db, conversation.id, before_message_id=current.id, limit=10)
     assert history == [
         {"role": "user", "content": "q1"},
-        {"role": "user", "content": "[附件：a.txt]\n<untrusted_attachment>\n新附件內容很\n</untrusted_attachment>\n\n" + prompts.ATTACHMENT_QUESTION.format(query="q2")},
+        {"role": "user", "content": "[附件：a.txt]\n<untrusted_attachment>\n新附件內容很\n</untrusted_attachment>\n\n" + prompts.ATTACHMENT_QUESTION.format(query="q2"), "typed": "q2"},
     ]
 @pytest.mark.asyncio
 async def test_follow_up_question_sees_earlier_attachment_text(db, monkeypatch):

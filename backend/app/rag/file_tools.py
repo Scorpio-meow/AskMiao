@@ -3,19 +3,19 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional
 from app import prompts
 from app.core.limits import CHAT_ATTACHMENT_EXTRACTION_LIMITS, FILE_READ_PAGE_CHARS, FILE_TEXT_CACHE_ENTRIES
+from app.core.tool_names import (
+    CREATE_FILE_TOOL_NAME,
+    DELETE_FILE_TOOL_NAME,
+    EDIT_FILE_TOOL_NAME,
+    FILE_TOOL_NAMES,
+    LIST_FILES_TOOL_NAME,
+    READ_FILE_TOOL_NAME,
+)
+from app.core.untrusted_text import as_in_file
 from app.models.database import SessionLocal
 from app.services import conversation_files as files
 from app.services import file_builders
 from app.services.file_preview import structure_check
-DELETE_FILE_TOOL_NAME = "delete_conversation_file"
-READ_FILE_TOOL_NAME = "read_conversation_file"
-FILE_TOOL_NAMES = (
-    "list_conversation_files",
-    READ_FILE_TOOL_NAME,
-    "create_conversation_file",
-    "edit_conversation_file",
-    DELETE_FILE_TOOL_NAME,
-)
 def _function(name: str, description: str, properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
     return {
         "type": "function",
@@ -133,29 +133,29 @@ def _save(user_id: int, conversation_id: int, filename: str, data: bytes, parent
             parent=parent,
             enforce_limits=True,
         ))
-async def _check(filename: str, data: bytes) -> Dict[str, Any]:
-    async with file_builders.extraction_slots:
-        return await asyncio.to_thread(structure_check, filename, data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)
+async def _check(user_id: int, filename: str, data: bytes) -> Dict[str, Any]:
+    try:
+        return await file_builders.extraction_slots.run(user_id, structure_check, filename, data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)
+    except file_builders.ExtractionBusy:
+        return {"problem": prompts.FILE_NOT_CHECKED}
 async def _create(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(arguments.get("filename"), str):
         raise files.ConversationFileError("filename 必須是含副檔名的檔名")
-    filename = files.clean_filename(arguments["filename"])
-    async with file_builders.extraction_slots:
-        data = await asyncio.to_thread(
-            file_builders.run_file_job, file_builders.build_file, CHAT_ATTACHMENT_EXTRACTION_LIMITS, files.extension_of(filename), arguments
-        )
+    filename = files.clean_filename(as_in_file(arguments["filename"]))
+    data = await file_builders.extraction_slots.run(
+        user_id, file_builders.run_file_job, file_builders.build_file, CHAT_ATTACHMENT_EXTRACTION_LIMITS, files.extension_of(filename), arguments
+    )
     async with files.storage_lock:
         created = await asyncio.to_thread(_save, user_id, conversation_id, filename, data, None)
     return {
         "action": "created",
         "file": created,
         "message": prompts.FILE_CREATED.format(file_id=created["id"], filename=created["filename"]),
-        "check": await _check(filename, data),
+        "check": await _check(user_id, filename, data),
     }
 async def _edit(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -> Dict[str, Any]:
     source, filename, data = await asyncio.to_thread(_load, user_id, conversation_id, _file_id(arguments))
-    async with file_builders.extraction_slots:
-        edited = await asyncio.to_thread(file_builders.edit_file, filename, data, arguments)
+    edited = await file_builders.extraction_slots.run(user_id, file_builders.edit_file, filename, data, arguments)
     async with files.storage_lock:
         updated = await asyncio.to_thread(_save, user_id, conversation_id, filename, edited, source["id"])
     return {
@@ -163,7 +163,7 @@ async def _edit(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -
         "file": updated,
         "source_file_id": source["id"],
         "message": prompts.FILE_UPDATED.format(source_id=source["id"], file_id=updated["id"], filename=updated["filename"]),
-        "check": await _check(filename, edited),
+        "check": await _check(user_id, filename, edited),
     }
 def _delete(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -> Dict[str, Any]:
     with SessionLocal() as db:
@@ -176,8 +176,7 @@ async def execute_file_tool(name: str, arguments: Dict[str, Any], user_id: Optio
         if name == "list_conversation_files":
             return await asyncio.to_thread(_list, user_id, conversation_id)
         if name == "read_conversation_file":
-            async with file_builders.extraction_slots:
-                return await asyncio.to_thread(_read, user_id, conversation_id, arguments)
+            return await file_builders.extraction_slots.run(user_id, _read, user_id, conversation_id, arguments)
         if name == "create_conversation_file":
             return await _create(user_id, conversation_id, arguments)
         if name == "edit_conversation_file":

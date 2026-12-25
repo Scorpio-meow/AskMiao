@@ -3,24 +3,14 @@ import sys
 import argparse
 from pathlib import Path
 import logging
-from docx import Document as DocxDocument
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS
+from app.services.document_processor import DocumentProcessor
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 def convert_docx_to_txt(src_path: Path, dst_path: Path) -> None:
     try:
-        doc = DocxDocument(str(src_path))
-        parts = []
-        for p in doc.paragraphs:
-            if p.text and p.text.strip():
-                parts.append(p.text.strip())
-        for table in doc.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
-                if cells:
-                    parts.append(" | ".join(cells))
-        if not parts:
-            logger.warning(f"{src_path} 無可轉換的文字內容，仍會建立空的 txt 檔案。")
-        txt_content = "\n".join(parts)
+        txt_content = DocumentProcessor.extract_document(str(src_path), "", ADMIN_UPLOAD_EXTRACTION_LIMITS, None).text
         dst_path.parent.mkdir(parents=True, exist_ok=True)
         with open(dst_path, "w", encoding="utf-8") as f:
             f.write(txt_content)

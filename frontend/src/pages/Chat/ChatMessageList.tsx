@@ -1,6 +1,7 @@
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChatMessageListProps } from './types';
 import ChatMessageItem from './ChatMessageItem';
+import { MarkdownResizeContext } from './MarkdownContent';
 import { approvalHeadline, completionAnnouncement, messageKey } from './chatFormat';
 import { Button, Spinner, Icon } from '../../components/ui';
 import markUrl from '../../assets/brand/askmiao-mark.png';
@@ -85,6 +86,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     setAnnouncedApprovalId(pendingApprovalId);
     if (pendingApproval) {
       setAnnouncement(approvalHeadline(pendingApproval));
+    } else if (streamingHere) {
+      setAnnouncement('');
     }
   }
   if (announcedQuestionId !== pendingQuestionId) {
@@ -104,6 +107,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;
     setShowJumpButton(!nearBottom);
   }, []);
+  const keepAtBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (previousScrollHeightRef.current - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX) el.scrollTop = el.scrollHeight;
+    previousScrollHeightRef.current = el.scrollHeight;
+    updateJumpButton();
+  }, [updateJumpButton]);
   const handleLoadMore = () => {
     const el = scrollRef.current;
     if (el) {
@@ -203,27 +213,29 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </div>
             </div>
           ) : (
-            messages.map((msg, index) => {
-              const thinkId = msg.client_key ?? msg.id ?? index;
-              return (
-                <ChatMessageItem
-                  key={`${msg.is_user ? 'user' : 'assistant'}-${messageKey(msg, index)}`}
-                  message={msg}
-                  thinkId={thinkId}
-                  isStreaming={streamingKey !== null && msg.client_key === streamingKey}
-                  entering={streamingIndex !== -1 && (index === streamingIndex || index === streamingIndex - 1)}
-                  isThinkingOpen={Boolean(thinkOpenArr[thinkId])}
-                  deferRendering={index < deferBefore}
-                  onToggleThinking={onToggleThinking}
-                  onCopyMessage={onCopyMessage}
-                  onRetry={!busy && !msg.is_user && (msg.id === undefined || index === messages.length - 1) ? onRetry : undefined}
-                  deletedFileIds={deletedFileIds}
-                  onDownloadFile={onDownloadFile}
-                  onDeleteFile={onDeleteFile}
-                  onPreviewFile={onPreviewFile}
-                />
-              );
-            })
+            <MarkdownResizeContext.Provider value={keepAtBottom}>
+              {messages.map((msg, index) => {
+                const thinkId = msg.client_key ?? msg.id ?? index;
+                return (
+                  <ChatMessageItem
+                    key={`${msg.is_user ? 'user' : 'assistant'}-${messageKey(msg, index)}`}
+                    message={msg}
+                    thinkId={thinkId}
+                    isStreaming={streamingKey !== null && msg.client_key === streamingKey}
+                    entering={streamingIndex !== -1 && (index === streamingIndex || index === streamingIndex - 1)}
+                    isThinkingOpen={Boolean(thinkOpenArr[thinkId])}
+                    deferRendering={index < deferBefore}
+                    onToggleThinking={onToggleThinking}
+                    onCopyMessage={onCopyMessage}
+                    onRetry={!busy && !msg.is_user && (msg.id === undefined || index === messages.length - 1) ? onRetry : undefined}
+                    deletedFileIds={deletedFileIds}
+                    onDownloadFile={onDownloadFile}
+                    onDeleteFile={onDeleteFile}
+                    onPreviewFile={onPreviewFile}
+                  />
+                );
+              })}
+            </MarkdownResizeContext.Provider>
           )}
           {unanswered && (
             <div className={styles.unansweredNote} role="status">

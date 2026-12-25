@@ -352,8 +352,11 @@
 
 .pagePlaceholder {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
   width: min(100%, 640px);
   aspect-ratio: 1 / 1.414;
   border: 1px dashed var(--border-strong);
@@ -361,6 +364,7 @@
   background-color: var(--skeleton-base);
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
+  text-align: center;
 }
 
 .pageNumber {

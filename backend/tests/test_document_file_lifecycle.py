@@ -1,26 +1,34 @@
+import asyncio
+import contextlib
 import dataclasses
 import importlib.util
 import io
 import json
+import logging
+import threading
 import time
 from pathlib import Path
 import pymupdf
 import pytest
 from docx import Document as DocxDocument
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import event
 from starlette.datastructures import Headers, UploadFile
 from app.api import admin as admin_api
 from app.api import documents as documents_api
+from app.core import lifespan as lifespan_module
 from app.core.config import settings
 from app.core.domain_profile import domain_profile
 from app.models import Document as DbDocument, RagChunk
 from app.rag import tools as tools_module
 from app.rag.indices import bm25_store as bm25_store_module
+from app.rag.types import Document
 from app.services import document_removal
 from app.services.pdf_service import PDFService
 from test_rag_index_consistency import (
     LEAVE,
     OVERTIME,
+    add_db_document,
     add_indexed_document,
     assert_indices_match_database,
     bm25_sources,
@@ -121,6 +129,91 @@ async def test_delete_endpoint_fails_when_index_removal_fails(served_rag, make_r
     served_rag.bm25_store.bm25_searcher.close()
     assert_indices_match_database(make_rag(), session_factory)
 @pytest.mark.asyncio
+async def test_delete_does_not_depend_on_another_database_connection_after_the_commit(
+    served_rag, session_factory, upload_dir, monkeypatch
+):
+    add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
+    add_indexed_document(served_rag, session_factory, 2, "leave.txt", LEAVE)
+    def no_connection():
+        raise TimeoutError("connection pool is full")
+    with monkeypatch.context() as patched, session_factory() as db:
+        patched.setattr(served_rag.chunk_store, "session_factory", no_connection)
+        await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert [doc.metadata["source"] for doc in served_rag.documents] == ["leave.txt"]
+    assert bm25_sources(served_rag, "approval") == []
+    assert_indices_match_database(served_rag, session_factory)
+@pytest.mark.asyncio
+async def test_delete_that_cannot_commit_keeps_the_document_and_can_be_repeated(
+    served_rag, session_factory, upload_dir, monkeypatch
+):
+    (upload_dir / "overtime.txt").write_text(OVERTIME, encoding="utf-8")
+    add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
+    def failed_commit():
+        raise OSError("database connection lost")
+    with session_factory() as db:
+        monkeypatch.setattr(db, "commit", failed_commit)
+        with pytest.raises(OSError, match="database connection lost"):
+            await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert stored_documents(session_factory) == [(1, "overtime.txt", False)]
+    assert bm25_sources(served_rag, "approval") == ["overtime.txt"]
+    assert (upload_dir / "overtime.txt").exists()
+    assert_indices_match_database(served_rag, session_factory)
+    with session_factory() as db:
+        await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert stored_documents(session_factory) == [] and list(upload_dir.iterdir()) == []
+    assert_indices_match_database(served_rag, session_factory)
+@pytest.mark.asyncio
+async def test_delete_waits_for_the_database_outside_the_event_loop(served_rag, session_factory, upload_dir):
+    add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
+    threads = {}
+    with session_factory() as db:
+        @event.listens_for(db.get_bind(), "before_cursor_execute")
+        def record_thread(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("DELETE"):
+                threads[statement.split()[2]] = threading.current_thread()
+        await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert set(threads) == {"rag_chunks", "documents"}
+    assert threading.main_thread() not in threads.values()
+@pytest.mark.asyncio
+async def test_document_deleted_while_it_is_being_indexed_leaves_no_chunks(served_rag, session_factory, upload_dir, monkeypatch):
+    add_db_document(session_factory, 1, "overtime.txt", OVERTIME)
+    add_db_document(session_factory, 2, "leave.txt", LEAVE)
+    insert = served_rag.chunk_store.insert
+    removals = []
+    def insert_after_removal(session, chunks):
+        if not removals:
+            def remove():
+                with session_factory() as db:
+                    asyncio.run(documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"}))
+            removals.append(threading.Thread(target=remove))
+            removals[0].start()
+            while removals[0].is_alive() and (1, "overtime.txt", False) in stored_documents(session_factory):
+                time.sleep(0.01)
+        return insert(session, chunks)
+    monkeypatch.setattr(served_rag.chunk_store, "insert", insert_after_removal)
+    added = await asyncio.to_thread(served_rag.add_documents, [
+        Document(page_content=text, metadata={"source": filename, "document_id": document_id})
+        for document_id, filename, text in ((1, "overtime.txt", OVERTIME), (2, "leave.txt", LEAVE))
+    ])
+    await asyncio.to_thread(removals[0].join)
+    with session_factory() as session:
+        assert [row.document_id for row in session.query(RagChunk)] == [2] * added
+    assert {doc.metadata["source"] for doc in served_rag.documents} == {"leave.txt"}
+    assert_indices_match_database(served_rag, session_factory)
+@pytest.mark.asyncio
+async def test_deleted_document_is_not_searchable_when_the_vector_index_fails(
+    served_rag, session_factory, upload_dir, monkeypatch
+):
+    add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
+    add_indexed_document(served_rag, session_factory, 2, "leave.txt", LEAVE)
+    def broken_index(ids):
+        raise RuntimeError("vector index failed")
+    with monkeypatch.context() as patched, session_factory() as db:
+        patched.setattr(served_rag.vector_store.index, "remove_ids", broken_index)
+        with pytest.raises(RuntimeError, match="vector index failed"):
+            await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert {r.document.metadata["source"] for r in served_rag.smart_search(OVERTIME)} == {"leave.txt"}
+@pytest.mark.asyncio
 async def test_startup_indexes_documents_left_unprocessed_by_a_crashed_upload(
     served_rag, session_factory, upload_dir, monkeypatch
 ):
@@ -135,7 +228,7 @@ async def test_startup_indexes_documents_left_unprocessed_by_a_crashed_upload(
         ])
         session.commit()
     with session_factory() as db:
-        await documents_api.index_unprocessed_documents(db)
+        await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
     assert stored_documents(session_factory) == [(1, "overtime.txt", True), (2, "leave.txt", True), (3, "posts.json", True)]
     assert bm25_sources(served_rag, "approval") == ["overtime.txt"]
     assert bm25_sources(served_rag, "seniority") == []
@@ -144,6 +237,193 @@ async def test_startup_indexes_documents_left_unprocessed_by_a_crashed_upload(
     )
     assert records == [(1, "停車規定"), (2, "門禁規定")]
     assert_indices_match_database(served_rag, session_factory)
+@pytest.mark.asyncio
+async def test_startup_gives_up_on_a_document_that_keeps_stopping_the_service(
+    served_rag, session_factory, upload_dir, monkeypatch, caplog
+):
+    class ServiceStopped(BaseException):
+        pass
+    tried = []
+    async def stopping(doc, missing_source_files, ocr):
+        tried.append(doc.id)
+        raise ServiceStopped()
+    real_extraction = documents_api.reextract_or_stored
+    with session_factory() as session:
+        session.add(DbDocument(id=1, filename="overtime.txt", content=OVERTIME, file_type="text/plain", is_processed=False))
+        session.commit()
+    monkeypatch.setattr(documents_api, "reextract_or_stored", stopping)
+    for _ in range(documents_api.MAX_STARTUP_INDEX_ATTEMPTS):
+        with session_factory() as db, pytest.raises(ServiceStopped):
+            await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+    with session_factory() as session:
+        session.add(DbDocument(id=2, filename="leave.txt", content=LEAVE, file_type="text/plain", is_processed=False))
+        session.commit()
+    monkeypatch.setattr(documents_api, "reextract_or_stored", real_extraction)
+    with session_factory() as db, caplog.at_level(logging.ERROR, logger=documents_api.__name__):
+        await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+    [given_up] = [record.getMessage() for record in caplog.records if record.name == documents_api.__name__]
+    assert "overtime.txt" in given_up and "重建索引" in given_up
+    assert tried == [1] * documents_api.MAX_STARTUP_INDEX_ATTEMPTS
+    assert stored_documents(session_factory) == [(1, "overtime.txt", False), (2, "leave.txt", True)]
+@pytest.mark.asyncio
+async def test_startup_gives_up_when_the_service_stops_after_the_chunks_are_stored(make_rag, session_factory, upload_dir, monkeypatch):
+    class ServiceStopped(BaseException):
+        pass
+    embedded = []
+    def restarted():
+        with session_factory() as db:
+            documents_api.remove_unfinished_chunks(db)
+        rag = make_rag()
+        embed = rag.vector_store.embed
+        monkeypatch.setattr(rag.vector_store, "embed", lambda texts: embedded.append(len(texts)) or embed(texts))
+        monkeypatch.setattr(documents_api, "get_rag_system", lambda: rag)
+        return rag
+    def stop():
+        raise ServiceStopped()
+    rag = restarted()
+    add_indexed_document(rag, session_factory, 2, "leave.txt", LEAVE)
+    with session_factory() as session:
+        session.get(DbDocument, 2).is_processed = True
+        session.commit()
+    add_db_document(session_factory, 1, "overtime.txt", OVERTIME)
+    for _ in range(documents_api.MAX_STARTUP_INDEX_ATTEMPTS):
+        rag = restarted()
+        assert [doc.metadata["source"] for doc in rag.documents] == ["leave.txt"]
+        monkeypatch.setattr(rag.vector_store, "save_indices", stop)
+        with session_factory() as db, pytest.raises(ServiceStopped):
+            await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+        with session_factory() as session:
+            assert session.query(RagChunk).filter(RagChunk.document_id == 1).count() == 1
+    rag = restarted()
+    embedded.clear()
+    with session_factory() as db:
+        await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+    assert embedded == []
+    assert_indices_match_database(rag, session_factory)
+    assert stored_documents(session_factory) == [(1, "overtime.txt", False), (2, "leave.txt", True)]
+@pytest.mark.asyncio
+async def test_a_document_is_marked_unfinished_while_it_is_being_rebuilt(served_rag, session_factory, upload_dir, offline_summary, monkeypatch):
+    add_indexed_document(served_rag, session_factory, 1, "overtime.txt", OVERTIME)
+    seen = []
+    index_documents = served_rag.add_documents
+    monkeypatch.setattr(served_rag, "add_documents", lambda docs: seen.append(stored_documents(session_factory)) or index_documents(docs))
+    with session_factory() as db:
+        db.get(DbDocument, 1).is_processed = True
+        db.commit()
+        await documents_api.rebuild_index(request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert seen == [[(1, "overtime.txt", False)]]
+    assert stored_documents(session_factory) == [(1, "overtime.txt", True)]
+@pytest.mark.asyncio
+async def test_a_document_deleted_during_a_rebuild_does_not_stop_the_others(served_rag, session_factory, upload_dir, offline_summary, monkeypatch):
+    for document_id in (1, 2, 3, 4):
+        add_indexed_document(served_rag, session_factory, document_id, f"{document_id}.txt", OVERTIME)
+    index_documents = served_rag.add_documents
+    rebuilt = []
+    def delete_while_indexing(docs):
+        rebuilt.append(docs[0].metadata["document_id"])
+        if rebuilt == [1]:
+            with session_factory() as session:
+                session.query(DbDocument).filter(DbDocument.id.in_([1, 3])).delete()
+                session.commit()
+        return index_documents(docs)
+    monkeypatch.setattr(served_rag, "add_documents", delete_while_indexing)
+    with session_factory() as db:
+        result = await documents_api.rebuild_index(request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+    assert rebuilt == [1, 2, 4]
+    assert (result["document_count"], result["failed_documents"]) == (2, [])
+    assert stored_documents(session_factory) == [(2, "2.txt", True), (4, "4.txt", True)]
+def index_attempts(session_factory, document_id):
+    with session_factory() as session:
+        return session.get(DbDocument, document_id).index_attempts or 0
+@pytest.fixture
+def service(served_rag, session_factory, monkeypatch):
+    async def nothing(*args):
+        return None
+    monkeypatch.setattr(documents_api, "_rebuild_lock", asyncio.Lock())
+    monkeypatch.setattr(lifespan_module, "SessionLocal", session_factory)
+    monkeypatch.setattr(lifespan_module, "create_tables", nothing)
+    monkeypatch.setattr(lifespan_module, "cleanup_staging_directories", lambda: None)
+    monkeypatch.setattr(lifespan_module, "get_rag_system", lambda: served_rag)
+    monkeypatch.setattr(lifespan_module, "watch_missing_uploads", nothing)
+    @contextlib.asynccontextmanager
+    async def running():
+        running_service = lifespan_module.lifespan(FastAPI())
+        await asyncio.wait_for(running_service.__aenter__(), 10)
+        try:
+            yield
+        finally:
+            await asyncio.wait_for(running_service.__aexit__(None, None, None), 10)
+    return running
+@pytest.mark.asyncio
+async def test_the_service_starts_before_unfinished_documents_are_indexed_and_a_normal_stop_is_not_counted(
+    service, session_factory, upload_dir, monkeypatch
+):
+    add_db_document(session_factory, 1, "overtime.txt", OVERTIME)
+    real_extraction = documents_api.reextract_or_stored
+    tried = []
+    async def slow(doc, missing_source_files, ocr):
+        tried.append(doc.id)
+        await asyncio.Event().wait()
+    monkeypatch.setattr(documents_api, "reextract_or_stored", slow)
+    async def until(condition):
+        async with asyncio.timeout(10):
+            while not condition():
+                await asyncio.sleep(0.01)
+    for start in range(1, documents_api.MAX_STARTUP_INDEX_ATTEMPTS + 2):
+        async with service():
+            await until(lambda: len(tried) == start)
+            assert index_attempts(session_factory, 1) == 1
+            with session_factory() as db, pytest.raises(HTTPException) as refused:
+                await documents_api.rebuild_index(request=None, db=db, current_user={"user_id": 1, "username": "admin"})
+            assert refused.value.status_code == 409
+        assert index_attempts(session_factory, 1) == 0
+    monkeypatch.setattr(documents_api, "reextract_or_stored", real_extraction)
+    async with service():
+        await until(lambda: stored_documents(session_factory) == [(1, "overtime.txt", True)])
+@pytest.mark.asyncio
+async def test_unfinished_documents_that_were_deleted_or_rebuilt_meanwhile_are_left_alone(
+    served_rag, session_factory, upload_dir, monkeypatch, caplog
+):
+    monkeypatch.setattr(documents_api, "_rebuild_lock", asyncio.Lock())
+    for document_id in (1, 2, 3, 4):
+        add_db_document(session_factory, document_id, f"{document_id}.txt", OVERTIME)
+    index_documents = served_rag.add_documents
+    indexed = []
+    def delete_while_indexing(docs):
+        indexed.append(docs[0].metadata["document_id"])
+        if indexed == [1]:
+            with session_factory() as session:
+                session.query(DbDocument).filter(DbDocument.id.in_([1, 3])).delete()
+                session.commit()
+        return index_documents(docs)
+    monkeypatch.setattr(served_rag, "add_documents", delete_while_indexing)
+    with session_factory() as db:
+        async with documents_api._rebuild_lock:
+            indexing = asyncio.create_task(documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db)))
+            await asyncio.sleep(0)
+            with session_factory() as session:
+                session.get(DbDocument, 2).is_processed = True
+                session.commit()
+        await indexing
+    assert indexed == [1, 4]
+    assert stored_documents(session_factory) == [(2, "2.txt", True), (4, "4.txt", True)]
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+@pytest.mark.asyncio
+async def test_startup_keeps_retrying_after_an_ordinary_indexing_error(served_rag, session_factory, upload_dir, monkeypatch):
+    async def failing(doc, missing_source_files, ocr):
+        raise RuntimeError("模型暫時無法使用")
+    real_extraction = documents_api.reextract_or_stored
+    with session_factory() as session:
+        session.add(DbDocument(id=1, filename="overtime.txt", content=OVERTIME, file_type="text/plain", is_processed=False))
+        session.commit()
+    monkeypatch.setattr(documents_api, "reextract_or_stored", failing)
+    for _ in range(documents_api.MAX_STARTUP_INDEX_ATTEMPTS + 1):
+        with session_factory() as db:
+            await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+    monkeypatch.setattr(documents_api, "reextract_or_stored", real_extraction)
+    with session_factory() as db:
+        await documents_api.index_unprocessed_documents(db, documents_api.remove_unfinished_chunks(db))
+    assert stored_documents(session_factory) == [(1, "overtime.txt", True)]
 @pytest.mark.asyncio
 async def test_upload_failure_after_commit_removes_row_chunks_and_upload_file(
     served_rag, session_factory, upload_dir, offline_summary, monkeypatch

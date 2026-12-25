@@ -1,5 +1,7 @@
+import asyncio
 import ipaddress
 import json
+import time
 from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
@@ -135,7 +137,6 @@ class LegacyStream(httpx.AsyncByteStream):
         self.posts.put_nowait(None)
 @pytest.mark.anyio
 async def test_falls_back_to_legacy_sse_transport(upstream):
-    import asyncio
     posts = asyncio.Queue()
     def handler(request):
         if request.method == "GET":
@@ -166,3 +167,126 @@ async def test_legacy_endpoint_on_other_origin_is_rejected(upstream):
     upstream["handler"] = handler
     with pytest.raises(RuntimeError, match="其他來源"):
         await McpManager.discover_server_tools({"transport_type": "sse", "url": URL, "timeout": 5})
+class UnreadBody(httpx.AsyncByteStream):
+    def __init__(self):
+        self.chunks_read = 0
+        self.closed = False
+    async def __aiter__(self):
+        for _ in range(100):
+            self.chunks_read += 1
+            yield b"x" * 1024
+    async def aclose(self):
+        self.closed = True
+@pytest.mark.anyio
+async def test_closing_a_session_does_not_read_the_reply(upstream):
+    body = UnreadBody()
+    served = streamable_server(pages=1)
+    upstream["handler"] = lambda request: (
+        httpx.Response(200, stream=body, request=request) if request.method == "DELETE" else served(request)
+    )
+    result = await McpManager.execute_mcp_tool({"transport_type": "http", "url": URL, "timeout": 5}, "tool_0", {})
+    assert result["is_success"] is True
+    assert upstream["sent"][-1].method == "DELETE"
+    assert (body.chunks_read, body.closed) == (0, True)
+def whole_buffer_events(chunks):
+    events = []
+    buffer = b""
+    for chunk in chunks:
+        *raw_events, buffer = (buffer + chunk).replace(b"\r\n", b"\n").split(b"\n\n")
+        for raw in raw_events:
+            name = "message"
+            data_lines = []
+            for line in raw.decode("utf-8", errors="replace").split("\n"):
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].removeprefix(" "))
+            if data_lines:
+                events.append((name, "\n".join(data_lines)))
+    return events
+SSE_SAMPLES = (
+    b"event: endpoint\ndata: /messages?session=1\n\n",
+    'event: message\r\ndata: {"id": 1, "文字": "內容"}\r\n\r\ndata: a\ndata:  b\n\n'.encode(),
+    b": comment\n\nid: 5\ndata: x\r\n\ndata: y\n\r\n\n\n\ndata: z\n\r\n",
+    b"\r\n\r\ndata: only\r\n\r\ndata: unfinished",
+)
+@pytest.mark.parametrize("body", SSE_SAMPLES)
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 1000])
+def test_sse_events_do_not_depend_on_the_chunks(body, size):
+    reader = mcp_service.SseReader()
+    chunks = [body[i:i + size] for i in range(0, len(body), size)] + [b"\n\n"]
+    assert [event for chunk in chunks for event in reader.feed(chunk)] == whole_buffer_events(chunks) == whole_buffer_events([body, b"\n\n"])
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+async def turns_of_other_work(work):
+    turns = 0
+    async def other_work():
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+    other = asyncio.create_task(other_work())
+    await work
+    other.cancel()
+    return turns
+@pytest.mark.anyio
+@pytest.mark.parametrize("empty_event", [b"data:\n\n", b":\n\n"])
+@pytest.mark.parametrize("transport", ["streamable", "legacy"])
+async def test_streams_of_tiny_events_let_other_work_run(upstream, transport, empty_event):
+    async def turns(chunks):
+        last = b"event: endpoint\ndata: /messages\n\n" if transport == "legacy" else b'data: {"jsonrpc": "2.0", "id": 1, "result": {}}\n\n'
+        upstream["handler"] = lambda request: httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Chunks([empty_event * 500] * chunks + [last]), request=request
+        )
+        if transport == "streamable":
+            return await turns_of_other_work(McpHttpClient(url=URL).request("ping"))
+        client = mcp_service.McpLegacySseClient(url=URL)
+        try:
+            return await turns_of_other_work(client.start())
+        finally:
+            await client.close()
+    assert await turns(20) >= await turns(1) + 19
+@pytest.mark.anyio
+async def test_discovery_counts_the_skipped_tools(upstream):
+    serve = streamable_server(pages=1)
+    def handler(request):
+        body = json.loads(request.content) if request.method == "POST" else {}
+        if body.get("method") != "tools/list":
+            return serve(request)
+        result = {"tools": [{"name": "kept"}, {"name": "kept"}, {"name": "不合規則"}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}, request=request)
+    upstream["handler"] = handler
+    tools, _, catalog = await McpManager.discover_server_tools({"transport_type": "http", "url": URL, "timeout": 5})
+    assert [t["name"] for t in tools] == ["kept"] and catalog["skipped_tools"] == 2
+@pytest.mark.anyio
+async def test_a_failed_list_is_not_reported_as_empty(upstream):
+    offered = {"tools": {}, "resources": {}, "prompts": {}}
+    def handler(request):
+        if request.method == "DELETE":
+            return httpx.Response(200, request=request)
+        body = json.loads(request.content)
+        if "id" not in body:
+            return httpx.Response(202, request=request)
+        if body["method"] in ("server/discover", "resources/list"):
+            return httpx.Response(500, request=request)
+        if body["method"] == "prompts/list":
+            error = {"code": mcp_service.METHOD_NOT_FOUND_ERROR, "message": "Method not found"}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error}, request=request)
+        result = {"capabilities": offered} if body["method"] == "initialize" else {"tools": []}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}, request=request)
+    upstream["handler"] = handler
+    _, _, catalog = await McpManager.discover_server_tools({"transport_type": "http", "url": URL, "timeout": 5})
+    assert catalog["resources"] is None and catalog["prompts"] == []
+def test_unfinished_sse_events_are_scanned_once():
+    def seconds(size):
+        reader = mcp_service.SseReader()
+        started = time.perf_counter()
+        for _ in range(size):
+            assert reader.feed(b"x") == []
+        return time.perf_counter() - started
+    small, large = (min(seconds(size) for _ in range(3)) for size in (25_000, 100_000))
+    assert large < small * 10

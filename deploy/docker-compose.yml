@@ -1,8 +1,15 @@
 name: askmiao
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
 services:
   postgres:
     image: postgres:17.12
+    command: [ "postgres", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse" ]
     restart: unless-stopped
+    logging: *logging
     security_opt:
       - no-new-privileges:true
     environment:
@@ -29,6 +36,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     restart: unless-stopped
+    logging: *logging
     mem_limit: ${BACKEND_MEMORY_LIMIT:?BACKEND_MEMORY_LIMIT is required}
     security_opt:
       - no-new-privileges:true
@@ -61,6 +69,7 @@ services:
   searxng:
     image: searxng/searxng:2026.12.3-44427d4a8
     restart: unless-stopped
+    logging: *logging
     security_opt:
       - no-new-privileges:true
     environment:
@@ -75,8 +84,11 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
     restart: unless-stopped
+    logging: *logging
     security_opt:
       - no-new-privileges:true
+    environment:
+      FRONT_PROXY_IP: ${FRONT_PROXY_IP?FRONT_PROXY_IP is required, leave it empty when no reverse proxy is in front}
     depends_on:
       backend:
         condition: service_healthy

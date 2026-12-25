@@ -7,7 +7,8 @@ import ResearchTraceBlock from './ResearchTraceBlock';
 import PlanChecklist from './PlanChecklist';
 import ToolApprovalCard from './ToolApprovalCard';
 import QuestionCard from './QuestionCard';
-import MarkdownContent from './MarkdownContent';
+import ErrorBoundary from '../../components/ErrorBoundary';
+import MarkdownContent, { PlainAnswer } from './MarkdownContent';
 import ConversationFileCard from './ConversationFileCard';
 import { describeAttachmentType, formatMessageTime, isImageAttachment, splitThinkContent } from './chatFormat';
 import { Tooltip, IconButton, Icon, Button, useModalDialog } from '../../components/ui';
@@ -157,7 +158,9 @@ const ChatMessageItemView: React.FC<ChatMessageItemProps> = ({
               <ThinkBlock thinkContent={thinkContent} isOpen={isThinkingOpen} onToggle={() => onToggleThinking(thinkId)} />
             )}
             {hasText && (
-              <MarkdownContent content={mainContent} citations={message.sources_detail} streaming={isLive} />
+              <ErrorBoundary fallback={<PlainAnswer content={mainContent} />}>
+                <MarkdownContent content={mainContent} citations={message.sources_detail} streaming={isLive} />
+              </ErrorBoundary>
             )}
             {isWorkingQuietly && (
               <div className={styles.pending} role="status">

@@ -2,6 +2,11 @@ export interface SseMessage {
   event: string;
   data: string;
 }
+const JSON_STRING_OR_NUMBER = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+const keepExactInteger = (token: string): string =>
+  (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token)) ? `"${token}"` : token);
+export const parseSseData = (data: string): unknown =>
+  JSON.parse(/\d{16}/.test(data) ? data.replace(JSON_STRING_OR_NUMBER, keepExactInteger) : data);
 export function createSseParser(onMessage: (message: SseMessage) => void) {
   let buffer = '';
   let eventName = '';

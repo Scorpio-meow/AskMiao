@@ -119,16 +119,20 @@ class HybridContextualRAG:
             return 0
         embeddings = self.vector_store.embed([search_text(chunk) for chunk in chunks])
         with self.vector_store.lock:
-            existing = self.chunk_store.existing_document_ids([chunk.metadata.get("document_id") for chunk in chunks])
-            kept = [index for index, chunk in enumerate(chunks) if chunk.metadata.get("document_id") in existing]
-            if len(kept) != len(chunks):
-                logger.warning(f"略過 {len(chunks) - len(kept)} 個所屬文件已刪除的片段")
-            if not kept:
-                return 0
-            chunks = [chunks[index] for index in kept]
-            embeddings = embeddings[kept]
             with self.chunk_store.session_factory() as session:
-                chunk_ids = self.chunk_store.insert(session, chunks)
+                while True:
+                    existing = self.chunk_store.existing_document_ids(session, [chunk.metadata.get("document_id") for chunk in chunks])
+                    kept = [index for index, chunk in enumerate(chunks) if chunk.metadata.get("document_id") in existing]
+                    if len(kept) != len(chunks):
+                        logger.warning(f"略過 {len(chunks) - len(kept)} 個所屬文件已刪除的片段")
+                    if not kept:
+                        return 0
+                    chunks = [chunks[index] for index in kept]
+                    embeddings = embeddings[kept]
+                    chunk_ids = self.chunk_store.insert(session, chunks)
+                    if self.chunk_store.existing_document_ids(session, existing) == existing:
+                        break
+                    session.rollback()
                 self.vector_store.add(chunk_ids, embeddings, chunks)
                 try:
                     session.commit()
@@ -140,11 +144,14 @@ class HybridContextualRAG:
         return len(chunks)
     def remove_document_by_id(self, document_id: int) -> int:
         with self.vector_store.lock:
+            self.chunk_store.delete_by_document(document_id)
+            return self.remove_document_from_indices(document_id)
+    def remove_document_from_indices(self, document_id: int) -> int:
+        with self.vector_store.lock:
             chunk_ids = [
                 chunk_id for chunk_id, chunk in self.vector_store.chunks.items()
                 if chunk.metadata.get("document_id") == document_id
             ]
-            self.chunk_store.delete_by_document(document_id)
             if chunk_ids:
                 self.vector_store.remove(chunk_ids)
                 self.bm25_store.delete_ids(chunk_ids)

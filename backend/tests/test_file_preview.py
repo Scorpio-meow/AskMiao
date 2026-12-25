@@ -1,18 +1,23 @@
 import asyncio
+import json
+import threading
 from datetime import datetime
 import pymupdf
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 from app.api import chat as chat_api
 from app.api import documents as documents_api
+from app.core.config import settings
 from app.core.jwt_auth import get_current_user_from_token
 from app.core.limits import CHAT_ATTACHMENT_EXTRACTION_LIMITS, FILE_PREVIEW_PAGE_MAX_PIXELS
 from app.core.security import SecurityHeadersMiddleware
 from app.core.user_context import get_current_user_id
+from app.models import Conversation, User
 from app.models import Document as DbDocument
-from app.models import User
-from app.models.database import get_db
+from app.models.database import Base, get_db
 from app.services import conversation_files as files
 from app.services import file_builders, file_preview
 from test_conversation_files import add, session_factory
@@ -91,12 +96,12 @@ def test_recent_files_keep_only_the_newest_entries():
 def test_previews_read_files_only_while_holding_a_parse_slot(client, session_factory, tmp_path, monkeypatch):
     http, _ = client
     held = []
-    slots = asyncio.Semaphore(1)
+    slots = file_builders.ExtractionSlots(1)
     monkeypatch.setattr(chat_api, "extraction_slots", slots)
     monkeypatch.setattr(documents_api, "extraction_slots", slots)
     real_preview_bytes = chat_api._preview_bytes
     real_read_file = documents_api._read_file
-    monkeypatch.setattr(chat_api, "_preview_bytes", lambda file: held.append(slots.locked()) or real_preview_bytes(file))
+    monkeypatch.setattr(chat_api, "_preview_bytes", lambda bind, file: held.append(slots.locked()) or real_preview_bytes(bind, file))
     monkeypatch.setattr(documents_api, "_read_file", lambda path: held.append(slots.locked()) or real_read_file(path))
     pdf_data = file_builders.build_file(".pdf", {"content": MARKDOWN})
     pdf = add(session_factory, "報告.pdf", pdf_data)
@@ -117,6 +122,7 @@ def test_previews_read_files_only_while_holding_a_parse_slot(client, session_fac
     assert held == [True, True, True, True]
 def test_web_pages_open_only_through_a_short_lived_sandboxed_link(client, session_factory, monkeypatch):
     http, current = client
+    monkeypatch.setattr(settings, "COOKIE_SECURE", False)
     page = add(session_factory, "首頁.html", "<h1>首頁</h1><script>1</script>".encode())
     notes = add(session_factory, "筆記.md", b"# x")
     def open_page(run_scripts):
@@ -133,7 +139,7 @@ def test_web_pages_open_only_through_a_short_lived_sandboxed_link(client, sessio
     assert http.get(f"/api/chat/files/{page.id}").headers["x-frame-options"] == "DENY"
     assert http.get(f"/api/chat/files/{notes.id}/view", params={"token": token}).status_code == 403
     assert http.get(f"/api/chat/files/{page.id}/view", params={"token": "forged"}).status_code == 403
-    assert http.get(f"/api/chat/files/{page.id}/view", params={"token": files.view_token(2, page.id, False)}).status_code == 404
+    assert http.get(f"/api/chat/files/{page.id}/view", params={"token": files.view_token(2, page.id, False, http.cookies[chat_api.FILE_VIEWER_COOKIE])}).status_code == 404
     monkeypatch.setattr(files, "FILE_VIEW_TOKEN_SECONDS", -1)
     assert http.get(f"/api/chat/files/{page.id}/view", params={"token": token}).status_code == 403
 def test_web_page_previews_drop_the_tags_that_open_outside_connections():
@@ -196,3 +202,59 @@ def test_created_files_report_their_structure_for_checking():
     assert check("a.pdf", file_builders.build_file(".pdf", {"content": MARKDOWN})) == {"pages": 1}
     assert check("a.md", "第一行\n第二行".encode()) == {"characters": 7, "lines": 2}
     assert check("a.docx", b"not a docx")["problem"]
+def test_a_web_page_link_works_only_in_the_browser_and_frame_it_was_made_for(client, session_factory, monkeypatch):
+    http, _ = client
+    monkeypatch.setattr(settings, "COOKIE_SECURE", False)
+    page = add(session_factory, "首頁.html", b"<h1>x</h1>")
+    created = http.post(f"/api/chat/files/{page.id}/view-token", json={"run_scripts": True})
+    cookie = created.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie and "path=/api/chat/files" in cookie
+    link = {"url": f"/api/chat/files/{page.id}/view", "params": {"token": created.json()["token"]}}
+    assert http.get(**link, headers={"Sec-Fetch-Dest": "iframe"}).status_code == 200
+    assert http.get(**link, headers={"Sec-Fetch-Dest": "document"}).status_code == 403
+    again = http.post(f"/api/chat/files/{page.id}/view-token", json={"run_scripts": False})
+    assert again.status_code == 200 and http.get(**link).status_code == 200
+    other_browser = TestClient(http.app)
+    assert other_browser.get(**link).status_code == 403
+    other_browser.cookies.set("askmiao_file_viewer", "x" * 43)
+    assert other_browser.get(**link).status_code == 403
+@pytest.mark.asyncio
+async def test_waiting_previews_are_limited_per_user_and_hold_no_connection(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'preview.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        db.add_all([Conversation(id=user_id * 10, user_id=user_id, title="對話") for user_id in (1, 2)])
+        db.commit()
+    mine, theirs = add(factory, "a.md", b"# x"), add(factory, "b.md", b"# y", conversation_id=20, user_id=2)
+    arrived = []
+    class CountedSlots(file_builders.ExtractionSlots):
+        async def run(self, user_id, *args):
+            arrived.append(user_id)
+            return await super().run(user_id, *args)
+    async def until_arrived(count):
+        async with asyncio.timeout(20):
+            while len(arrived) < count:
+                await asyncio.sleep(0.01)
+    monkeypatch.setattr(chat_api, "extraction_slots", CountedSlots(1))
+    started, finish = threading.Event(), threading.Event()
+    real_preview = chat_api.preview_json
+    def slow_preview(*args):
+        started.set()
+        finish.wait(60)
+        return real_preview(*args)
+    monkeypatch.setattr(chat_api, "preview_json", slow_preview)
+    waiting = [asyncio.create_task(chat_api.preview_conversation_file(mine.id, db=factory(), user_id=1)) for _ in range(8)]
+    try:
+        await until_arrived(8)
+        assert await asyncio.to_thread(started.wait, 20)
+        with pytest.raises(HTTPException) as raised:
+            await chat_api.preview_conversation_file(mine.id, db=factory(), user_id=1)
+        assert raised.value.status_code == 429
+        other = asyncio.create_task(chat_api.preview_conversation_file(theirs.id, db=factory(), user_id=2))
+        await until_arrived(10)
+        assert engine.pool.checkedout() == 0
+    finally:
+        finish.set()
+    assert [json.loads(preview.body)["type"] for preview in await asyncio.gather(*waiting, other)] == ["markdown"] * 9
+    engine.dispose()

@@ -8,14 +8,16 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 import httpx
-from app.core.ssrf_protection import DnsPool, SSRFSafeTransport
+from app.core.limits import MAX_MCP_AUTH_CHALLENGE_CHARS
+from app.core.security_logging import truncate_log_value
+from app.core.ssrf_protection import DnsPool, SSRFSafeTransport, same_origin
 from app.services.mcp_service import MCP_HTTP_ACCEPT, MCP_PROTOCOL_VERSION, _modern_params
 from app.services.oauth_client import OAuthError, oauth_request, token_from_response
 AUTHORIZATION_STATE_TTL_SECONDS = 600
 MAX_PENDING_AUTHORIZATIONS = 1000
 TOKEN_REFRESH_MARGIN_SECONDS = 60
 PROBE_TIMEOUT_SECONDS = 15.0
-CHALLENGE_PARAM_PATTERN = re.compile(r'([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]+))')
+CHALLENGE_PARAM_PATTERN = re.compile(r'(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]+))')
 LOOPBACK_HOSTNAMES = ("localhost",)
 CLIENT_NAME = "AskMiao"
 CLIENT_GRANT_TYPES = ["authorization_code", "refresh_token"]
@@ -23,6 +25,8 @@ _pending: Dict[str, Dict[str, Any]] = {}
 class OAuthClientRequired(OAuthError):
     pass
 class OAuthIssuerChanged(OAuthError):
+    pass
+class OAuthResourceMismatch(OAuthError):
     pass
 _refresh_locks: Dict[int, asyncio.Lock] = {}
 def _origin(url: httpx.URL) -> str:
@@ -47,9 +51,11 @@ def _require_secure_url(value: Any, label: str) -> str:
         raise OAuthError(f"OAuth 中繼資料的 {label} 必須使用 HTTPS")
     return value
 def bearer_challenge(header: str) -> Dict[str, str]:
+    if len(header) > MAX_MCP_AUTH_CHALLENGE_CHARS:
+        return {}
     return {
         key.lower(): bare or quoted.replace('\\"', '"')
-        for key, quoted, bare in CHALLENGE_PARAM_PATTERN.findall(header or "")
+        for key, quoted, bare in CHALLENGE_PARAM_PATTERN.findall(header)
     }
 async def _probe_challenge(server_url: str, headers: Dict[str, str]) -> Dict[str, str]:
     async with httpx.AsyncClient(
@@ -85,6 +91,16 @@ async def _first_metadata(urls: List[str], issuer: Optional[str] = None) -> Dict
         if status == 200 and data and (issuer is None or data.get("issuer") == issuer):
             return data
     raise OAuthError("找不到 OAuth 授權伺服器的中繼資料" if issuer is None else "找不到 issuer 相符的 OAuth 授權伺服器中繼資料")
+def _covers_server(resource: str, server: httpx.URL) -> bool:
+    try:
+        url = httpx.URL(resource)
+    except httpx.InvalidURL:
+        return False
+    parent = url.path.rstrip("/")
+    return (
+        same_origin(url, server) and not url.fragment and url.query in (b"", server.query)
+        and (server.path == parent or server.path.startswith(f"{parent}/"))
+    )
 async def discover(server_url: str, headers: Dict[str, str]) -> Dict[str, Any]:
     server = httpx.URL(server_url)
     challenge = await _probe_challenge(server_url, headers)
@@ -99,6 +115,10 @@ async def discover(server_url: str, headers: Dict[str, str]) -> Dict[str, Any]:
         scopes = resource.get("scopes_supported")
     except OAuthError:
         issuer, resource_id, scopes = _origin(server), server_url, None
+    if not _covers_server(resource_id, server):
+        raise OAuthResourceMismatch(
+            f"MCP 伺服器的 OAuth 中繼資料屬於另一個資源，已拒絕（resource：{truncate_log_value(resource_id)}）"
+        )
     issuer = _require_secure_url(issuer, "authorization_servers")
     metadata = await _first_metadata(_authorization_server_metadata_urls(issuer), issuer)
     methods = metadata.get("code_challenge_methods_supported")
@@ -143,14 +163,25 @@ async def register_client(registration_endpoint: str, redirect_uri: str) -> Dict
     if status >= 400 or not isinstance(data.get("client_id"), str):
         raise OAuthError(f"OAuth 動態註冊失敗（狀態碼 {status}）")
     return {"client_id": data["client_id"], "client_secret": data.get("client_secret") or "", "redirect_uri": redirect_uri}
+def confirmed_issuer(config: Dict[str, Any]) -> Optional[str]:
+    return (config.get("client_issuer") or None) if config.get("issuer_confirmed") else None
 def prepare_client(stored: Dict[str, Any], discovered: Dict[str, Any], redirect_uri: str, metadata_client_id: str) -> Tuple[Dict[str, Any], bool]:
-    config = {**stored, **discovered, "redirect_uri": redirect_uri}
     issuer = discovered["issuer"]
+    if stored.get("issuer") and stored["issuer"] != issuer:
+        stored = {key: value for key, value in stored.items() if key not in ("granted_scope", "step_up_scopes")}
+    config = {**stored, **discovered, "redirect_uri": redirect_uri}
     source = stored.get("client_source")
     if source == "admin":
-        if stored.get("client_issuer") not in (None, issuer):
-            raise OAuthIssuerChanged("MCP 伺服器的授權伺服器已變更，請在 MCP 伺服器設定中更新 OAuth client_id")
-        return {**config, "client_issuer": issuer}, False
+        if confirmed_issuer(stored) != issuer:
+            found = "、".join(
+                f"{label} {truncate_log_value(discovered[key])}"
+                for label, key in (("發行者", "issuer"), ("授權端點", "authorization_endpoint"), ("權杖端點", "token_endpoint"))
+            )
+            raise OAuthIssuerChanged(
+                f"MCP 伺服器指定的授權伺服器與設定中確認過的不同，或尚未確認（{found}）。"
+                "請先確認它就是核發這組 OAuth client_id 的服務，再把發行者填入 MCP 伺服器設定的 OAuth 授權伺服器欄位"
+            )
+        return config, False
     if can_use_metadata_document(discovered, metadata_client_id):
         return {**config, "client_id": metadata_client_id, "client_secret": "", "client_source": "metadata_document", "client_issuer": issuer}, False
     reusable = (
@@ -181,7 +212,14 @@ def _prune_pending() -> None:
         _pending.pop(state, None)
     while len(_pending) >= MAX_PENDING_AUTHORIZATIONS:
         _pending.pop(next(iter(_pending)))
-def authorization_url(server_id: int, user_id: int, config: Dict[str, Any], redirect_uri: str) -> str:
+def binding(server_url: str, config: Dict[str, Any]) -> Tuple[Any, ...]:
+    return server_url, {key: value for key, value in config.items() if key != "step_up_scopes"}
+def drop_pending(server_id: int) -> None:
+    for state in [s for s, entry in _pending.items() if entry["server_id"] == server_id]:
+        _pending.pop(state, None)
+def authorization_url(
+    server_id: int, bound_to: Tuple[Any, ...], user_id: int, user_sessions_since: Any, config: Dict[str, Any], redirect_uri: str
+) -> str:
     _prune_pending()
     verifier, challenge = _pkce_pair()
     state = secrets.token_urlsafe(32)
@@ -189,6 +227,10 @@ def authorization_url(server_id: int, user_id: int, config: Dict[str, Any], redi
     _pending[state] = {
         "server_id": server_id,
         "user_id": user_id,
+        "user_sessions_since": user_sessions_since,
+        "binding": bound_to,
+        "config": config,
+        "redeeming": False,
         "verifier": verifier,
         "redirect_uri": redirect_uri,
         "issuer": config["issuer"],
@@ -210,10 +252,13 @@ def authorization_url(server_id: int, user_id: int, config: Dict[str, Any], redi
     separator = "&" if "?" in config["authorization_endpoint"] else "?"
     return f"{config['authorization_endpoint']}{separator}{urlencode(params)}"
 def take_pending(state: str) -> Optional[Dict[str, Any]]:
-    entry = _pending.pop(state or "", None)
-    if entry is None or entry["expires_at"] < time.time():
+    entry = _pending.get(state)
+    if entry is None or entry["redeeming"] or entry["expires_at"] < time.time():
         return None
+    entry["redeeming"] = True
     return entry
+def finish_pending(state: str) -> bool:
+    return _pending.pop(state, None) is not None
 def issuer_matches(pending: Dict[str, Any], iss: Optional[str]) -> bool:
     if iss is None:
         return not pending["iss_parameter_supported"]
@@ -253,48 +298,57 @@ async def refresh(config: Dict[str, Any], tokens: Dict[str, Any]) -> Dict[str, A
     auth = _client_auth(config, form)
     data = token_from_response(*await oauth_request("POST", config["token_endpoint"], form=form, auth=auth))
     return _tokens(data, tokens["refresh_token"])
-def _load_tokens(server_id: int) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+def _load_tokens(server_id: int, server_url: Optional[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     from app.core.tool_secrets import decrypt_json
     from app.models import McpServer
     from app.models.database import SessionLocal
     db = SessionLocal()
     try:
-        server = db.query(McpServer).filter(McpServer.id == server_id).first()
+        server = db.query(McpServer).filter(McpServer.id == server_id, McpServer.url == server_url).first()
         if server is None:
             return None, None
-        return decrypt_json(server.oauth_config), decrypt_json(server.oauth_tokens)
+        return decrypt_json(server.oauth_config), server.oauth_tokens
     finally:
         db.close()
-def save_tokens(server_id: int, tokens: Optional[Dict[str, Any]]) -> None:
+def _replace_tokens(server_id: int, server_url: Optional[str], stored: str, tokens: Dict[str, Any]) -> bool:
     from app.core.tool_secrets import encrypt_json
     from app.models import McpServer
     from app.models.database import SessionLocal
     db = SessionLocal()
     try:
-        server = db.query(McpServer).filter(McpServer.id == server_id).first()
-        if server is not None:
-            server.oauth_tokens = encrypt_json(tokens)
-            db.commit()
+        replaced = db.query(McpServer).filter(
+            McpServer.id == server_id, McpServer.url == server_url, McpServer.oauth_tokens == stored
+        ).update({McpServer.oauth_tokens: encrypt_json(tokens)}, synchronize_session=False)
+        db.commit()
+        return replaced == 1
     finally:
         db.close()
-def save_scope_challenge(server_id: int, scopes: List[str]) -> None:
+def save_scope_challenge(server_id: int, server_url: Optional[str], scopes: List[str]) -> None:
     from app.core.tool_secrets import decrypt_json, encrypt_json
     from app.models import McpServer
     from app.models.database import SessionLocal
     db = SessionLocal()
     try:
-        server = db.query(McpServer).filter(McpServer.id == server_id).first()
+        server = db.query(McpServer).filter(McpServer.id == server_id, McpServer.url == server_url).first()
         config = decrypt_json(server.oauth_config) if server is not None else None
-        if config:
-            config["step_up_scopes"] = list(dict.fromkeys(list(config.get("step_up_scopes") or []) + scopes))
+        if not config:
+            return
+        known = list(config.get("step_up_scopes") or [])
+        requested = list(dict.fromkeys(known + scopes))
+        if len(" ".join(requested)) > MAX_MCP_AUTH_CHALLENGE_CHARS:
+            requested = list(dict.fromkeys(scopes))
+        if requested != known:
+            config["step_up_scopes"] = requested
             server.oauth_config = encrypt_json(config)
             db.commit()
     finally:
         db.close()
-async def access_token(server_id: int, force_refresh: bool = False) -> Optional[str]:
+async def access_token(server_id: int, server_url: Optional[str], force_refresh: bool = False) -> Optional[str]:
+    from app.core.tool_secrets import decrypt_json
     lock = _refresh_locks.setdefault(server_id, asyncio.Lock())
     async with lock:
-        config, tokens = await asyncio.to_thread(_load_tokens, server_id)
+        config, stored = await asyncio.to_thread(_load_tokens, server_id, server_url)
+        tokens = decrypt_json(stored)
         if not config or not tokens or not tokens.get("access_token"):
             return None
         expires_at = tokens.get("expires_at")
@@ -302,5 +356,6 @@ async def access_token(server_id: int, force_refresh: bool = False) -> Optional[
         if not force_refresh and not expired:
             return tokens["access_token"]
         new_tokens = await refresh(config, tokens)
-        await asyncio.to_thread(save_tokens, server_id, new_tokens)
+        if not await asyncio.to_thread(_replace_tokens, server_id, server_url, stored, new_tokens):
+            return None
         return new_tokens["access_token"]

@@ -1,9 +1,16 @@
 import asyncio
+import itertools
 import json
 import re
+import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import anthropic
+from anthropic._streaming import SSEDecoder
 import httpx
+import httpx2
 import pytest
 from app.core import llm_client
 from app.core.config import settings
@@ -15,6 +22,7 @@ from app.rag.agent import ResearchAgent
 from app.rag.retrievers.hybrid import RetrievedChunk
 from app.rag.tools import ResearchToolRegistry
 from app.rag.types import Document
+from app.services.llm_connections import describe_connection_error
 KB_TOOL = {
     "type": "function",
     "function": {
@@ -31,39 +39,54 @@ class StaticRetriever:
         return [RetrievedChunk(document=doc, score=0.9, relevance=0.9, pinned=False)]
     def adjacent_texts(self, documents):
         return [("", "") for _ in documents]
-class FakeStream:
-    def __init__(self, chunks, final_message):
-        self.chunks = chunks
-        self.final_message = final_message
-    async def __aenter__(self):
-        async def text_stream():
-            for chunk in self.chunks:
-                yield chunk
-        self.text_stream = text_stream()
-        return self
-    async def __aexit__(self, *exc_info):
-        return False
-    async def get_final_message(self):
-        return self.final_message
+CLAUDE_DELTAS = {
+    "text": ("", lambda text: [{"type": "text_delta", "text": text}]),
+    "thinking": ("", lambda text: [{"type": "thinking_delta", "thinking": text}]),
+    "signature": ("", lambda text: [{"type": "signature_delta", "signature": text}]),
+    "input": ({}, lambda value: [{"type": "input_json_delta", "partial_json": part} for part in ("", json.dumps(value)[:3], json.dumps(value)[3:])]),
+}
+def claude_events(response, text_chunks=()):
+    yield {"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "served", "content": [], "stop_reason": None, "stop_sequence": None,
+        "usage": {"input_tokens": 7, "output_tokens": 1, "cache_read_input_tokens": 3},
+    }}
+    blocks = [vars(block) for block in response.content] or ([{"type": "text", "text": text_chunks}] if text_chunks else [])
+    for index, block in enumerate(blocks):
+        yield {"type": "content_block_start", "index": index, "content_block": {**block, **{field: CLAUDE_DELTAS[field][0] for field in block if field in CLAUDE_DELTAS}}}
+        for field, value in block.items():
+            for part in (value if isinstance(value, (list, tuple)) else [value]) if field in CLAUDE_DELTAS else []:
+                for delta in CLAUDE_DELTAS[field][1](part):
+                    yield {"type": "content_block_delta", "index": index, "delta": delta}
+        yield {"type": "content_block_stop", "index": index}
+    details = {"type": "refusal", **vars(response.stop_details)} if response.stop_details else None
+    yield {"type": "message_delta", "delta": {"stop_reason": response.stop_reason, "stop_sequence": None, "stop_details": details}, "usage": {"output_tokens": 9}}
+    yield {"type": "message_stop"}
+def claude_sse(events):
+    return "".join(f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events).encode()
+def raw_response(**content):
+    return SimpleNamespace(http_response=httpx2.Response(200, **content))
 class FakeAnthropicMessages:
     def __init__(self, responses, stream_chunks=()):
+        self.with_raw_response = self
         self.responses = list(responses)
         self.stream_chunks = list(stream_chunks)
         self.chat_calls = []
         self.answer_stream_calls = []
-    def stream(self, **kwargs):
+    async def create(self, **kwargs):
+        assert kwargs["stream"] is True
         if kwargs.get("tool_choice") == {"type": "none"}:
             self.answer_stream_calls.append(kwargs)
-            return FakeStream(self.stream_chunks, SimpleNamespace(stop_reason="end_turn", stop_details=None, content=[]))
+            return raw_response(content=claude_sse(claude_events(SimpleNamespace(stop_reason="end_turn", stop_details=None, content=[]), self.stream_chunks)))
         self.chat_calls.append(kwargs)
-        return FakeStream([], self.responses.pop(0))
+        return raw_response(content=claude_sse(claude_events(self.responses.pop(0))))
 class FakeAnthropicModels:
     def __init__(self, output_limits):
+        self.with_raw_response = self
         self.output_limits = output_limits
         self.retrieve_calls = []
     async def retrieve(self, model):
         self.retrieve_calls.append(model)
-        return SimpleNamespace(id=model, max_tokens=self.output_limits[model])
+        return raw_response(json={"id": model, "max_tokens": self.output_limits[model]})
 class FakeAnthropicClient:
     def __init__(self, messages, models):
         self.messages = messages
@@ -152,8 +175,9 @@ def test_anthropic_effort_options_map_reasoning_effort():
     assert llm_client._anthropic_effort_options("minimal", "claude-sonnet-5", "anthropic") == {"extra_body": {"output_config": {"effort": "low"}}}
     assert llm_client._anthropic_effort_options("none", "claude-sonnet-5", "anthropic") == {"extra_body": {"output_config": {"effort": "low"}}}
     assert llm_client._anthropic_effort_options(None, "claude-sonnet-5", "anthropic") == {}
-def test_anthropic_effort_options_skip_effort_on_haiku_4_5():
-    assert llm_client._anthropic_effort_options("high", "claude-haiku-4-5", "anthropic") == {}
+@pytest.mark.parametrize("model", ["claude-haiku-4-5", "claude-haiku-4-5-20251001"])
+def test_anthropic_effort_options_skip_effort_on_haiku_4_5(model):
+    assert llm_client._anthropic_effort_options("high", model, "anthropic") == {}
 def test_anthropic_effort_options_enable_adaptive_thinking_on_opt_in_models():
     assert llm_client._anthropic_effort_options("high", "claude-opus-4-8", "anthropic") == {
         "thinking": {"type": "adaptive"},
@@ -193,7 +217,7 @@ async def test_agent_tool_round_trip_with_claude_preserves_raw_content(claude, m
     assert first_call["model"] == "claude-opus-5"
     assert first_call["system"] == [{"type": "text", "text": prompts.SYSTEM_PROMPT.format(web_rule=""), "cache_control": {"type": "ephemeral"}}]
     assert first_call["messages"] == [{"role": "user", "content": [{"type": "text", "text": agent_module.with_current_time("特休怎麼算？", FIXED_NOW), "cache_control": {"type": "ephemeral"}}]}]
-    assert second_call["messages"][1] == {"role": "assistant", "content": CLAUDE_TOOL_USE_CONTENT}
+    assert second_call["messages"][1] == {"role": "assistant", "content": [vars(block) for block in CLAUDE_TOOL_USE_CONTENT]}
     assert [block["tool_use_id"] for block in second_call["messages"][2]["content"]] == ["toolu_1"]
     assert fake_messages.answer_stream_calls == []
     assert all("temperature" not in call for call in fake_messages.chat_calls)
@@ -250,11 +274,12 @@ async def test_slow_model_lookup_does_not_block_other_endpoints(monkeypatch):
     release_slow = asyncio.Event()
     class Models:
         def __init__(self, endpoint):
+            self.with_raw_response = self
             self.endpoint = endpoint
         async def retrieve(self, model):
             if self.endpoint is slow:
                 await release_slow.wait()
-            return SimpleNamespace(id=model, max_tokens=64000)
+            return raw_response(json={"id": model, "max_tokens": 64000})
     monkeypatch.setattr(llm_client, "_anthropic_client", lambda endpoint: SimpleNamespace(models=Models(endpoint)))
     slow_lookup = asyncio.create_task(llm_client._anthropic_max_tokens(slow, "claude-haiku-4-5"))
     await asyncio.sleep(0)
@@ -778,23 +803,24 @@ async def test_chat_is_streamed_and_rebuilds_tool_calls_from_deltas(monkeypatch)
         {"id": "call_2", "type": "function", "function": {"name": "web_search", "arguments": "{}"}},
     ]}
 def test_streamed_tool_calls_without_a_matching_index_stay_apart_and_keep_extra_fields():
-    message = {}
+    reply = llm_client._ChatCompletionReply()
     for delta in (
         {"tool_calls": [{"id": "a", "type": "function", "function": {"name": "x", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "sig"}}}]},
         {"tool_calls": [{"id": "b", "type": "function", "function": {"name": "y", "arguments": "{}"}}]},
         {"tool_calls": [{"index": 0, "id": "c", "type": "function", "function": {"name": "z", "arguments": "{}"}}]},
     ):
-        llm_client._merge_delta(message, delta)
+        reply.add(delta)
+    message = reply.message()
     assert [(call["id"], call["function"]["name"]) for call in message["tool_calls"]] == [("a", "x"), ("b", "y"), ("c", "z")]
     assert message["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "sig"}}
 def test_blank_fields_in_later_tool_call_chunks_continue_the_same_call():
-    message = {}
+    reply = llm_client._ChatCompletionReply()
     for delta in (
         {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{\"query\""}}]},
         {"tool_calls": [{"index": 0, "id": "", "type": "", "function": {"name": "", "arguments": ": \"特休\"}"}}]},
     ):
-        llm_client._merge_delta(message, delta)
-    assert message["tool_calls"] == [
+        reply.add(delta)
+    assert reply.message()["tool_calls"] == [
         {"id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{\"query\": \"特休\"}"}},
     ]
 @pytest.mark.asyncio
@@ -996,3 +1022,361 @@ async def test_idle_llm_connections_expire_before_the_usual_server_keep_alive():
     client = llm_client._new_llm_http_client(None)
     assert client._transport._pool._keepalive_expiry == llm_client.LLM_KEEPALIVE_EXPIRY_SECONDS < 5
     await client.aclose()
+def real_claude(monkeypatch, body, status=200, content_type="text/event-stream"):
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(status, headers={"content-type": content_type}, content=body() if callable(body) else body))
+    client = anthropic.AsyncAnthropic(api_key="k", base_url="http://localhost:1", max_retries=0, http_client=httpx2.AsyncClient(transport=transport))
+    monkeypatch.setattr(llm_client, "_anthropic_output_limits", {(CLAUDE.api_base, "m"): 100})
+    monkeypatch.setattr(llm_client, "_anthropic_client", lambda endpoint: client)
+    return client
+FULL_CLAUDE_REPLY = SimpleNamespace(stop_reason="tool_use", stop_details=None, content=[
+    SimpleNamespace(type="thinking", thinking="先查規定", signature="sig-1"),
+    SimpleNamespace(type="text", text="特休依年資計算"),
+    SimpleNamespace(type="redacted_thinking", data="opaque"),
+    SimpleNamespace(type="tool_use", id="toolu_1", name="search", input={"query": "特休", "filters": [1, 2.5, None, True, {"a": "\"b"}]}),
+    SimpleNamespace(type="tool_use", id="toolu_2", name="now", input={}),
+])
+QUESTION = [{"role": "user", "content": "問"}]
+async def sdk_message(client):
+    async with client.messages.stream(model="m", max_tokens=10, messages=QUESTION) as stream:
+        return (await stream.get_final_message()).to_dict()
+def claude_event_list(*blocks, stop=None, usage=None):
+    start = next(claude_events(SimpleNamespace(stop_reason=None, stop_details=None, content=[])))
+    yield start
+    for index, (block, *deltas) in enumerate(blocks):
+        yield {"type": "content_block_start", "index": index, "content_block": block}
+        yield {"type": "ping"}
+        for delta in deltas:
+            yield {"type": "content_block_delta", "index": index, "delta": delta}
+        yield {"type": "content_block_stop", "index": index}
+    yield {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None, **(stop or {})}, "usage": {"output_tokens": 9, **(usage or {})}}
+    yield {"type": "message_stop"}
+CITATION = {"type": "char_location", "cited_text": "特休", "document_index": 0, "document_title": None, "start_char_index": 0, "end_char_index": 2, "file_id": None}
+CLAUDE_STREAMS = {
+    "text": list(claude_event_list(({"type": "text", "text": ""}, {"type": "text_delta", "text": "特休\u2028"}, {"type": "text_delta", "text": "依年資\n計算"}))),
+    "citations": list(claude_event_list(({"type": "text", "text": "", "citations": []}, {"type": "citations_delta", "citation": CITATION}, {"type": "text_delta", "text": "一"}, {"type": "citations_delta", "citation": CITATION}))),
+    "thinking": list(claude_event_list(
+        ({"type": "thinking", "thinking": "", "signature": ""}, {"type": "thinking_delta", "thinking": "先查"}, {"type": "thinking_delta", "thinking": "規定"}, {"type": "signature_delta", "signature": "sig"}),
+        ({"type": "redacted_thinking", "data": "opaque"},),
+        ({"type": "text", "text": "開頭"}, {"type": "text_delta", "text": "結尾"}),
+    )),
+    "tools": list(claude_event_list(
+        ({"type": "tool_use", "id": "t1", "name": "search", "input": {}}, *({"type": "input_json_delta", "partial_json": part} for part in ("", '{"q": "特', '休", "n": [1, 2.5, null]}'))),
+        ({"type": "tool_use", "id": "t2", "name": "now", "input": {}},),
+        ({"type": "tool_use", "id": "t3", "name": "search"}, {"type": "input_json_delta", "partial_json": '{"q": 1}'}),
+        ({"type": "tool_use", "id": "t4", "name": "search", "input": {"q": 2}}, {"type": "input_json_delta", "partial_json": ""}),
+        stop={"stop_reason": "tool_use"},
+    )),
+    "server tools": list(claude_event_list(
+        ({"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}, {"type": "input_json_delta", "partial_json": '{"query": "x"}'}),
+        ({"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com", "title": "t", "encrypted_content": "e", "page_age": None}]},),
+    )),
+    "usage": list(claude_event_list(
+        ({"type": "text", "text": ""}, {"type": "text_delta", "text": "一"}),
+        stop={"stop_reason": "stop_sequence", "stop_sequence": "END"}, usage={"input_tokens": 11, "cache_read_input_tokens": None, "cache_creation_input_tokens": 5},
+    )),
+    "cut short": list(claude_event_list(({"type": "text", "text": ""}, {"type": "text_delta", "text": "一"}, {"type": "text_delta", "text": "二"})))[:5],
+}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", CLAUDE_STREAMS)
+@pytest.mark.parametrize("line_end", [b"\n", b"\r\n"])
+async def test_every_kind_of_claude_reply_is_the_same_as_from_the_sdk(monkeypatch, name, line_end):
+    body = claude_sse(CLAUDE_STREAMS[name]).replace(b"\n", line_end)
+    expected = await sdk_message(real_claude(monkeypatch, body))
+    for size in (1, 7, len(body)):
+        async def pieces():
+            for start in range(0, len(body), size):
+                yield body[start:start + size]
+        real_claude(monkeypatch, pieces)
+        reply = llm_client._AnthropicReply()
+        async for event in llm_client._anthropic_events(llm_client._anthropic_client(CLAUDE), {"model": "m", "max_tokens": 10, "messages": QUESTION}):
+            reply.add(event)
+        message = reply.message()
+        assert message["content"] == expected["content"]
+        assert llm_client._anthropic_stats(message, "m") == llm_client._anthropic_stats(expected, "m")
+        for field in ("id", "role", "model", "stop_reason", "stop_sequence"):
+            assert message.get(field) == expected.get(field)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line_end", [b"\n", b"\r\n"])
+async def test_claude_events_are_read_like_the_sdk_does(line_end):
+    lines = [b"", b"event: a", b"event:ping", b"data: 1", b"data:", b"data:  2", b": note", b"id: 3", b"other"]
+    for length in range(1, 5):
+        for chosen in itertools.product(lines, repeat=length):
+            body = b"".join(line + line_end for line in chosen)
+            expected = [(sse.event, sse.data) for sse in SSEDecoder().iter_bytes(iter([body])) if sse.event]
+            assert [event async for event in llm_client._sse_events(httpx2.Response(200, content=body))] == expected
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_answer", [False, True])
+@pytest.mark.parametrize("data", ['{"type": "error", "error": {"type": "overloaded_error", "message": "太忙"}}', "太忙"])
+async def test_claude_error_events_stop_the_reply(monkeypatch, final_answer, data):
+    client = real_claude(monkeypatch, claude_sse(CLAUDE_STREAMS["text"][:4]) + f"event: error\ndata: {data}\n\n".encode())
+    with pytest.raises(anthropic.APIStatusError) as expected:
+        await sdk_message(client)
+    shown = []
+    with pytest.raises(anthropic.APIStatusError, match="太忙") as failure:
+        if final_answer:
+            async for text in llm_client.stream_completion(QUESTION, endpoint=CLAUDE, model_name="m"):
+                shown.append(text)
+        else:
+            await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m", on_text=shown.append)
+    assert (type(failure.value), str(failure.value)) == (type(expected.value), str(expected.value))
+    assert describe_connection_error(failure.value).startswith("API 回應錯誤 (200): 太忙")
+    assert shown == ["特休\u2028"]
+@pytest.mark.asyncio
+async def test_claude_tool_calls_without_any_input_are_calls_without_arguments(monkeypatch):
+    real_claude(monkeypatch, claude_sse(claude_event_list(({"type": "tool_use", "id": "t", "name": "now"},), stop={"stop_reason": "tool_use"})))
+    reply = await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m")
+    assert reply["tool_calls"][0]["function"] == {"name": "now", "arguments": "{}"}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", [json.dumps({"type": "error", "error": {"type": "api_error", "message": "\n" * 50_000}}), "x" * 50_000])
+async def test_long_claude_errors_are_cut(monkeypatch, data):
+    real_claude(monkeypatch, claude_sse(CLAUDE_STREAMS["text"][:1]) + f"event: error\ndata: {data}\n\n".encode())
+    with pytest.raises(anthropic.APIStatusError) as failure:
+        await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m")
+    assert len(str(failure.value)) + len(describe_connection_error(failure.value)) < 2_000
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, shown_error", [
+    (httpx2.ReadTimeout("slow"), "連線逾時，請確認 API 位址可以連線"),
+    (httpx2.RemoteProtocolError("closed early"), "無法連線到 API 位址"),
+])
+async def test_claude_streams_that_break_off_are_connection_errors(monkeypatch, error, shown_error):
+    async def body():
+        yield claude_sse(CLAUDE_STREAMS["text"][:3])
+        raise error
+    client = real_claude(monkeypatch, body)
+    with pytest.raises(anthropic.APIConnectionError) as expected:
+        await sdk_message(client)
+    with pytest.raises(anthropic.APIConnectionError) as failure:
+        await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m", timeout=600)
+    assert (type(failure.value), str(failure.value)) == (type(expected.value), str(expected.value))
+    assert describe_connection_error(failure.value) == shown_error
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["message", "block", "citation", "usage", "error"])
+async def test_claude_events_with_many_objects_cost_about_as_much_as_plain_text(monkeypatch, place):
+    async def seconds(extra):
+        start, block, _, delta, *rest = claude_event_list(({"type": "text", "text": "", "citations": []}, {"type": "text_delta", "text": "一"}))
+        if place == "message":
+            start["message"]["content"] = [{"type": "text", "text": "", "citations": extra}]
+        elif place == "block":
+            block["content_block"]["citations"] = extra
+        elif place == "usage":
+            start["message"]["usage"]["iterations"] = extra
+        citation = [{"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": {**CITATION, "more": extra}}}] if place == "citation" else []
+        failure = [{"type": "error", "error": {"type": "x", "message": "太忙", "details": {"error_code": "storage_verification_failed", "failed_checks": extra}}}] if place == "error" else []
+        real_claude(monkeypatch, claude_sse([start, block, delta, *citation, *failure, *rest]))
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            with pytest.raises(anthropic.APIStatusError, match="太忙") if failure else nullcontext():
+                assert (await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m"))["content"] == "一"
+            timings.append(time.perf_counter() - started)
+        return min(timings)
+    assert await seconds([{}] * 3_000) < 10 * await seconds(["x" * 9_000])
+@pytest.mark.asyncio
+async def test_claude_model_lists_and_limits_are_read_without_building_objects(monkeypatch):
+    monkeypatch.setattr(llm_client, "MAX_DISCOVERED_MODELS", 3)
+    def body(count, extra):
+        return json.dumps({"data": [{"id": "b"}, {"id": "a"}, *[{"id": "c", "capabilities": {}}] * count], "max_tokens": 5, "capabilities": extra, "has_more": False}).encode()
+    async def seconds(count, extra):
+        real_claude(monkeypatch, body(count, extra), content_type="application/json")
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            assert await llm_client.list_models(CLAUDE) == ["a", "b", "c"]
+            assert await llm_client._anthropic_model_output_limit(CLAUDE, "other") == 5
+            del llm_client._anthropic_output_limits[(CLAUDE.api_base, "other")]
+            timings.append(time.perf_counter() - started)
+        return min(timings)
+    assert await seconds(3_000, None) < 6 * await seconds(1, "x" * 100_000)
+    real_claude(monkeypatch, b'{"data": [{"id": "a"}, {}, "x"]}', content_type="application/json")
+    assert await llm_client.list_models(CLAUDE) == ["a"]
+    real_claude(monkeypatch, b"[]", content_type="application/json")
+    assert await llm_client.list_models(CLAUDE) == []
+    assert await llm_client._anthropic_model_output_limit(CLAUDE, "other") is None
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", [CLAUDE, LOCAL_VLLM, LOCAL_OLLAMA])
+async def test_only_text_is_accepted_as_a_model_name(monkeypatch, endpoint):
+    models = [{"id": value, "name": value} for value in ("b", 2 ** 61 - 1, True, None, "", ["x"], "a")]
+    if endpoint is CLAUDE:
+        real_claude(monkeypatch, json.dumps({"data": models}).encode(), content_type="application/json")
+    else:
+        monkeypatch.setattr(llm_client, "_http_models", AsyncMock(return_value=models))
+    assert await llm_client.list_models(endpoint) == ["a", "b"]
+@pytest.mark.asyncio
+async def test_claude_replies_are_put_together_like_the_sdk_does(monkeypatch):
+    client = real_claude(monkeypatch, claude_sse(claude_events(FULL_CLAUDE_REPLY)))
+    expected = await sdk_message(client)
+    shown = []
+    message, stats = await llm_client._anthropic_chat(CLAUDE, [{"role": "user", "content": "問"}], "m", None, 5.0, None, shown.append)
+    assert message == llm_client._anthropic_message(expected)
+    assert stats == llm_client._anthropic_stats(expected, "m") == {"input_tokens": 7, "output_tokens": 9, "cache_read_tokens": 3, "stop_reason": "tool_use", "served_model": "served"}
+    assert message["_anthropic_content"] == [vars(block) for block in FULL_CLAUDE_REPLY.content]
+    assert shown == ["特休依年資計算"]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason, error", [("max_tokens", "調高 API 連線"), ("tool_use", "不是完整的 JSON")])
+async def test_claude_tool_input_that_was_cut_off_is_an_error(monkeypatch, stop_reason, error):
+    reply = SimpleNamespace(stop_reason=stop_reason, stop_details=None, content=[SimpleNamespace(type="tool_use", id="t", name="search", input={"query": "x"})])
+    real_claude(monkeypatch, claude_sse(claude_events(reply)).replace(b'uery\\": \\"x\\"}', b""))
+    with pytest.raises(RuntimeError, match=error):
+        await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m")
+def claude_deltas(first, count):
+    start, block, *_ = claude_events(SimpleNamespace(stop_reason="tool_use", stop_details=None, content=[SimpleNamespace(type="tool_use", id="t", name="n", input={})]))
+    parts = ['{"a": [' + "0," * first] + ["1,"] * count + ["2]}"]
+    deltas = [{"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": part}} for part in parts]
+    return claude_sse([start, block, *deltas, {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None}, "usage": {"output_tokens": 9}}])
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_answer", [False, True])
+async def test_claude_tool_input_is_not_reread_for_every_piece(monkeypatch, final_answer):
+    async def seconds(first, count):
+        real_claude(monkeypatch, claude_deltas(first, count))
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            if final_answer:
+                async for _ in llm_client.stream_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m"):
+                    pass
+            else:
+                reply = await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m")
+                assert json.loads(reply["tool_calls"][0]["function"]["arguments"]) == {"a": [0] * first + [1] * count + [2]}
+            timings.append(time.perf_counter() - started)
+        return min(timings)
+    long_start, many_pieces = await seconds(100_000, 1), await seconds(1, 400)
+    assert await seconds(100_000, 400) < 5 * (long_start + many_pieces)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, field", [("input_json_delta", "partial_json"), ("thinking_delta", "thinking")])
+async def test_claude_tool_input_and_thinking_have_a_length_limit(monkeypatch, kind, field):
+    monkeypatch.setattr(llm_client, "MAX_REPLY_TEXT_CHARS", 4)
+    block = {"type": "tool_use", "id": "t", "name": "n", "input": {}} if field == "partial_json" else {"type": "thinking", "thinking": "", "signature": ""}
+    start = next(claude_events(SimpleNamespace(stop_reason=None, stop_details=None, content=[])))
+    delta = {"type": "content_block_delta", "index": 0, "delta": {"type": kind, field: "ab"}}
+    real_claude(monkeypatch, claude_sse([start, {"type": "content_block_start", "index": 0, "content_block": block}, *[delta] * 3]))
+    with pytest.raises(RuntimeError, match="超過 4 個字元"):
+        await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m")
+def test_claude_usage_is_not_copied_for_every_event():
+    def usage_event(usage):
+        return {"type": "message_delta", "delta": {"stop_reason": None, "stop_sequence": None}, "usage": usage}
+    def seconds(fields):
+        timings = []
+        for _ in range(3):
+            reply = llm_client._AnthropicReply()
+            reply.add(next(claude_events(SimpleNamespace(stop_reason=None, stop_details=None, content=[]))))
+            reply.add(usage_event({"output_tokens": 1, **{f"field{number}": 1 for number in range(fields)}}))
+            small = usage_event({"output_tokens": 9, "input_tokens": None})
+            started = time.perf_counter()
+            for _ in range(200):
+                reply.add(small)
+            timings.append(time.perf_counter() - started)
+            usage = reply.message()["usage"]
+            assert (usage["input_tokens"], usage["output_tokens"], usage["cache_read_input_tokens"]) == (7, 9, 3)
+        return min(timings)
+    assert seconds(40_000) < 8 * seconds(0)
+def install_reply(monkeypatch, content, status=200, content_type="text/event-stream"):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, content=content, headers={"Content-Type": content_type}))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=transport))
+def delta_lines(*deltas):
+    return "".join(f"data: {json.dumps({'choices': [{'delta': delta}]}, ensure_ascii=False)}\n" for delta in deltas).encode()
+COMPATIBLE = LlmEndpoint("openai", "http://localhost:1/v1", "k", None, False)
+@pytest.mark.asyncio
+async def test_streamed_text_is_not_copied_for_every_piece(monkeypatch):
+    async def seconds(first, count):
+        start = "\U0001f600" + "x" * first
+        install_reply(monkeypatch, delta_lines({"reasoning": start}, *[{"reasoning": "y"}] * count))
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            reply = await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=COMPATIBLE, model_name="m")
+            timings.append(time.perf_counter() - started)
+            assert reply["reasoning"] == start + "y" * count
+        return min(timings)
+    long_start, many_pieces = await seconds(1_500_000, 1), await seconds(1, 400)
+    assert await seconds(1_500_000, 400) < 4 * (long_start + many_pieces)
+@pytest.mark.asyncio
+async def test_unknown_reply_fields_are_kept_only_up_to_a_limit(monkeypatch):
+    monkeypatch.setattr(llm_client, "MAX_REPLY_EXTRA_CHARS", 200)
+    question = [{"role": "user", "content": "問"}]
+    repeated = {"content": "好", "extra_content": {"google": {"thought_signature": "s" * 50}}}
+    install_reply(monkeypatch, delta_lines(*[repeated] * 20))
+    assert await llm_client.chat_completion(question, endpoint=COMPATIBLE, model_name="m") == {"role": "assistant", "content": "好" * 20, "extra_content": repeated["extra_content"]}
+    for deltas in ([{f"field{number}": [[]] * 10} for number in range(10)], [{"nested": {f"field{number}": {}}} for number in range(30)]):
+        install_reply(monkeypatch, delta_lines(*deltas))
+        with pytest.raises(RuntimeError, match="超過 200 個字元"):
+            await llm_client.chat_completion(question, endpoint=COMPATIBLE, model_name="m")
+    monkeypatch.setattr(llm_client, "MAX_REPLY_EXTRA_FIELDS", 4)
+    install_reply(monkeypatch, delta_lines(*[repeated] * 20))
+    assert (await llm_client.chat_completion(question, endpoint=COMPATIBLE, model_name="m"))["extra_content"] == repeated["extra_content"]
+    for delta in ({"nested": {"a": 1, "b": 2, "c": 3, "d": 4}}, {"tool_calls": [{"index": 0, "id": "t", "a": 1}] * 3}):
+        install_reply(monkeypatch, delta_lines(delta))
+        with pytest.raises(RuntimeError, match="超過 4 個"):
+            await llm_client.chat_completion(question, endpoint=COMPATIBLE, model_name="m")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [("thinking", "input"), ("input", "input"), ("thinking", "text")])
+async def test_the_text_limit_covers_all_parts_of_a_claude_reply_together(monkeypatch, split):
+    parts = {
+        "thinking": ({"type": "thinking", "thinking": "", "signature": ""}, {"type": "thinking_delta", "thinking": "123"}),
+        "input": ({"type": "tool_use", "id": "t", "name": "n", "input": {}}, {"type": "input_json_delta", "partial_json": "123"}),
+        "text": ({"type": "text", "text": ""}, {"type": "text_delta", "text": "123"}),
+    }
+    real_claude(monkeypatch, claude_sse(claude_event_list(*(parts[name] for name in split))))
+    monkeypatch.setattr(llm_client, "MAX_REPLY_TEXT_CHARS", 6)
+    await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m")
+    monkeypatch.setattr(llm_client, "MAX_REPLY_TEXT_CHARS", 5)
+    with pytest.raises(RuntimeError, match="超過 5 個字元"):
+        await llm_client.chat_completion(QUESTION, endpoint=CLAUDE, model_name="m")
+@pytest.mark.asyncio
+async def test_model_replies_are_read_as_utf8_whatever_charset_the_server_names(monkeypatch):
+    install_reply(monkeypatch, delta_lines({"content": "特休依年資計算"}), content_type="text/event-stream; charset=punycode")
+    assert (await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=COMPATIBLE, model_name="m"))["content"] == "特休依年資計算"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, model, lines", [
+    (COMPATIBLE, "m", lambda text: ["data: ", {"choices": [{"delta": {"content": text}}]}]),
+    (COMPATIBLE, "gpt-6-sol", lambda text: ["data: ", {"type": "response.output_text.delta", "delta": text}, {"type": "response.completed", "response": {}}]),
+    (LOCAL_OLLAMA, "m", lambda text: ["", {"message": {"content": text}}, {"done": True}]),
+])
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+async def test_unusual_line_separators_in_the_text_are_kept(monkeypatch, endpoint, model, lines, line_end):
+    text = "第一段\u2028第二段\u2029第三段\u0085結尾"
+    prefix, *events = lines(text)
+    install_reply(monkeypatch, "".join(prefix + json.dumps(event, ensure_ascii=False) + line_end for event in events).encode())
+    chunks = [chunk async for chunk in llm_client.stream_completion([{"role": "user", "content": "問"}], endpoint=endpoint, model_name=model)]
+    assert "".join(chunks) == text
+async def reply_lines(body, size):
+    async def chunks():
+        for start in range(0, len(body), size):
+            yield body[start:start + size]
+    return [line async for line in llm_client._reply_lines(httpx.Response(200, content=chunks()))]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    b"", b"\n", b"data: 1", b"data: 1\n\ndata: 2\n", b"data: 1\r\n\r\ndata: 2\r\n", b"event: x\ndata: 1\n\n: ping\n\ndata: [DONE]\n\n",
+    "data: 特休依年資計算\n\ndata: 𠮷\n".encode(), b"data: \xff\ndata: \xe4\xb8\n\xe4\xb8",
+])
+async def test_reply_lines_are_the_same_as_in_the_http_library(body):
+    expected = [line for line in body.decode("utf-8", "replace").splitlines() if line]
+    async for line in httpx.Response(200, content=body, headers={"Content-Type": "text/plain; charset=utf-8"}).aiter_lines():
+        if line:
+            assert line == expected.pop(0)
+    assert expected == []
+    for size in (1, 2, 3, 7, 1_000):
+        assert [line for line in await reply_lines(body, size) if line] == [line for line in body.decode("utf-8", "replace").splitlines() if line]
+@pytest.mark.asyncio
+async def test_only_line_feeds_end_a_reply_line():
+    text = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029" * 100
+    assert await reply_lines(f"{text}\n{text}".encode(), 64) == [text, text]
+@pytest.mark.asyncio
+async def test_model_list_errors_are_read_as_utf8_whatever_charset_the_server_names(monkeypatch):
+    install_reply(monkeypatch, "金鑰錯誤".encode(), status=401, content_type="text/plain; charset=punycode")
+    with pytest.raises(RuntimeError, match="金鑰錯誤"):
+        await llm_client.list_models(COMPATIBLE)
+@pytest.mark.asyncio
+async def test_remembered_model_limits_are_numbers_and_bounded(monkeypatch):
+    monkeypatch.setattr(llm_client, "_vllm_model_lengths", {})
+    monkeypatch.setattr(llm_client, "_anthropic_output_limits", {})
+    monkeypatch.setattr(llm_client, "MAX_CACHED_MODEL_LIMITS", 3)
+    class Models:
+        async def retrieve(self, model):
+            return raw_response(json={"id": model, "max_tokens": [[]] * 10 if model == "m4" else 64000})
+    monkeypatch.setattr(llm_client, "_anthropic_client", lambda endpoint: SimpleNamespace(models=SimpleNamespace(with_raw_response=Models())))
+    install_reply(monkeypatch, json.dumps({"data": []}), content_type="application/json")
+    for number in range(5):
+        assert await llm_client._anthropic_max_tokens(CLAUDE, f"m{number}") == 16000
+        assert await llm_client._vllm_model_length(LlmEndpoint("vllm", "http://localhost:1/v1", None, None, False), f"m{number}") is None
+    assert {model: limit for (_, model), limit in llm_client._anthropic_output_limits.items()} == {"m2": 64000, "m3": 64000, "m4": None}
+    assert [model for _, model in llm_client._vllm_model_lengths] == ["m2", "m3", "m4"]

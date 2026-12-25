@@ -1,11 +1,14 @@
+import asyncio
 import ipaddress
 import json
+import threading
 from datetime import datetime
+from types import SimpleNamespace
 import pytest
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from app.api import admin as admin_api
@@ -16,7 +19,7 @@ from app.core import llm_client, ssrf_protection
 from app.core.error_response import SafeClientError
 from app.core.jwt_auth import get_current_active_user
 from app.core.ssrf_protection import SSRFProtectionError
-from app.models import LlmConnection, User
+from app.models import LlmConnection, LlmConnectionCreate, LlmConnectionTestRequest, LlmConnectionUpdate, LlmModelDiscoveryRequest, User
 from app.models.database import Base, get_db
 from app.services import llm_connections as connections_service
 RESOLVED = {
@@ -270,3 +273,135 @@ def test_vllm_shared_connection_needs_no_key_and_its_test_checks_tool_calling(en
     assert payload["tool_choice"] == "auto"
     assert payload["reasoning_effort"] == "none"
     assert payload["max_completion_tokens"] == 8192
+@pytest.fixture
+def direct(env, monkeypatch):
+    _, Session, ids = env
+    session = Session()
+    during_check = {"run": lambda: None}
+    async def check(*args):
+        during_check["run"]()
+    monkeypatch.setattr(connections_api, "validate_connection", check)
+    user = {"user_id": ids["alice"], "username": "alice", "is_admin": False}
+    async def create():
+        session.get(User, ids["alice"])
+        return await connections_api.create_my_connection(LlmConnectionCreate(**personal()), None, session, user)
+    async def update(connection_id, **changes):
+        session.get(User, ids["alice"])
+        return await connections_api.update_my_connection(connection_id, LlmConnectionUpdate(**changes), None, session, user)
+    yield SimpleNamespace(create=create, update=update, during_check=during_check, session=session, Session=Session, alice=ids["alice"])
+    session.close()
+@pytest.mark.asyncio
+async def test_no_database_connection_is_held_while_an_address_is_checked(direct):
+    held = []
+    direct.during_check["run"] = lambda: held.append(direct.session.in_transaction())
+    created = await direct.create()
+    updated = await direct.update(created["id"], name="改名", api_base="https://api.example.com/other")
+    assert (updated["name"], updated["api_base"], updated["has_api_key"]) == ("改名", "https://api.example.com/other", False)
+    assert held == [False, False]
+@pytest.mark.asyncio
+async def test_a_connection_deleted_during_the_check_is_not_updated(direct):
+    created = await direct.create()
+    def delete():
+        with direct.Session() as other:
+            other.query(LlmConnection).delete()
+            other.commit()
+    direct.during_check["run"] = delete
+    with pytest.raises(HTTPException) as error:
+        await direct.update(created["id"], name="改名")
+    assert error.value.status_code == 404
+@pytest.mark.asyncio
+async def test_saving_a_checked_connection_does_not_wait_for_the_database_on_the_event_loop(direct):
+    threads = []
+    event.listen(direct.Session.kw["bind"], "before_cursor_execute", lambda *args: threads.append(threading.get_ident()))
+    direct.during_check["run"] = threads.clear
+    created = await direct.create()
+    assert threads and threading.get_ident() not in threads
+    await direct.update(created["id"], name="改名")
+    assert threads and threading.get_ident() not in threads
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_keys", [False, True])
+@pytest.mark.parametrize("next_account", [None, "carol"])
+async def test_a_connection_is_not_created_for_an_account_deleted_during_the_check(direct, foreign_keys, next_account):
+    def delete():
+        with direct.Session() as other:
+            other.query(User).filter(User.id == direct.alice).delete()
+            if next_account:
+                other.add(User(id=direct.alice, username=next_account, email="carol@example.com", hashed_password="x", tokens_valid_after=datetime.utcnow()))
+            other.commit()
+    if foreign_keys:
+        direct.session.execute(text("PRAGMA foreign_keys=ON"))
+        direct.session.rollback()
+    direct.during_check["run"] = delete
+    with pytest.raises(HTTPException) as error:
+        await direct.create()
+    assert error.value.status_code == 401
+    with direct.Session() as other:
+        assert other.query(LlmConnection).count() == 0
+def test_personal_connections_have_a_maximum_number(env, monkeypatch):
+    monkeypatch.setattr(connections_api, "MAX_PERSONAL_LLM_CONNECTIONS", 2)
+    login, _, _ = env
+    alice = login("alice")
+    created = [alice.post("/api/llm-connections", json=personal(name=str(number))) for number in range(3)]
+    assert [response.status_code for response in created] == [201, 201, 400]
+    assert "最多 2 個" in created[2].json()["detail"]
+    assert len(alice.get("/api/llm-connections").json()["personal"]) == 2
+    assert login("bob").post("/api/llm-connections", json=personal()).status_code == 201
+@pytest.mark.asyncio
+async def test_one_user_can_run_only_a_few_connection_checks_at_once(env, monkeypatch):
+    _, Session, ids = env
+    login, _, _ = env
+    connection_id = login("alice").post("/api/llm-connections", json=personal()).json()["id"]
+    finish = asyncio.Event()
+    async def waits(*args, **kwargs):
+        await finish.wait()
+        return "OK"
+    async def lists(endpoint):
+        await finish.wait()
+        return ["m"]
+    monkeypatch.setattr(connections_api, "call_llm", waits)
+    monkeypatch.setattr(connections_api, "list_models", lists)
+    def as_user(name):
+        return {"user_id": ids[name], "username": name, "is_admin": False}
+    async def test_as(name):
+        with Session() as session:
+            return await connections_api.test_connection(connection_id, LlmConnectionTestRequest(model_name="gpt-6-sol"), session, as_user(name))
+    async def discover_as(name):
+        with Session() as session:
+            return await connections_api.discover_models(LlmModelDiscoveryRequest(provider="openai", api_base="https://api.example.com/v1"), session, as_user(name))
+    running = [asyncio.create_task(test_as("alice")), asyncio.create_task(discover_as("alice")), asyncio.create_task(discover_as("bob"))]
+    await asyncio.sleep(0.05)
+    for extra in (test_as, discover_as):
+        with pytest.raises(HTTPException) as error:
+            await asyncio.wait_for(extra("alice"), 1)
+        assert error.value.status_code == 429
+    finish.set()
+    assert await asyncio.gather(*running) == [{"ok": True, "reply": "OK"}, {"models": ["m"]}, {"models": ["m"]}]
+    assert (await test_as("alice"))["ok"] is True
+def test_connection_checks_have_a_total_time_limit(env, monkeypatch):
+    monkeypatch.setattr(settings, "LLM_TIMEOUT", 0.05)
+    login, _, _ = env
+    alice = login("alice")
+    connection_id = alice.post("/api/llm-connections", json=personal()).json()["id"]
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(2)
+        return "OK"
+    monkeypatch.setattr(connections_api, "call_llm", slow)
+    monkeypatch.setattr(connections_api, "list_models", slow)
+    tested = alice.post(f"/api/llm-connections/{connection_id}/test", json={"model_name": "gpt-6-sol"})
+    assert tested.json() == {"ok": False, "error": "連線逾時，請確認 API 位址可以連線"}
+    discovered = alice.post("/api/llm-connections/discover-models", json={"provider": "openai", "api_base": "https://api.example.com/v1"})
+    assert (discovered.status_code, discovered.json()["detail"]) == (400, "連線逾時，請確認 API 位址可以連線")
+def test_changes_to_shared_connections_are_logged_by_field(env, monkeypatch):
+    login, _, _ = env
+    logged = []
+    monkeypatch.setattr(connections_api, "log_security_event", lambda event, details, **kwargs: logged.append((event, details)))
+    root = login("root")
+    shared_id = root.post("/api/admin/llm-connections", json={**personal(name="共用"), "allowed_user_ids": []}).json()["id"]
+    root.put(f"/api/admin/llm-connections/{shared_id}", json={"name": "共用", "api_base": "https://api.example.com/other", "api_key": "sk-other"})
+    root.put(f"/api/admin/llm-connections/{shared_id}", json={"name": "改名"})
+    assert [(event, details["api_base"], details.get("changed")) for event, details in logged] == [
+        ("ADMIN_LLM_CONNECTION_CREATED", "https://api.example.com/v1", None),
+        ("ADMIN_LLM_CONNECTION_UPDATED", "https://api.example.com/other", ["api_base", "api_key"]),
+        ("ADMIN_LLM_CONNECTION_UPDATED", "https://api.example.com/other", ["name"]),
+    ]
+    assert "sk-" not in str(logged)

@@ -144,6 +144,7 @@ export default defineConfig(({ mode }) => {
         '@services': path.resolve(__dirname, './src/services'),
         '@utils': path.resolve(__dirname, './src/utils'),
         '@contexts': path.resolve(__dirname, './src/contexts'),
+        'decode-named-character-reference': path.resolve(__dirname, './node_modules/decode-named-character-reference/index.js'),
       },
     },
     define: {

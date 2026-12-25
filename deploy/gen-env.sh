@@ -19,7 +19,10 @@ fernet_key="$(openssl rand 32 | base64 | tr '+/' '-_' | tr -d '\n')"
 searxng_secret="$(openssl rand -hex 32)"
 cookie_secure=false
 case "$PUBLIC_ORIGIN" in
-  https://*) cookie_secure=true ;;
+  https://*)
+    cookie_secure=true
+    : "${FRONT_PROXY_IP:?FRONT_PROXY_IP is required when PUBLIC_ORIGIN uses https}"
+    ;;
 esac
 umask 077
 {
@@ -37,7 +40,9 @@ DATABASE_URL=postgresql+psycopg2://$app_user:$app_password@postgres:5432/chatbot
 WEB_SEARCH_ENDPOINT=http://searxng:8080/search
 SEARXNG_SECRET=$searxng_secret
 ALLOWED_ORIGINS=$PUBLIC_ORIGIN
+PUBLIC_URL=$PUBLIC_ORIGIN
 FORWARDED_ALLOW_IPS=$WEB_CONTAINER_IP
+FRONT_PROXY_IP=${FRONT_PROXY_IP:-}
 WEB_PORT=$WEB_PORT
 WEB_CONTAINER_IP=$WEB_CONTAINER_IP
 NETWORK_SUBNET=$NETWORK_SUBNET

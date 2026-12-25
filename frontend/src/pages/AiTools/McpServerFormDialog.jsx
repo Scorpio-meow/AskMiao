@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { mcpService } from '../../services/api';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogForm, DialogTitle, Icon } from '../../components/ui';
-import { mcpFormToPayload, mcpServerToForm } from './forms';
+import { mcpFormToPayload, mcpServerChanges, mcpServerToForm } from './forms';
 import { CheckOption, Field, FormRow, FormSection } from './FormParts';
 import { CREDENTIALS_UNREADABLE_NOTICE, SECRET_FIELD_HINT, getRequestErrorMessage } from './shared';
 import styles from './AiTools.module.css';
@@ -14,15 +14,16 @@ export default function McpServerFormDialog({ server, presets, onClose, onSaved 
     e.preventDefault();
     try {
       setError('');
-      const payload = mcpFormToPayload(form);
-      setSaving(true);
-      if (server) {
-        await mcpService.updateServer(server.id, payload);
-        onSaved('MCP 伺服器設定更新成功');
-      } else {
-        await mcpService.createServer(payload);
-        onSaved('MCP 伺服器建立成功並已嘗試自動連線');
+      const payload = server ? mcpServerChanges(form, server) : mcpFormToPayload(form);
+      if (Object.keys(payload).length === 0) {
+        onClose();
+        return;
       }
+      setSaving(true);
+      const { message } = server
+        ? await mcpService.updateServer(server.id, payload)
+        : await mcpService.createServer(payload);
+      onSaved(message, form.display_name);
     } catch (err) {
       setError(getRequestErrorMessage(err, '儲存失敗，請檢查 JSON 欄位格式'));
     } finally {
@@ -205,6 +206,21 @@ export default function McpServerFormDialog({ server, presets, onClose, onSaved 
                   />
                 </Field>
               </FormRow>
+              <Field
+                id="mcp-oauth-client-issuer"
+                label="授權伺服器（發行者）"
+                hint="填了 Client ID 就要填：核發這組 Client ID 的服務網址，例如 https://auth.example.com，必須與授權伺服器公布的 issuer 完全相同。用戶端只會送到這台授權伺服器。"
+              >
+                <input
+                  id="mcp-oauth-client-issuer"
+                  type="url"
+                  className={`${styles.input} ${styles.mono}`}
+                  value={form.oauth_client_issuer}
+                  onChange={(e) => setForm({ ...form, oauth_client_issuer: e.target.value })}
+                  autoComplete="off"
+                  aria-describedby="mcp-oauth-client-issuer-hint"
+                />
+              </Field>
               <Field id="mcp-oauth-scope" label="Scope（選填）" hint="以空白分隔">
                 <input
                   id="mcp-oauth-scope"

@@ -1,6 +1,7 @@
 import html
 import string
 from typing import List, Optional, Set, Tuple
+from app.core.limits import MAX_UNBALANCED_PAGE_ELEMENTS
 SKIPPED_TAGS = ("script", "style", "noscript")
 BLOCK_TAGS = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "br", "section", "article"}
 PAGE_CHROME_TAGS = ("nav", "aside", "header", "footer")
@@ -15,9 +16,9 @@ def _tag_name(tag_body: str) -> Tuple[str, bool]:
     while end < len(body) and (body[end].isalnum() or body[end] in "-:"):
         end += 1
     return body[:end].lower(), closing
-def _find_tag(lowered: str, prefix: str, position: int) -> int:
+def _find_tag(lowered: str, prefix: str, position: int, limit: Optional[int] = None) -> int:
     while True:
-        index = lowered.find(prefix, position)
+        index = lowered.find(prefix, position, limit)
         if index < 0:
             return -1
         after = index + len(prefix)
@@ -26,14 +27,14 @@ def _find_tag(lowered: str, prefix: str, position: int) -> int:
         position = after
 def _element_end(lowered: str, name: str, position: int) -> int:
     depth = 1
-    next_open = _find_tag(lowered, f"<{name}", position)
     while True:
         close = _find_tag(lowered, f"</{name}", position)
         if close < 0:
             return -1
-        while 0 <= next_open < close:
+        next_open = _find_tag(lowered, f"<{name}", position, close)
+        while next_open >= 0:
             depth += 1
-            next_open = _find_tag(lowered, f"<{name}", next_open + len(name) + 1)
+            next_open = _find_tag(lowered, f"<{name}", next_open + len(name) + 1, close)
         depth -= 1
         position = close + len(name) + 2
         if depth == 0:
@@ -131,7 +132,7 @@ def _extract(document: str, chrome_tags: Tuple[str, ...], chrome_roles: Tuple[st
             position = close_end + 1
             continue
         is_chrome = name in chrome_tags or (chrome_roles and "role=" in lowered[start:end] and _has_role(lowered[start:end], chrome_roles))
-        if not closing and name and is_chrome and name not in unbalanced:
+        if not closing and name and is_chrome and name not in unbalanced and len(unbalanced) < MAX_UNBALANCED_PAGE_ELEMENTS:
             element_end = _element_end(lowered, name, position)
             if element_end >= 0:
                 parts.append("\n")

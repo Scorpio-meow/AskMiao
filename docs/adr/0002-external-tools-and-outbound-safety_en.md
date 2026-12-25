@@ -59,3 +59,10 @@ Once the agentic RAG pipeline was in production, the built-in toolset (knowledge
 - **Credential custody**: API keys for custom tools are stored in the database (`auth_config`) and require encryption or secret management appropriate to the deployment.
 - **False positives**: the SSRF guard also blocks legitimate internal APIs on private addresses; such cases must be explicitly allowed at the deployment layer — an accepted trade-off.
 - **Debugging experience**: clients only see an error code, so operations must correlate it with the server log via `error_id`.
+
+---
+
+## Amendments
+
+- **2026-12-25 | Stored credentials go only to their original origin**: point 2's overwriting of tools with the same name keeps the stored credentials only while the tool's origin (scheme, host, port) stays the same; when a re-import or an edit changes the origin, the stored credentials are cleared and the admin enters them again; shared headers and authentication apply only to tools with the same origin as `global_base_url`; an Arazzo workflow sends credentials to one origin only. Trade-off: moving an API to another host, or importing a spec with several hosts, means entering credentials once more; the import result lists the affected tools in `credentials_cleared` and `credentials_not_applied`.
+- **2026-12-25 | Reserved and distinct tool names**: point 1's naming rule stays, but when two MCP tools would get the same name, each of them gets an 8-character hash suffix. Names starting with `mcp_` and the names of built-in tools are reserved: importing a custom API tool with such a name is refused, while parsing a spec or creating a tool by hand adds `api_` in front, so a name always identifies exactly one tool.

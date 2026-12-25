@@ -28,13 +28,43 @@ export const allEndpointsSelected = (selected) => Object.values(selected).every(
 export const toggleAllEndpoints = (selected, endpoints) =>
   selectAllEndpoints(endpoints, !allEndpointsSelected(selected));
 export const selectedEndpoints = (endpoints, selected) => endpoints.filter((ep) => selected[ep.name]);
-export const importPayload = ({ tools, parseResult, defaultBaseUrl, globalAuthToken }) => ({
-  tools,
-  global_base_url: parseResult.base_url || defaultBaseUrl,
-  global_auth_type: globalAuthToken ? 'bearer' : 'none',
-  global_auth_config: globalAuthToken ? { token: globalAuthToken } : {},
-});
 export const isWorkflow = (endpoint) => endpoint.kind === 'workflow';
+const originOf = (url) => {
+  try {
+    if (url.includes('\\')) return url;
+    const { origin } = new URL(url);
+    return origin === 'null' ? url : origin;
+  } catch {
+    return url;
+  }
+};
+export const documentOrigin = (parseResult, defaultBaseUrl) => originOf(parseResult.base_url || defaultBaseUrl);
+export const endpointDestinations = (endpoint, mainOrigin) => {
+  if (isWorkflow(endpoint)) return [...new Set((endpoint.step_targets || []).map((target) => target.slice(target.indexOf(' ') + 1)))];
+  const destination = endpoint.base_url ? originOf(endpoint.base_url) : mainOrigin;
+  return destination ? [destination] : [];
+};
+const acceptsToken = (endpoint) => ['none', 'bearer'].includes(endpoint.auth_type || 'none');
+export const tokenDestinations = (endpoints, mainOrigin) =>
+  [...new Set(endpoints.filter(acceptsToken).flatMap((ep) => endpointDestinations(ep, mainOrigin)))];
+export const defaultApprovedDestinations = (parseResult, defaultBaseUrl) => [documentOrigin(parseResult, defaultBaseUrl)].filter(Boolean);
+export const isTokenHostMissing = (token, destinations, approved) =>
+  Boolean(token) && destinations.length > 0 && !destinations.some((destination) => approved.includes(destination));
+const receivesToken = (endpoint, mainOrigin, approved) => {
+  const destinations = endpointDestinations(endpoint, mainOrigin);
+  return acceptsToken(endpoint) && destinations.length > 0 && destinations.every((destination) => approved.includes(destination));
+};
+export const importPayload = ({ tools, parseResult, defaultBaseUrl, globalAuthToken, approvedDestinations }) => {
+  const mainOrigin = documentOrigin(parseResult, defaultBaseUrl);
+  return {
+    tools: tools.map((tool) => (globalAuthToken && receivesToken(tool, mainOrigin, approvedDestinations)
+      ? { ...tool, auth_type: 'bearer', auth_config: { ...tool.auth_config, token: globalAuthToken } }
+      : tool)),
+    global_base_url: parseResult.base_url || defaultBaseUrl,
+    global_auth_type: 'none',
+    global_auth_config: {},
+  };
+};
 export const endpointBadge = (endpoint) => (isWorkflow(endpoint) ? '工作流程' : endpoint.method);
 export const endpointTarget = (endpoint) => (isWorkflow(endpoint)
   ? [`${endpoint.steps_count} 個步驟`, (endpoint.step_targets || []).join('、')].filter(Boolean).join('：')

@@ -1,28 +1,35 @@
 import { useEffect, useState } from 'react';
 import { adminService, skillService } from '../../services/api';
+import { updateSkillAccess } from '../../services/accessUpdates';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Icon, Spinner } from '../../components/ui';
+import UserEmail from '../../components/UserEmail';
 import { CheckOption } from './FormParts';
 import { getRequestErrorMessage } from './shared';
 import styles from './AiTools.module.css';
 export default function SkillAccessDialog({ skill, onClose, onSaved }) {
   const [users, setUsers] = useState(null);
-  const [restricted, setRestricted] = useState(skill.allowed_user_ids !== null);
-  const [selected, setSelected] = useState(() => new Set(skill.allowed_user_ids || []));
+  const [current, setCurrent] = useState(null);
+  const [restricted, setRestricted] = useState(false);
+  const [selected, setSelected] = useState(new Set());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     let cancelled = false;
-    adminService.getUsers()
-      .then((list) => {
-        if (!cancelled) setUsers(list);
+    Promise.all([adminService.getUsers(), skillService.getSkill(skill.id)])
+      .then(([list, { skill: latest }]) => {
+        if (cancelled) return;
+        setUsers(list);
+        setCurrent(latest);
+        setRestricted(latest.allowed_user_ids !== null);
+        setSelected(new Set(latest.allowed_user_ids || []));
       })
       .catch((err) => {
-        if (!cancelled) setError(getRequestErrorMessage(err, '載入使用者清單失敗'));
+        if (!cancelled) setError(getRequestErrorMessage(err, '載入使用者範圍失敗'));
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [skill.id]);
   const toggle = (userId) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(userId)) next.delete(userId);
@@ -37,8 +44,8 @@ export default function SkillAccessDialog({ skill, onClose, onSaved }) {
     try {
       setSaving(true);
       setError('');
-      await skillService.updateSkillSettings(skill.id, { allowed_user_ids: restricted ? [...selected] : [] });
-      onSaved(`已更新技能「${skill.name}」的使用者範圍`);
+      if (await updateSkillAccess(current, restricted ? [...selected] : null)) onSaved(`已更新技能「${skill.name}」的使用者範圍`);
+      else onClose();
     } catch (err) {
       setError(getRequestErrorMessage(err, '更新使用者範圍失敗'));
     } finally {
@@ -52,51 +59,52 @@ export default function SkillAccessDialog({ skill, onClose, onSaved }) {
       </DialogTitle>
       <DialogContent className={styles.dialogBody}>
         {error && <Alert severity="error">{error}</Alert>}
-        <fieldset className={styles.formSection}>
-          <legend className={styles.formSectionTitle}>使用者範圍</legend>
-          <div className={styles.optionGroup}>
-            <CheckOption
-              type="radio"
-              name="skill-access"
-              checked={!restricted}
-              onChange={() => setRestricted(false)}
-              label="所有使用者"
-            />
-            <CheckOption
-              type="radio"
-              name="skill-access"
-              checked={restricted}
-              onChange={() => setRestricted(true)}
-              label="只限下列使用者"
-              hint={`其他使用者的 AI 看不到這個技能，也無法用 /${skill.name} 指定`}
-            />
-          </div>
-        </fieldset>
-        {restricted && (
-          users === null && !error ? (
-            <div className={styles.loadingRow}><Spinner size="sm" /><span>正在載入使用者清單…</span></div>
-          ) : (
-            <ul className={styles.choiceList} role="list" aria-label="使用者">
-              {(users || []).map((user) => (
-                <li key={user.id}>
-                  <CheckOption
-                    type="checkbox"
-                    checked={selected.has(user.id)}
-                    onChange={() => toggle(user.id)}
-                    label={user.username}
-                    hint={user.email}
-                  />
-                </li>
-              ))}
-            </ul>
-          )
+        {current === null && !error && (
+          <div className={styles.loadingRow}><Spinner size="sm" /><span>正在載入使用者範圍…</span></div>
+        )}
+        {current && (
+          <fieldset className={styles.formSection}>
+            <legend className={styles.formSectionTitle}>使用者範圍</legend>
+            <div className={styles.optionGroup}>
+              <CheckOption
+                type="radio"
+                name="skill-access"
+                checked={!restricted}
+                onChange={() => setRestricted(false)}
+                label="所有使用者"
+              />
+              <CheckOption
+                type="radio"
+                name="skill-access"
+                checked={restricted}
+                onChange={() => setRestricted(true)}
+                label="只限下列使用者"
+                hint={`其他使用者的 AI 看不到這個技能，也無法用 /${skill.name} 指定`}
+              />
+            </div>
+          </fieldset>
+        )}
+        {current && restricted && (
+          <ul className={styles.choiceList} role="list" aria-label="使用者">
+            {users.map((user) => (
+              <li key={user.id}>
+                <CheckOption
+                  type="checkbox"
+                  checked={selected.has(user.id)}
+                  onChange={() => toggle(user.id)}
+                  label={user.username}
+                  hint={<UserEmail user={user} />}
+                />
+              </li>
+            ))}
+          </ul>
         )}
       </DialogContent>
       <DialogActions>
         <Button variant="secondary" onClick={onClose} disabled={saving}>
           取消
         </Button>
-        <Button variant="primary" onClick={handleSave} loading={saving} startIcon={<Icon name="save" size={16} />}>
+        <Button variant="primary" onClick={handleSave} loading={saving} disabled={current === null} startIcon={<Icon name="save" size={16} />}>
           儲存
         </Button>
       </DialogActions>

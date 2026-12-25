@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [2026.12.1](#2026121---2026-12-25) | 2026-12-25 | Hardening based on the full security audit: untrusted content has processing limits everywhere, parsing processes cannot use the network and are not shared between users, and opening a URL found in content needs approval once internal data has been read; an optional email service verifies addresses on registration and on changes; `.env` must gain `EMAIL_ENABLED`, and with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` |
 | [2026.12.0](#2026120---2026-12-23) | 2026-12-23 | Web page previews no longer run scripts by default, and tools listed by a skill need approval by default; attachments, web pages, and tool descriptions are less able to pass for the system, and document parsing, logs, and container permissions are tightened further; versions are now year.month.number |
 | [12.0.0](#1200---2026-12-22) | 2026-12-22 | Documents are parsed in separate processes that are killed past a time or memory limit; deployments that use `deploy/` must add `BACKEND_MEMORY_LIMIT` to `deploy/.env` |
 | [11.1.0](#1110---2026-12-21) | 2026-12-21 | The security log covers knowledge-base, API tool and MCP changes; passwords reject common ones instead of requiring upper- and lowercase letters and a digit; the token revocation list is stored in the database and survives restarts |
@@ -59,6 +60,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 > [!TIP]
 > When upgrading, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. The releases that need manual work, and what it is:
 >
+> - [2026.12.0 → 2026.12.1](docs/upgrading_en.md#upgrading-from-2026120-to-2026121): every environment needs `EMAIL_ENABLED` in `.env` (`false` if you do not need email), or the backend does not start; with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` (empty when no reverse proxy is in front); MCP servers whose OAuth client an admin entered need their issuer filled in, and Arazzo workflows must be imported again; programs that call the API themselves need several changes.
 > - [12.0.0 → 2026.12.0](docs/upgrading_en.md#upgrading-from-1200-to-2026120): `.env` and `deploy/.env` need no changes; programs that call `POST /api/chat/files/{file_id}/view-token` themselves must send `run_scripts`; tools listed in a skill's `allowed-tools` no longer skip approval on their own, so an admin has to turn that back on for skills you trust.
 > - [11.1.0 → 12.0.0](docs/upgrading_en.md#upgrading-from-1110-to-1200): with `deploy/`, `deploy/.env` must gain `BACKEND_MEMORY_LIMIT` (the memory limit of the backend container), or `docker compose` refuses to start.
 > - [10.0.1 → 11.0.0](docs/upgrading_en.md#upgrading-from-1001-to-1100): `.env` and the database need no changes; clients that call `POST /api/chat/send` themselves must change: closing the connection no longer stops the answer (call the stop API instead), streams gain the `stopped` terminal event, a dropped model connection with no answer text sends `error`, and a message sent while the conversation is generating gets `409`.
@@ -73,6 +75,72 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [2026.12.1] - 2026-12-25
+
+> [!IMPORTANT]
+> Every installation needs `EMAIL_ENABLED` in `.env` before upgrading (`false` if you do not need email); without it, the backend does not start. With `deploy/`, also add `FRONT_PROXY_IP` to `deploy/.env` (leave it empty when no reverse proxy is in front); without it, `docker compose` refuses to start. Update the frontend and the backend together. All four containers are created again, and database columns and indexes are added automatically. MCP servers whose OAuth client an admin entered need their issuer filled in, and imported Arazzo workflows must be imported again. See the [upgrade guide](docs/upgrading_en.md#upgrading-from-2026120-to-2026121) for the steps.
+
+### Added
+
+- **Claude Opus 5.6, Fable 5.2, and Sonnet 5.6**: included in the models filled in for a new Claude connection, with the highest reasoning efforts available; on the official API, Anthropic retries a declined request on the model it recommends.
+- **`FRONT_PROXY_IP`**: when a reverse proxy is in front, enter the address it connects from. The backend then knows each user's real address and whether HTTPS is used, so rate limits and login throttling are no longer shared by everyone, and HTTPS deployments can complete MCP OAuth authorization.
+- **Optional email service**: with `EMAIL_ENABLED=true` and a mail server, users verify their email address first when registering, then set the user name and password from the link in the letter. A changed address is confirmed from the new mailbox, and the previous one gets a notice. Existing accounts are marked as unverified and keep working, and their users can send a verification letter from the profile page. `scripts/send_test_email.py` sends a test letter to check the settings; see [Sending email](docs/configuration_en.md#sending-email).
+- **A separate log for admin operations**: admin operations are now written to `security-admin.log`, apart from the other security events; programs that read `security.log` need a change. `GET /health` gains `security_log`, which reads `failing` when the log cannot be written.
+- **Differences after MCP rediscovery**: added, changed, and removed tools, resources, and prompts are listed in the MCP section. When something was added or changed, a server that had approval turned off goes back to asking for approval.
+- **Previews can be retried**: a failed file preview has a "Retry" button, and a single failed PDF page can be reloaded on its own. When a page breaks, a message appears in its place instead of a blank screen.
+- **More security events**: MCP discovery and the start of an authorization, tests of API and MCP tools, tool calls that were not asked about because of "Allow for this question" or a skill's pre-approval (`TOOL_APPROVAL_SKIPPED`), and skill pre-approval that switched off by itself (`SKILL_PREAPPROVAL_REVOKED`) are written to the security log, and approval records now name the item.
+
+### Changed
+
+- **`EMAIL_ENABLED` is a new required setting**: add it to `.env` in every installation. With `false`, registration works as before.
+- **Changing the email address on the profile page**: users can change it themselves and enter their current password to do so. Wrong passwords share the failure counts of logins.
+- **Sign-in state**: signing out ends every token of that session and sends the other tabs of the same browser back to the login page. A network interruption or a busy server while a token is refreshed no longer signs the user out. When an account is disabled, its password is changed, or an API connection is withdrawn, an answer in progress stops within about 3 seconds and is not saved.
+- **Login throttling and registrations**: when failures from one address for one account reach the threshold, only that address is paused for that account; the whole account is paused only after five times as many failures across all addresses, and the threshold for one address across all accounts stays the same. A wrong current password when changing the password counts too. Each address can register at most 100 times per hour, and each account can change its email at most 20 times per hour.
+- **Usernames and emails are unique regardless of case**: accounts that differ only in case can no longer be created, and signing in still needs the original spelling. Existing accounts of this kind can still sign in; the backend lists them in the log when it starts, so that an admin can give them different usernames or emails.
+- **Edits send only the fields that changed**: two admins who change different fields of a user, API connection, MCP server, or API tool no longer overwrite each other. If someone else changed an access list in the meantime, you are asked to open it again.
+- **Choose which hosts receive the token when importing OpenAPI**: only the specification's own host is ticked by default. When a tool's host, protocol, or port changes, its stored credentials are cleared and must be entered again. Specifications cannot use YAML aliases (`*name`).
+- **Arazzo workflows and tool names**: workflows imported earlier ask before they run, even if they are set not to require approval, until they are imported again. A custom tool's name cannot match a built-in tool or start with `mcp_`; existing tools with such names are no longer offered to the model and must be imported or created again.
+- **MCP OAuth shows the issuer and the host of the authorization page first**, and goes there only after you confirm. The existing authorization stays valid until the new one is complete, but changing the URL or the OAuth settings, including filling in the issuer, clears it at once. After a server's transport, command, arguments, or URL changes, it must be discovered again before use; when the scheme, host, or port of its URL changes, its stored header credentials are cleared and must be entered again.
+- **Number and names of MCP tools**: each server can have at most 128 tools, and the rest are skipped. The tool definitions of all enabled servers together can have at most 120,000 characters, and tools that do not fit are not offered to the model. Tools that end up with the same name get an 8-character suffix.
+- **Skill pre-approval switches off by itself**: it is turned off when an API or MCP tool that the skill lists changes, until an admin turns it on again. Updating a skill whose bundled files changed also turns off script execution. The YAML at the top of `SKILL.md` cannot use aliases and is limited to 16,384 characters; skills that break these rules must be rewritten and uploaded again.
+- **"Allow for this question" covers less**: for skill scripts, MCP resources, and MCP prompts it applies to that one item only; another item asks again.
+- **`BLOCK_WEB_TOOLS_AFTER_KB` covers more content**: when it is on, the web tools are also no longer used after a custom API, MCP, or a skill script was used, or conversation files were listed or edited, within the same question.
+- **Storage now counts all messages, answers, and research steps**: the 200 MiB per user used to count only attachments and conversation files. Users close to the limit need to delete conversations or files first.
+- **Text in knowledge base documents is limited**: files whose extracted text is longer than `MAX_FILE_SIZE_MB` × 1,048,576 characters cannot be uploaded, except data files that are split into records. Such documents already in the knowledge base can still be searched, but cannot be reindexed.
+- **Long answers are formatted in the background**, so the page does not freeze. External links in answers show their actual host name, and approval cards mark invisible characters.
+- **Creating and editing CSV files follow one rule to keep text from becoming a formula**: content such as `-3°C`, `+8 hours`, and phone numbers stays as it is.
+- **Programs that call the API need to be adjusted**: `PUT /api/auth/me` needs `current_password` to change the email address. Each item of a `422` contains only `type`, `loc`, and `msg`, without the submitted content, and at most 20 items are listed. `POST /api/auth/refresh` returns `503` for an internal server error; only `401` means the user has to sign in again. When filling in `oauth_client` for an MCP server, send `client_issuer` as well. The [upgrade guide](docs/upgrading_en.md#programs-that-call-the-api-themselves) lists the rest.
+- **Stopping the service waits at most 5 more seconds**: unfinished answers are not saved. Documents whose indexing was not finished are indexed in the background after the next start.
+
+### Fixed
+
+- **Claude Haiku 4.5 works under its dated name**: choosing `claude-haiku-4-5-20251001` from the model list no longer fails because of an unsupported reasoning effort.
+- **Unquoted times in YAML stay as written**: `12:30` no longer becomes 750.
+- **Deleting a document while the index is being rebuilt**: the other documents finish as usual, and the deleted one is no longer listed as failed.
+- **Answers with unusual line separators (U+2028, U+2029, U+0085) no longer lose text**.
+- **Tags in a file stay as they are when the research assistant edits it**, instead of turning into escaped text such as `&lt;`.
+- **Nullable OpenAPI and MCP parameters have the right type**: a parameter that lists `null` first is no longer treated as text.
+- **Editing shared connections and access lists starts from the latest content** instead of overwriting it with old data.
+
+### Security
+
+This release strengthens AskMiao based on the full security audit of 2026-12-24. Updating soon is recommended.
+
+- **Untrusted content has processing limits everywhere**: uploaded files, web pages, API specifications, and responses from MCP servers and model endpoints are limited in size, count, nesting depth, and time. Going over a limit fails only that operation. The limits are listed under [Resource limits](docs/configuration_en.md#resource-limits).
+- **Shared resources have limits per user**: this covers file parsing, text recognition, attachments in progress, reconnections, connection tests, and address lookups. Requests over a limit wait or are asked to try again later. Each user can have at most 20 personal API connections; users who already have more can keep using them.
+- **Document parsing processes cannot use the network at all**: on Linux, UDP and DNS lookups are now blocked in addition to TCP, and the kernel does not need Landlock support for this.
+- **Parsing processes are no longer shared between users**: a process that has handled a file is used only for the same user's later files, and another user gets a new one prepared in the background.
+- **Opening a URL found in content needs approval once internal data has been read**: after a question has read the knowledge base, an attachment (those of earlier questions included), or an external tool's result, the research assistant shows an approval card before it opens a URL that appears only in the text of a web page or document; after a denial, the same site is not asked about again in that question. URLs you typed, search results, and links attached to knowledge base records are not asked about. Clients that handle `approval_required` themselves will see a new `kind`: `web_link`.
+- **Sign-in is checked before an upload is read**: the paths for sending messages and for uploading documents and skills return `401` without reading the body when there is no valid sign-in. Uploads that are too slow are cut off with `408`, and too many large messages sent at the same time get `429`.
+- **Token revocation works per session**: using a refresh token again more than 30 seconds after it was exchanged ends the session on that device; other devices are not affected.
+- **Credentials go only to the intended hosts**: imported API tools send credentials only to confirmed hosts, and workflows send them only to the host of the first step that needs authentication.
+- **API tool parameters are checked against their declaration**: path values that break the rules and undeclared fields and objects are rejected instead of being sent.
+- **MCP OAuth authorization is bound to the admin, the server, and the issuer**: if any of them changes during authorization, it is no longer valid, and tokens are used only for the server they were issued for.
+- **Harder to impersonate the system**: more of the role markers used by models are neutralized, and URLs that appear only in the text of web pages or documents are read at most 20 times per question.
+- **Web page preview links open only in the browser that requested them**: they do not work when sent to someone else.
+- **Database errors no longer put stored data in the logs**: the backend and the `postgres` container record only the error code and a summary.
+- **Logs take up a limited amount of space**: the four containers in `deploy/docker-compose.yml` now name the `json-file` logging driver and each keep about the last 50 MB. Exception messages, paths, and user agents are shortened, and repeated events within a short time are counted together.
 
 ## [2026.12.0] - 2026-12-23
 

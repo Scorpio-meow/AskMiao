@@ -1,6 +1,8 @@
-import api, { User } from './api';
+import api, { SessionEndedError, endSession, User } from './api';
+import { requestErrorMessage } from '../components/LlmConnections/requestErrorMessage';
 import { describeRequestError } from '../utils/secureLogger';
 import { resetSession } from '../utils/sessionReset';
+import { clearAuth, storedTokenOwner } from '../utils/tokenUtils';
 const TOKEN_KEY = 'access_token';
 const USER_KEY = 'user_info';
 export interface Tokens {
@@ -16,6 +18,11 @@ export const LOGOUT_UNCONFIRMED_NOTICE: LoginNotice = {
   message: '無法向伺服器確認登出，這個瀏覽器中的登入憑證可能仍然有效。若在共用電腦上，請待連線恢復後重新登入再登出一次，或清除此網站的 Cookie。',
   severity: 'warning',
 };
+export interface RegistrationStatus {
+  enabled: boolean;
+  emailVerification: boolean;
+}
+export type NewAccount = { username: string; password: string } & ({ email: string } | { token: string });
 export interface RegisterLoginResult {
   success: boolean;
   user?: User;
@@ -43,36 +50,21 @@ const withTimeout = async <T>(
   }
 };
 class AuthService {
-  async register(username: string, email: string, password: string): Promise<RegisterLoginResult> {
+  async register(account: NewAccount): Promise<RegisterLoginResult> {
+    const path = 'token' in account ? '/auth/register/complete' : '/auth/register';
     try {
       const response = await withTimeout(
-        (signal) => api.post<{ user: User; tokens: Tokens }>('/auth/register', {
-          username,
-          email,
-          password
-        }, { signal }),
+        (signal) => api.post<{ user: User; tokens: Tokens }>(path, account, { signal }),
         45000
       );
       const { user, tokens } = response.data;
-      this.saveTokens(tokens);
-      this.saveUser(user);
+      this.startSession(tokens, user);
       return { success: true, user, tokens };
     } catch (error: any) {
       console.error('註冊失敗:', describeRequestError(error));
-      let errorMessage = error.isTimeout ? error.message : '註冊失敗';
-      if (!error.isTimeout && error.response?.data?.detail) {
-        const detail = error.response.data.detail;
-        if (Array.isArray(detail)) {
-          errorMessage = detail.map((err: any) => err.msg || err).join(', ');
-        } else if (typeof detail === 'string') {
-          errorMessage = detail;
-        } else if (typeof detail === 'object') {
-          errorMessage = detail.msg || JSON.stringify(detail);
-        }
-      }
       return {
         success: false,
-        error: errorMessage
+        error: error.isTimeout ? error.message : requestErrorMessage(error, '註冊失敗')
       };
     }
   }
@@ -86,8 +78,7 @@ class AuthService {
         45000
       );
       const { user, tokens } = response.data;
-      this.saveTokens(tokens);
-      this.saveUser(user);
+      this.startSession(tokens, user);
       return { success: true, user, tokens };
     } catch (error: any) {
       console.error('登入失敗:', describeRequestError(error));
@@ -108,19 +99,8 @@ class AuthService {
       };
     }
   }
-  async logout(): Promise<boolean> {
-    try {
-      await withTimeout(
-        (signal) => api.post('/auth/logout', {}, { signal }),
-        10000
-      );
-      return true;
-    } catch (error) {
-      console.error('登出請求失敗:', describeRequestError(error));
-      return false;
-    } finally {
-      this.clearAuth();
-    }
+  logout(): Promise<boolean> {
+    return endSession();
   }
   async getCurrentUser(): Promise<User> {
     try {
@@ -128,9 +108,7 @@ class AuthService {
         (signal) => api.get<User>('/auth/me', { signal }),
         90000
       );
-      const user = response.data;
-      this.saveUser(user);
-      return user;
+      return this.saveOwnProfile(response.data);
     } catch (error: any) {
       if (error.isTimeout && import.meta.env.DEV) {
         console.debug('getCurrentUser timeout (DevTunnels may be slow)');
@@ -148,7 +126,7 @@ class AuthService {
         }, { signal }),
         45000
       );
-      this.clearAuth();
+      clearAuth();
       return { success: true, message: response.data.message };
     } catch (error: any) {
       console.error('修改密碼失敗:', describeRequestError(error));
@@ -159,12 +137,37 @@ class AuthService {
       };
     }
   }
-  async isRegistrationOpen(): Promise<boolean> {
-    const response = await withTimeout(
-      (signal) => api.get<{ enabled: boolean }>('/auth/registration', { signal }),
+  async getRegistrationStatus(): Promise<RegistrationStatus> {
+    const { data } = await withTimeout(
+      (signal) => api.get<{ enabled: boolean; email_verification: boolean }>('/auth/registration', { signal }),
       10000
     );
-    return response.data.enabled;
+    return { enabled: data.enabled, emailVerification: data.email_verification };
+  }
+  async requestRegistrationEmail(email: string): Promise<void> {
+    await withTimeout((signal) => api.post('/auth/register/email', { email }, { signal }));
+  }
+  async updateEmail(email: string, currentPassword: string): Promise<{ user: User; verificationSent: boolean }> {
+    const response = await withTimeout((signal) => api.put<User & { verification_sent: boolean }>('/auth/me', {
+      email,
+      current_password: currentPassword
+    }, { signal }));
+    const { verification_sent: verificationSent, ...user } = response.data;
+    return { user: this.saveOwnProfile(user), verificationSent };
+  }
+  async confirmEmail(token: string): Promise<User> {
+    const response = await withTimeout((signal) => api.post<User>('/auth/me/email/confirm', { token }, { signal }));
+    return this.saveOwnProfile(response.data);
+  }
+  private saveOwnProfile(user: User): User {
+    if (String(user.id) !== storedTokenOwner()) throw new SessionEndedError();
+    this.saveUser(user);
+    return user;
+  }
+  private startSession(tokens: Tokens, user: User) {
+    resetSession();
+    this.saveTokens(tokens);
+    this.saveUser(user);
   }
   saveTokens(tokens: Tokens) {
     if (tokens.access_token) {
@@ -187,11 +190,6 @@ class AuthService {
   }
   isAuthenticated(): boolean {
     return !!this.getAccessToken();
-  }
-  clearAuth() {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-    resetSession();
   }
 }
 const authService = new AuthService();

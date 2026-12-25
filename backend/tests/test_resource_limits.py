@@ -5,6 +5,7 @@ import threading
 import time
 import zipfile
 from dataclasses import replace
+from datetime import datetime, timedelta
 import pymupdf as fitz
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -30,7 +31,7 @@ from app.core.limits import (
     MAX_TOOL_RESULT_CHARS,
     MIB,
 )
-from app.models import Conversation, FileAttachment, LlmConnection, Message, MessageCreate
+from app.models import Conversation, FileAttachment, LlmConnection, Message, MessageCreate, User
 from app.models import database
 from app.models.database import Base
 from app.rag import agent as agent_module
@@ -38,7 +39,7 @@ from app.rag.research_session import ResearchSession
 from app.core.html_text import extract_text_and_title
 from app.rag.tools import ResearchToolRegistry
 from app.services import conversation_files as conversation_files_module
-from app.services import pdf_service
+from app.services import file_builders, pdf_service
 from app.services.chat_service import AttachmentQuotaExceeded, ChatService
 from app.services.document_processor import DocumentLimitExceeded, DocumentProcessor, DocumentRejected
 from test_agent_guardrails import research
@@ -59,40 +60,47 @@ def body_limit_client():
     @app.post("/api/documents/upload")
     async def upload(request: Request):
         return {"size": len(await request.body())}
+    @app.post("/api/chat/instructions")
+    async def small(request: Request):
+        return {"size": len(await request.body())}
     app.add_middleware(RequestBodyLimitMiddleware)
     return TestClient(app)
-def test_unauthenticated_large_body_is_rejected_before_parsing():
+def test_oversized_body_is_rejected_before_parsing():
     client = body_limit_client()
     oversized = b"x" * (MAX_REQUEST_BODY_BYTES + 1)
-    assert client.post("/api/chat/send", content=oversized).status_code == 413
+    assert client.post("/api/chat/instructions", content=oversized).status_code == 413
     def chunks():
         for _ in range(3):
             yield b"x" * (MAX_REQUEST_BODY_BYTES // 2)
-    assert client.post("/api/chat/send", content=chunks()).status_code == 413
-    assert client.post("/api/chat/send", content=b"x" * 100).json() == {"size": 100}
+    assert client.post("/api/chat/instructions", content=chunks()).status_code == 413
+    assert client.post("/api/chat/instructions", content=b"x" * 100).json() == {"size": 100}
 def test_valid_access_token_raises_limit_for_large_body_routes(monkeypatch):
-    claims = {b"Bearer member": {"is_admin": False}, b"Bearer admin": {"is_admin": True}}
-    monkeypatch.setattr(body_limit, "_access_token_claims", lambda headers: claims.get(headers.get(b"authorization")))
+    users = {b"Bearer member": {"user_id": 1, "is_admin": False}, b"Bearer admin": {"user_id": 2, "is_admin": True}}
+    monkeypatch.setattr(body_limit, "_access_token_user", lambda headers: users.get(headers.get(b"authorization")))
     client = body_limit_client()
     payload = b"x" * (2 * MIB)
-    assert client.post("/api/chat/send", content=payload, headers={"Authorization": "Bearer bad"}).status_code == 413
+    assert client.post("/api/chat/send", content=payload, headers={"Authorization": "Bearer bad"}).status_code == 401
     assert client.post("/api/chat/send", content=payload, headers={"Authorization": "Bearer member"}).json() == {"size": 2 * MIB}
-    assert client.post("/api/documents/upload", content=payload, headers={"Authorization": "Bearer member"}).status_code == 413
+    assert client.post("/api/documents/upload", content=payload, headers={"Authorization": "Bearer member"}).status_code == 403
     assert client.post("/api/documents/upload", content=payload, headers={"Authorization": "Bearer admin"}).json() == {"size": 2 * MIB}
 def test_access_token_check_requires_signed_unrevoked_access_token(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     monkeypatch.setattr(database, "SessionLocal", Session)
+    now = datetime.utcnow() - timedelta(minutes=5)
+    with Session() as db:
+        db.add(User(id=1, username="u", email="u@example.com", hashed_password="x", is_active=True, is_admin=True,
+                    role="admin", created_at=now, tokens_valid_after=now))
+        db.commit()
     token = create_token_pair({"user_id": 1, "username": "u", "is_admin": True})
     header = {b"authorization": f"Bearer {token['access_token']}".encode()}
-    claims = body_limit._access_token_claims(header)
-    assert claims["sub"] == "1" and claims["is_admin"] is True
-    assert body_limit._access_token_claims({b"authorization": f"Bearer {token['refresh_token']}".encode()}) is None
-    assert body_limit._access_token_claims({b"authorization": b"Bearer not-a-token"}) is None
+    assert body_limit._access_token_user(header) == {"user_id": 1, "is_admin": True}
+    assert body_limit._access_token_user({b"authorization": f"Bearer {token['refresh_token']}".encode()}) is None
+    assert body_limit._access_token_user({b"authorization": b"Bearer not-a-token"}) is None
     with Session() as db:
         assert revoke_token(db, token["access_token"])
-    assert body_limit._access_token_claims(header) is None
+    assert body_limit._access_token_user(header) is None
     engine.dispose()
 @pytest.mark.parametrize("url", [
     "https://attacker.example/pixel.png",
@@ -121,9 +129,13 @@ def db():
                            poolclass=__import__("sqlalchemy.pool", fromlist=["StaticPool"]).StaticPool)
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
+    add_users(session, 1, 7)
     yield session
     session.close()
     engine.dispose()
+def add_users(db, *user_ids):
+    db.add_all(User(id=user_id, username=f"u{user_id}", email=f"u{user_id}@example.com", hashed_password="x", tokens_valid_after=datetime.utcnow()) for user_id in user_ids)
+    db.commit()
 def add_connection(db, owner_id, models=("model-a",)):
     connection = LlmConnection(name="測試連線", provider="ollama", api_base="http://127.0.0.1:9",
                                models=json.dumps(list(models)), owner_id=owner_id)
@@ -184,7 +196,7 @@ async def test_stream_slot_is_held_until_the_generation_ends_not_until_the_clien
     with pytest.raises(HTTPException) as exc_info:
         await send()
     assert exc_info.value.status_code == 429
-    assert await chat_api.stop_generation(conversation_ids[0], user_id=7) == {"stopped": True}
+    assert await chat_api.stop_generation(conversation_ids[0], db=db, user_id=7) == {"stopped": True}
     assert chat_api._active_streams == {7: limit - 1}
     stream = (await send()).body_iterator
     assert "event: start" in await stream.__anext__()
@@ -195,7 +207,7 @@ async def test_stream_slot_is_held_until_the_generation_ends_not_until_the_clien
 def test_attachment_storage_quota(monkeypatch, db):
     monkeypatch.setattr(conversation_files_module, "MAX_USER_ATTACHMENT_STORAGE_BYTES", 1000)
     service = ChatService()
-    service.save_message(db, 1, "q", True, context_used="x" * 900)
+    service.save_message(db, 1, "q", True, context_used="x" * 899)
     service.ensure_attachment_quota(db, 1, 100)
     with pytest.raises(AttachmentQuotaExceeded):
         service.ensure_attachment_quota(db, 1, 101)
@@ -205,10 +217,10 @@ def test_attachment_text_is_stored_only_within_the_quota(monkeypatch, db):
     context = json.dumps({"attachments": [{"filename": "a.txt"}]})
     message = service.save_message(db, 1, "q", True, context_used=context)
     monkeypatch.setattr(conversation_files_module, "MAX_USER_ATTACHMENT_STORAGE_BYTES", len(context) + 50)
-    service.save_attachment_texts(db, message.id, ["x" * 100])
+    service.save_attachment_texts(db, 1, message.conversation_id, message.id, ["x" * 100])
     db.refresh(message)
     assert message.context_used == context
-    service.save_attachment_texts(db, message.id, ["x" * 10])
+    service.save_attachment_texts(db, 1, message.conversation_id, message.id, ["x" * 10])
     db.refresh(message)
     assert json.loads(message.context_used)["attachments"][0]["content"] == "x" * 10
 @pytest.mark.anyio
@@ -226,6 +238,7 @@ async def test_concurrent_attachment_messages_cannot_exceed_the_quota(monkeypatc
     monkeypatch.setattr(chat_api.chat_service, "ensure_attachment_quota", slow_check)
     monkeypatch.setattr(chat_api, "get_rag_system", lambda: EndlessRag())
     with Session() as session:
+        add_users(session, 1)
         connection_id = add_connection(session, owner_id=1).id
     async def send():
         try:
@@ -335,7 +348,7 @@ def test_attachment_xml_budget_follows_content_types(tmp_path):
     renamed = write_zip(tmp_path / "renamed.docx", {"[Content_Types].xml": CONTENT_TYPES_XML, "word/body.bin": xml_body})
     with pytest.raises(DocumentLimitExceeded, match="XML"):
         DocumentProcessor.extract_text_from_file(renamed, DOCX_TYPE, limits, None)
-    media = write_zip(tmp_path / "media.docx", {"[Content_Types].xml": CONTENT_TYPES_XML, "word/media/image1.png": xml_body})
+    media = write_zip(tmp_path / "media.docx", {"[Content_Types].xml": CONTENT_TYPES_XML, "word/media/image1.png": b"\x89PNG\r\n\x1a\n" + xml_body})
     DocumentProcessor._check_ooxml_archive(media, limits, builds_dom=True)
     DocumentProcessor._check_ooxml_archive(renamed, limits, builds_dom=False)
     rels = write_zip(tmp_path / "rels.docx", {"[Content_Types].xml": "<Types/>", "word/_rels/body.bin.rels": xml_body})
@@ -380,7 +393,7 @@ def test_rejected_attachment_is_reported_to_the_model(monkeypatch):
 @pytest.mark.anyio
 async def test_attachment_extractions_are_bounded_process_wide(monkeypatch):
     assert agent_module.extraction_slots._value == MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS
-    monkeypatch.setattr(agent_module, "extraction_slots", asyncio.Semaphore(MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS))
+    monkeypatch.setattr(agent_module, "extraction_slots", file_builders.ExtractionSlots(MAX_CONCURRENT_ATTACHMENT_EXTRACTIONS))
     lock = threading.Lock()
     running = {"now": 0, "peak": 0}
     def slow_extract(fname, ftype, url, ocr):
@@ -443,3 +456,31 @@ async def test_filter_records_bounds_date_range_and_limit():
     assert result["returned_count"] <= 50
     too_long = await registry.filter_and_count_records(date_range="2026-08-01 " * 100)
     assert "error" in too_long
+@pytest.mark.anyio
+async def test_stopping_an_answer_keeps_the_parse_slot_until_the_parser_ends(monkeypatch):
+    slots = file_builders.ExtractionSlots(1)
+    monkeypatch.setattr(agent_module, "extraction_slots", slots)
+    started, finish = threading.Event(), threading.Event()
+    def slow_extract(fname, ftype, url, ocr):
+        started.set()
+        finish.wait(20)
+        return "內容"
+    monkeypatch.setattr(agent_module, "_extract_attachment_text", slow_extract)
+    monkeypatch.setattr(agent_module, "_attachment_ocr", lambda: None)
+    registry = ResearchToolRegistry()
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda user_id=None, conversation_id=None, requested_skill=None: [])
+    attachments = [FileAttachment(filename="a.txt", file_type="text/plain", data_url=data_url(10))]
+    async def ask():
+        return [event async for event in research(agent_module.ResearchAgent(tool_registry=registry), "摘要", attachments=attachments, approval_user_id=1)]
+    task = asyncio.create_task(ask())
+    try:
+        assert await asyncio.to_thread(started.wait, 20)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert slots.locked()
+    finally:
+        finish.set()
+    async with asyncio.timeout(20):
+        while slots.locked():
+            await asyncio.sleep(0.01)

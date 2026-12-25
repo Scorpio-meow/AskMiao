@@ -3,6 +3,7 @@ import { adminService } from '../../services/api';
 import { parseServerDate } from '../../utils/serverDate';
 import { Alert, Button, Chip, ConfirmDialog, Icon } from '../../components/ui';
 import { requestErrorMessage } from '../../components/LlmConnections/requestErrorMessage';
+import UserEmail from '../../components/UserEmail';
 import UserCreateDialog from './UserCreateDialog';
 import UserEditDialog from './UserEditDialog';
 import UserPasswordDialog from './UserPasswordDialog';
@@ -84,7 +85,7 @@ export default function UsersCard({ users, currentUserId, onUsersChanged, onAcce
                       {isSelf && <Chip label="你" size="sm" color="info" />}
                     </span>
                   </td>
-                  <td className={styles.wrapCell}>{user.email}</td>
+                  <td className={styles.wrapCell}><UserEmail user={user} /></td>
                   <td>
                     <div className={styles.chipStack}>
                       <Chip label={user.is_active ? '已啟用' : '已停用'} color={user.is_active ? 'success' : 'error'} size="sm" />

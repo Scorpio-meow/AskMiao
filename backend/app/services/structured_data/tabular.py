@@ -1,11 +1,12 @@
 import csv
 import itertools
+import os
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 import openpyxl
 from openpyxl.utils import get_column_letter
-from .models import StructuredRecord
-from .render import row_header
-from .values import is_link, make_label, render_scalar, unique_links
+from .models import StructuredRecord, TextBudget
+from .render import header_size, row_header
+from .values import is_link, make_label, render_scalar, shortened, unique_links
 TEXT_ENCODINGS = ("utf-8", "utf-8-sig", "big5", "gbk", "gb2312", "latin1")
 BOM = "﻿"
 class _ColumnNames:
@@ -39,6 +40,7 @@ def records_from_rows(
     sheet: Optional[str],
     fallback_name: Callable[[int], str],
     counter: Iterator[int],
+    budget: TextBudget,
 ) -> List[StructuredRecord]:
     columns: Optional[_ColumnNames] = None
     records: List[StructuredRecord] = []
@@ -51,9 +53,11 @@ def records_from_rows(
         fields = tuple((columns.name(index), cell) for index, cell in enumerate(cells) if cell)
         values = {name: value for name, value in fields}
         label = next((make_label(values[name]) for name in label_fields if values.get(name)), None)
+        header = row_header(row_number, sheet)
+        budget.spend(header_size(header, label) + sum(len(name) + len(value) + 3 for name, value in fields))
         records.append(StructuredRecord(
             record_index=next(counter),
-            header=row_header(row_number, sheet),
+            header=header,
             label=label,
             fields=fields,
             links=unique_links(value for _, value in fields if is_link(value)),
@@ -78,7 +82,8 @@ def _csv_cells(row: Sequence[str], first: bool) -> List[str]:
 def records_from_csv(file_path: str, label_fields: Sequence[str]) -> List[StructuredRecord]:
     rows = read_csv_rows(file_path)
     numbered = ((number, _csv_cells(row, number == 1)) for number, row in enumerate(rows, start=1))
-    return records_from_rows(numbered, label_fields, None, _csv_column_name, itertools.count(1))
+    budget = TextBudget(os.path.getsize(file_path))
+    return records_from_rows(numbered, label_fields, None, _csv_column_name, itertools.count(1), budget)
 def _xlsx_rows(sheet) -> Iterator[Tuple[int, List[str]]]:
     for number, values in enumerate(sheet.iter_rows(min_row=1, values_only=True), start=1):
         yield number, [render_scalar(value) or "" for value in values]
@@ -86,10 +91,11 @@ def records_from_xlsx(file_path: str, label_fields: Sequence[str]) -> List[Struc
     workbook = openpyxl.load_workbook(file_path, data_only=True, read_only=True)
     try:
         counter = itertools.count(1)
+        budget = TextBudget(os.path.getsize(file_path))
         records: List[StructuredRecord] = []
         for sheet_name in workbook.sheetnames:
             records.extend(records_from_rows(
-                _xlsx_rows(workbook[sheet_name]), label_fields, sheet_name, _xlsx_column_name, counter
+                _xlsx_rows(workbook[sheet_name]), label_fields, shortened(sheet_name), _xlsx_column_name, counter, budget
             ))
         return records
     finally:

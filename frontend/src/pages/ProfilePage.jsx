@@ -7,6 +7,7 @@ import InstructionsCard from '../components/InstructionsCard/InstructionsCard';
 import ConnectionFormDialog from '../components/LlmConnections/ConnectionFormDialog';
 import ConnectionTestDialog from '../components/LlmConnections/ConnectionTestDialog';
 import ConnectionList from '../components/LlmConnections/ConnectionList';
+import EmailSettings from './EmailSettings';
 import { LOGOUT_UNCONFIRMED_NOTICE } from '../services/authService';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { parseServerDate } from '../utils/serverDate';
@@ -140,13 +141,16 @@ const LlmConnectionsCard = ({ isAdmin }) => {
 };
 const ProfilePage = () => {
   const navigate = useNavigate();
-  const { user, logout, changePassword } = useAuth();
+  const { user, logout, getCurrentUser, updateEmail, changePassword } = useAuth();
   const [submitting, setSubmitting] = useState(false);
   const [dialogError, setDialogError] = useState('');
   const [mismatch, setMismatch] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState(false);
   const [passwordData, setPasswordData] = useState(EMPTY_PASSWORD_FORM);
   useDocumentTitle('個人資料');
+  useEffect(() => {
+    getCurrentUser();
+  }, [getCurrentUser]);
   const openPasswordDialog = () => {
     setPasswordData(EMPTY_PASSWORD_FORM);
     setDialogError('');
@@ -215,10 +219,7 @@ const ProfilePage = () => {
             <dt className={styles.infoLabel}>使用者名稱</dt>
             <dd className={styles.infoValue}>{user.username}</dd>
           </div>
-          <div className={styles.infoItem}>
-            <dt className={styles.infoLabel}>電子郵件</dt>
-            <dd className={styles.infoValue}>{user.email}</dd>
-          </div>
+          <EmailSettings user={user} onUpdate={updateEmail} />
           <div className={styles.infoItem}>
             <dt className={styles.infoLabel}>角色</dt>
             <dd className={styles.infoValue}>{user.role}</dd>

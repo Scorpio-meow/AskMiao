@@ -146,16 +146,15 @@ class BM25StoreManager:
             for chunk_id in chunk_ids:
                 writer.delete_by_term("doc_id", str(chunk_id))
         self._write(apply, "delete")
+    def query_terms(self, query: str) -> List["Term"]:
+        return query_terms(self._create_bm25_schema(), query, QUERY_FIELDS) if HAS_WHOOSH else []
     def search(
-        self, query: str, chunks: Dict[int, Document], top_k: int = 50, chunk_ids: Optional[List[int]] = None
+        self, terms: List["Term"], chunks: Dict[int, Document], top_k: int = 50, chunk_ids: Optional[List[int]] = None
     ) -> List[Tuple[Document, float]]:
-        if not HAS_WHOOSH or self.bm25_index is None or chunk_ids == []:
+        if not terms or self.bm25_index is None or chunk_ids == []:
             return []
         if self.bm25_searcher is None:
             self.bm25_searcher = self.bm25_index.searcher(weighting=scoring.BM25F())
-        terms = query_terms(self.bm25_index.schema, query, QUERY_FIELDS)
-        if not terms:
-            return []
         id_filter = None if chunk_ids is None else Or([Term("doc_id", str(chunk_id)) for chunk_id in chunk_ids])
         results = self.bm25_searcher.search(Or(terms), limit=top_k, filter=id_filter)
         hits = ((chunks.get(int(hit["doc_id"])), float(hit.score)) for hit in results)

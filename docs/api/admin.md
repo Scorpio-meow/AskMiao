@@ -16,13 +16,15 @@
 
 > 本模組所有端點都需要**管理員**權限。
 
+管理操作的安全事件（名稱以 `ADMIN_` 開頭）寫入 `LOG_DIR/security-admin.log`；`ADMIN_ACCESS_DENIED` 與其他安全事件寫入 `LOG_DIR/security.log`。
+
 ## 使用者管理
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| GET | `/api/admin/users` | 所有使用者，每筆為 `UserProfile`（`id`、`username`、`email`、`role`、`is_active`、`is_admin`、`created_at`、`last_login`），不含 `hashed_password` |
-| PUT | `/api/admin/users/{user_id}` | 更新 `username`、`email`、`is_active`、`is_admin`（只需帶入要變更的欄位）；名稱或電子郵件重複時回傳 `400`（`使用者名稱已存在`、`電子郵件已存在`） |
-| POST | `/api/admin/users` | 新增使用者：主體 `username`、`email`、`password`、`is_admin`，套用與自行註冊相同的規則；不符或重複時回傳 `400` 與原因，超過長度上限（`username` 50、`email` 254、`password` 256 字元）時回傳 `422`，成功回傳 `201` 與 `UserProfile` |
+| GET | `/api/admin/users` | 所有使用者，每筆為 `UserProfile`（`id`、`username`、`email`、`role`、`is_active`、`is_admin`、`created_at`、`last_login`、`email_verified`），不含 `hashed_password`；`email_verified` 表示電子郵件是否驗證過，`EMAIL_ENABLED=false` 時是 `null` |
+| PUT | `/api/admin/users/{user_id}` | 更新 `username`、`email`、`is_active`、`is_admin`（只需帶入要變更的欄位）；名稱或電子郵件重複（不分大小寫）時回傳 `400`（`使用者名稱已存在`、`電子郵件已存在`；同時有另一個請求用了相同的值時為 `使用者名稱或電子郵件已被使用`）。變更 `email` 立即生效，不寄驗證信，帳號隨即變成未驗證 |
+| POST | `/api/admin/users` | 新增使用者：主體 `username`、`email`、`password`、`is_admin`，套用與自行註冊相同的規則；不符或重複時回傳 `400` 與原因，超過長度上限（`username` 50、`email` 254、`password` 256 字元）時回傳 `422`，成功回傳 `201` 與 `UserProfile`。新帳號的電子郵件是未驗證，照常使用，本人可以在個人資料寄驗證信 |
 | PUT | `/api/admin/users/{user_id}/password` | 重設密碼：主體 `{"new_password": "..."}`，須符合註冊時的密碼規則（至少 8 字元、不能是常見密碼）；成功後該帳號已簽發的權杖全部失效。不能用來變更自己的密碼（`400`，請改用 [`POST /api/auth/change-password`](auth.md#post-apiauthchange-password)） |
 | GET | `/api/admin/users/{user_id}/llm-connections` | `{"personal": [...], "shared": [...]}`：該帳號的個人連線，以及每個共用連線另帶 `all_users`（開放給所有帳號）與 `allowed`（這個帳號能否使用） |
 | PUT | `/api/admin/users/{user_id}/llm-connections` | 主體 `{"shared_connection_ids": [...]}`：把帳號加入列出的限定帳號共用連線，並從其餘限定帳號的共用連線移除；開放給所有帳號的連線不受影響，不存在的連線 ID 回傳 `400`。回傳與 GET 相同的格式 |
@@ -58,7 +60,7 @@
 | GET | `/api/admin/conversations/{conversation_id}/messages` | 任一對話的全部訊息（依時間先後）；直接序列化資料表，含原始 `context_used` |
 | DELETE | `/api/admin/conversations/{conversation_id}` | 刪除任一對話與訊息 |
 | GET | `/api/admin/documents` | 全部文件（新到舊），欄位與 `GET /api/documents/` 相同，不含完整文字 |
-| DELETE | `/api/admin/documents/{document_id}` | 與 `DELETE /api/documents/{document_id}` 相同：刪除資料庫紀錄、片段與索引，以及上傳原檔 |
+| DELETE | `/api/admin/documents/{document_id}` | 與 [`DELETE /api/documents/{document_id}`](documents.md#delete-apidocumentsdocument_id) 相同：刪除資料庫紀錄、片段與索引，以及上傳原檔 |
 
 管理員查看或刪除他人的對話會寫入安全日誌並記錄操作的管理員：`ADMIN_CONVERSATIONS_LISTED`（列出的對話數）、`ADMIN_CONVERSATION_READ` 與 `ADMIN_CONVERSATION_DELETED`（對話 id、對話擁有者與訊息數），不記標題與內容。
 
@@ -119,7 +121,7 @@
 - `PUT /api/admin/llm-connections/{connection_id}`：只更新有帶的欄位，規則同 [API 連線](llm-connections.md) 的 `PUT`（欄位不可設為 `null`、`api_key` 不可為空字串、變更 `provider` 或 `api_base` 時清除原本的金鑰）；`allowed_user_ids` 的規則同上。
 - `DELETE /api/admin/llm-connections/{connection_id}`：刪除連線，所有帳號都無法再使用。
 
-共用連線的 API 位址不受公開位址的限制，可以指向內部網路（例如本機的 Ollama 或 vLLM）。新增、更新與刪除會以 `ADMIN_LLM_CONNECTION_*` 寫入安全日誌。更新後不再提供某個系統模型所用的模型，或刪除連線時，該用途的指定會一併取消（見 [系統模型](#系統模型)）。
+共用連線的 API 位址不受公開位址的限制，可以指向內部網路（例如本機的 Ollama 或 vLLM）。新增、更新與刪除會以 `ADMIN_LLM_CONNECTION_*` 寫入安全日誌：新增與更新記錄 API 位址（`api_base`），更新另列出改變的欄位名稱（`changed`），都不含金鑰。更新後不再提供某個系統模型所用的模型，或刪除連線時，該用途的指定會一併取消（見 [系統模型](#系統模型)）。
 
 ## 系統模型
 

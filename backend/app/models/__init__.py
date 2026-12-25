@@ -12,6 +12,7 @@ from app.core.limits import (
     MAX_CHAT_ATTACHMENTS_TOTAL_BYTES,
     MAX_CHAT_MESSAGE_CHARS,
 )
+from app.core.config import settings
 from app.core.llm_client import REASONING_EFFORT_VALUES
 from .database import Base
 class User(Base):
@@ -27,14 +28,20 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_login = Column(DateTime, nullable=True)
     tokens_valid_after = Column(DateTime, nullable=False)
+    email_verified_at = Column(DateTime, nullable=True)
     
     conversations = relationship("Conversation", back_populates="user")
+    @property
+    def email_verified(self) -> Optional[bool]:
+        return self.email_verified_at is not None if settings.EMAIL_ENABLED else None
 class RevokedToken(Base):
     __tablename__ = "revoked_tokens"
     token_hash = Column(String(64), primary_key=True)
     expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True)
 class Conversation(Base):
     __tablename__ = "conversations"
+    __table_args__ = {"sqlite_autoincrement": True}
     
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
@@ -46,6 +53,7 @@ class Conversation(Base):
     messages = relationship("Message", back_populates="conversation")
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = {"sqlite_autoincrement": True}
     
     id = Column(Integer, primary_key=True, index=True)
     conversation_id = Column(Integer, ForeignKey("conversations.id"), index=True)
@@ -83,6 +91,7 @@ class Document(Base):
     uploaded_by = Column(Integer, ForeignKey("users.id"), index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     is_processed = Column(Boolean, default=False)
+    index_attempts = Column(Integer, default=0)
 class RagChunk(Base):
     __tablename__ = "rag_chunks"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -273,7 +282,7 @@ class UserResponse(BaseModel):
     is_active: bool
     is_admin: bool
     created_at: datetime
-DATA_URL_HEADER_PATTERN = re.compile(r"^data:[\w.+-]+/[\w.+-]+(;[\w.+-]+=[\w.+-]+)*;base64$", re.IGNORECASE)
+DATA_URL_HEADER_PATTERN = re.compile(r"^data:[\w.+-]+/[\w.+-]+(;[\w.+-]+=[\w.+-]+)*;base64$", re.IGNORECASE | re.ASCII)
 BASE64_BODY_PATTERN = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
 def decoded_data_url_size(data_url: str) -> int:
     body = data_url.split(",", 1)[1]
@@ -303,7 +312,7 @@ class MessageCreate(BaseModel):
     conversation_id: Optional[int] = None
     connection_id: int
     model_name: str = Field(min_length=1, max_length=200)
-    reasoning_effort: Optional[str] = "medium"
+    reasoning_effort: Optional[str] = Field(default="medium", max_length=20)
     mode: str = Field(default=RESEARCH_MODE, pattern=CHAT_MODE_PATTERN)
     allow_web: bool = True
     attachments: Optional[List[FileAttachment]] = Field(default=[], max_length=MAX_CHAT_ATTACHMENTS)

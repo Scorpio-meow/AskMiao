@@ -6,8 +6,9 @@ import logging
 import re
 import tempfile
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Callable, Optional, List, Dict, Set, Tuple
+from typing import Callable, Optional, List, Dict, Set, Tuple, Union
 import pymupdf as fitz
 from fontTools.ttLib import TTFont
 from pypdf import PdfReader
@@ -203,11 +204,26 @@ class PDFService:
         return Path(directory, f"{int(page_idx)}.png")
     @classmethod
     def extract_text_robust(cls, file_path: str, limits: ExtractionLimits, ocr: Optional[PageOcr]) -> str:
-        with tempfile.TemporaryDirectory() as image_dir:
+        text = cls.begin_extraction(file_path, limits, ocr)
+        return text() if callable(text) else text
+    @classmethod
+    def begin_extraction(cls, file_path: str, limits: ExtractionLimits, ocr: Optional[PageOcr]) -> Union[str, Callable[[], str]]:
+        image_dir = tempfile.TemporaryDirectory()
+        try:
             pages = run_isolated(
-                cls._read_pages, limits, InputFile(file_path), limits.max_ocr_pages, OutputDirectory(image_dir) if ocr is not None else None
+                cls._read_pages, limits, InputFile(file_path), limits.max_ocr_pages, OutputDirectory(image_dir.name) if ocr is not None else None
             )
-            ocr_texts = cls._ocr_images(ocr, {page_idx: cls._page_image(image_dir, page_idx) for page_idx in pages.images}) if pages.images else {}
+        except BaseException:
+            image_dir.cleanup()
+            raise
+        if pages.images:
+            return partial(cls._recognize_pages, pages, image_dir, ocr)
+        image_dir.cleanup()
+        return cls._document_text(pages, set())
+    @classmethod
+    def _recognize_pages(cls, pages: PdfPages, image_dir: tempfile.TemporaryDirectory, ocr: PageOcr) -> str:
+        with image_dir:
+            ocr_texts = cls._ocr_images(ocr, {page_idx: cls._page_image(image_dir.name, page_idx) for page_idx in pages.images})
         ocr_pages: Set[int] = set()
         for page_idx, ocr_text in ocr_texts.items():
             if ocr_text:
@@ -215,6 +231,9 @@ class PDFService:
                 ocr_pages.add(page_idx)
             elif pages.bodies[page_idx] is None:
                 pages.placeholders[page_idx] = OCR_FAILED_PAGE.format(page=page_idx + 1)
+        return cls._document_text(pages, ocr_pages)
+    @classmethod
+    def _document_text(cls, pages: PdfPages, ocr_pages: Set[int]) -> str:
         if not any(pages.bodies):
             raise DocumentRejected("PDF 文件中沒有可擷取的文字：每一頁都是圖片或無法辨識的文字，且 OCR 未設定或辨識失敗")
         full_text = cls._join_pages(pages.bodies, ocr_pages, pages.placeholders)

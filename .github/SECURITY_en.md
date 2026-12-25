@@ -50,7 +50,7 @@ Please do not disclose details until the fix is released. If a fix cannot be rea
 
 ### In scope
 
-The code and configuration in this repository, including `backend/`, `frontend/`, the `site/` intro site, `backend/docker-compose.yml`, and the deployment setup in `deploy/` (Dockerfiles, `docker-compose.yml`, `nginx.conf`, `gen-env.sh`).
+The code and configuration in this repository, including `backend/`, `frontend/`, the `site/` intro site, `backend/docker-compose.yml`, and the deployment setup in `deploy/` (Dockerfiles, `docker-compose.yml`, `nginx.conf`, `nginx-front-proxy.sh`, `gen-env.sh`).
 
 ### Out of scope
 

@@ -1,15 +1,55 @@
 
 import asyncio
+import codecs
 import ipaddress
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from encodings import normalize_encoding
+from encodings.aliases import aliases as codec_aliases
 from enum import Enum
 import logging
+import re
 import socket
-from typing import Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple, Type, Union
 from urllib.parse import ParseResult, urljoin, urlparse
+from weakref import WeakValueDictionary
+import zlib
+from h11 import _abnf as h11_grammar, _readers as h11_readers
 import httpx
 import httpx2
+from app.core.limits import (
+    MAX_CHUNKS_WITHOUT_PAUSE,
+    MAX_CONTENT_TYPE_CHARS,
+    MAX_DNS_LOOKUPS_PER_USER,
+    MAX_INFLATED_CHUNK_BYTES,
+    MAX_OUTBOUND_FETCH_SECONDS,
+    MAX_OUTBOUND_POOL_CONNECTIONS,
+)
+from app.core.request_context import current_request
 logger = logging.getLogger(__name__)
+h11_readers.header_field_re = re.compile(
+    rf"(?P<field_name>{h11_grammar.field_name}):[ \t]*+(?P<field_value>{h11_grammar.field_value})[ \t]*".encode("ascii")
+)
+h11_readers.chunk_header_re = re.compile(
+    rf"(?P<chunk_size>{h11_grammar.chunk_size})(?:(?P<chunk_ext>;.*)|[ \t]*)\r\n".encode("ascii")
+)
+IDENTITY_ENCODING = "identity"
+INFLATE_WINDOW_BITS = {"gzip": zlib.MAX_WBITS | 16, "deflate": zlib.MAX_WBITS}
+COMPRESSION_NAMES = frozenset({"gzip", "deflate", "br", "zstd", "compress"})
+CONTENT_TYPE_CHARSET = re.compile(r""";\s*charset\s*=\s*["']?([\w.:-]{1,40})""", re.IGNORECASE | re.ASCII)
+TEXT_CODECS = (
+    "ascii", "utf_8", "utf_8_sig", "utf_16", "utf_16_le", "utf_16_be",
+    "big5", "big5hkscs", "cp950", "gb2312", "gbk", "gb18030", "hz",
+    "shift_jis", "cp932", "euc_jp", "iso2022_jp", "euc_kr", "cp949", "iso2022_kr",
+    "koi8_r", "koi8_u", "tis_620", "latin_1",
+    *(f"iso8859_{part}" for part in range(2, 17) if part != 12),
+    *(f"cp125{page}" for page in range(9)),
+)
+TEXT_ENCODINGS = {
+    label: codecs.lookup(codec).name
+    for label, codec in (*zip(TEXT_CODECS, TEXT_CODECS), *codec_aliases.items())
+    if codec in TEXT_CODECS
+}
 DISALLOWED_IPV4_NETWORKS = [
     ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -83,14 +123,18 @@ BLOCKED_DANGEROUS_PORTS: Set[int] = {
 }
 class DnsPool(Enum):
     USER_URL = "user-url"
+    PERSONAL_LLM = "personal-llm"
     CONFIGURED_ENDPOINT = "configured-endpoint"
 DNS_RESOLVE_TIMEOUT_SECONDS = 5.0
-DNS_RESOLVER_MAX_WORKERS = {DnsPool.USER_URL: 8, DnsPool.CONFIGURED_ENDPOINT: 4}
+DNS_RESOLVER_MAX_WORKERS = {DnsPool.USER_URL: 32, DnsPool.PERSONAL_LLM: 32, DnsPool.CONFIGURED_ENDPOINT: 4}
 _dns_executors = {
     pool: ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"ssrf-dns-{pool.value}")
     for pool, workers in DNS_RESOLVER_MAX_WORKERS.items()
 }
+_user_dns_slots: "WeakValueDictionary[Tuple[DnsPool, int], asyncio.Semaphore]" = WeakValueDictionary()
 class SSRFProtectionError(ValueError):
+    pass
+class FetchTimeoutError(ValueError):
     pass
 class RemoteStatusError(ValueError):
     def __init__(self, status_code: int):
@@ -146,16 +190,31 @@ def _resolve_hostname_sync(hostname: str, port: int) -> List[Union[ipaddress.IPv
     except socket.gaierror as e:
         logger.warning(f"DNS 解析主機失敗 ({hostname}): {e}")
     return resolved_ips
+def _dns_slots_of_user(dns_pool: DnsPool) -> Optional[asyncio.Semaphore]:
+    request = current_request()
+    if dns_pool is DnsPool.CONFIGURED_ENDPOINT or request is None or request.user_id is None:
+        return None
+    slots = _user_dns_slots.get((dns_pool, request.user_id))
+    if slots is None:
+        slots = _user_dns_slots[(dns_pool, request.user_id)] = asyncio.Semaphore(MAX_DNS_LOOKUPS_PER_USER)
+    return slots
+def _release_dns_slot(loop: asyncio.AbstractEventLoop, slots: asyncio.Semaphore) -> None:
+    with suppress(RuntimeError):
+        loop.call_soon_threadsafe(slots.release)
 async def resolve_hostname(
     hostname: str, port: int, dns_pool: DnsPool
 ) -> List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
     loop = asyncio.get_running_loop()
+    slots = _dns_slots_of_user(dns_pool)
     try:
-        return await asyncio.wait_for(
-            loop.run_in_executor(_dns_executors[dns_pool], _resolve_hostname_sync, hostname, port),
-            timeout=DNS_RESOLVE_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
+        async with asyncio.timeout(DNS_RESOLVE_TIMEOUT_SECONDS):
+            if slots is not None:
+                await slots.acquire()
+            lookup = _dns_executors[dns_pool].submit(_resolve_hostname_sync, hostname, port)
+            if slots is not None:
+                lookup.add_done_callback(lambda _: _release_dns_slot(loop, slots))
+            return await asyncio.wrap_future(lookup)
+    except TimeoutError:
         logger.warning(f"DNS 解析主機逾時 ({hostname})")
         return []
 IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
@@ -225,22 +284,87 @@ async def _pin_to_approved_ip(request, request_class, dns_pool: DnsPool):
         stream=request.stream,
         extensions={**request.extensions, "sni_hostname": request.url.host},
     )
+class InflatedStream(httpx.AsyncByteStream, httpx2.AsyncByteStream):
+    def __init__(self, stream: Any, encoding: str, decoding_error: Type[Exception]) -> None:
+        self._stream = stream
+        self._encoding = encoding
+        self._decoding_error = decoding_error
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        decoder = zlib.decompressobj(INFLATE_WINDOW_BITS[self._encoding])
+        may_be_raw_deflate = self._encoding == "deflate"
+        async for chunk in self._stream:
+            while chunk and not decoder.eof:
+                try:
+                    data = decoder.decompress(chunk, MAX_INFLATED_CHUNK_BYTES)
+                except zlib.error as exc:
+                    if not may_be_raw_deflate:
+                        raise self._decoding_error("遠端伺服器的壓縮內容已損毀") from exc
+                    decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+                    may_be_raw_deflate = False
+                    continue
+                may_be_raw_deflate = False
+                chunk = decoder.unconsumed_tail
+                yield data
+                await asyncio.sleep(0)
+            if decoder.eof:
+                return
+        yield decoder.flush()
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+class PausingStream(httpx.AsyncByteStream, httpx2.AsyncByteStream):
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        chunks = 0
+        async for chunk in self._stream:
+            chunks += 1
+            if chunks % MAX_CHUNKS_WITHOUT_PAUSE == 0:
+                await asyncio.sleep(0)
+            yield chunk
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+def _set_accepted_encodings(request: Any, accepted_encodings: str) -> None:
+    if request.headers.get("Accept-Encoding", "").strip().lower() != IDENTITY_ENCODING:
+        request.headers["Accept-Encoding"] = accepted_encodings
+def _text_encoding(content_type: str) -> str:
+    charset = CONTENT_TYPE_CHARSET.search(content_type[:MAX_CONTENT_TYPE_CHARS])
+    return TEXT_ENCODINGS.get(normalize_encoding(charset[1]).lower(), "utf-8") if charset else "utf-8"
+async def _bounded_response(response: Any, accepted_encodings: str, decoding_error: Type[Exception]) -> Any:
+    names = [name.strip().lower().removeprefix("x-") for name in response.headers.get("Content-Encoding", "").split(",")]
+    compressions = [name for name in names if name in COMPRESSION_NAMES]
+    if len(compressions) > 1 or not set(compressions) <= set(accepted_encodings.split(", ")):
+        await response.aclose()
+        raise decoding_error("遠端伺服器回傳了不支援的壓縮格式")
+    if compressions:
+        response.stream = InflatedStream(response.stream, compressions[0], decoding_error)
+        response.headers.pop("Content-Length", None)
+    response.headers.pop("Content-Encoding", None)
+    response.headers.pop("Set-Cookie2", None)
+    response.stream = PausingStream(response.stream)
+    response.encoding = _text_encoding(response.headers.get("Content-Type", ""))
+    return response
 class SSRFSafeTransport(httpx.AsyncBaseTransport):
+    accepted_encodings = ", ".join(INFLATE_WINDOW_BITS)
     def __init__(self, dns_pool: DnsPool) -> None:
         self._dns_pool = dns_pool
-        self._transport = httpx.AsyncHTTPTransport()
+        self._transport = httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=MAX_OUTBOUND_POOL_CONNECTIONS, max_keepalive_connections=0))
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        _set_accepted_encodings(request, self.accepted_encodings)
         pinned = await _pin_to_approved_ip(request, httpx.Request, self._dns_pool)
-        return await self._transport.handle_async_request(pinned)
+        response = await self._transport.handle_async_request(pinned)
+        return await _bounded_response(response, self.accepted_encodings, httpx.DecodingError)
     async def aclose(self) -> None:
         await self._transport.aclose()
 class SSRFSafeHttpx2Transport(httpx2.AsyncBaseTransport):
+    accepted_encodings = SSRFSafeTransport.accepted_encodings
     def __init__(self, dns_pool: DnsPool) -> None:
         self._dns_pool = dns_pool
-        self._transport = httpx2.AsyncHTTPTransport()
+        self._transport = httpx2.AsyncHTTPTransport(limits=httpx2.Limits(max_connections=MAX_OUTBOUND_POOL_CONNECTIONS, max_keepalive_connections=0))
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        _set_accepted_encodings(request, self.accepted_encodings)
         pinned = await _pin_to_approved_ip(request, httpx2.Request, self._dns_pool)
-        return await self._transport.handle_async_request(pinned)
+        response = await self._transport.handle_async_request(pinned)
+        return await _bounded_response(response, self.accepted_encodings, httpx2.DecodingError)
     async def aclose(self) -> None:
         await self._transport.aclose()
 def same_origin(a: httpx.URL, b: httpx.URL) -> bool:
@@ -270,6 +394,21 @@ async def safe_fetch_text(
     headers: Optional[Dict[str, str]] = None,
     is_url_allowed: Optional[Callable[[str], bool]] = None,
     is_content_type_allowed: Optional[Callable[[str], bool]] = None
+) -> str:
+    try:
+        async with asyncio.timeout(MAX_OUTBOUND_FETCH_SECONDS):
+            return await _fetch_text(url, dns_pool, timeout, max_redirects, max_size_bytes, headers, is_url_allowed, is_content_type_allowed)
+    except TimeoutError as e:
+        raise FetchTimeoutError(f"讀取遠端 URL 超過 {MAX_OUTBOUND_FETCH_SECONDS} 秒，已中斷") from e
+async def _fetch_text(
+    url: str,
+    dns_pool: DnsPool,
+    timeout: float,
+    max_redirects: int,
+    max_size_bytes: int,
+    headers: Optional[Dict[str, str]],
+    is_url_allowed: Optional[Callable[[str], bool]],
+    is_content_type_allowed: Optional[Callable[[str], bool]]
 ) -> str:
     current_url = url.strip()
     redirect_count = 0
@@ -341,5 +480,7 @@ async def safe_fetch_text(
                     await resp.aclose()
         except (SSRFProtectionError, ValueError):
             raise
+        except httpx.TimeoutException as e:
+            raise FetchTimeoutError(f"無法存取遠端 URL: {str(e)}") from e
         except Exception as e:
             raise ValueError(f"無法存取遠端 URL: {str(e)}")

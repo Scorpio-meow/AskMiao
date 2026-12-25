@@ -1,4 +1,5 @@
 import { Button, Icon, Switch } from '../../components/ui';
+import { revealHiddenCharacters } from '../Chat/chatFormat';
 import { CatalogRow, DangerAction, DetailBlock, MetaText, RowNotice, StatusChip, Tag } from './CatalogParts';
 import { mcpToolHints } from './catalog';
 import { CREDENTIALS_UNREADABLE_NOTICE } from './shared';
@@ -12,11 +13,14 @@ export default function McpServerRow({
   server,
   expanded,
   discovering,
+  authorization,
   onToggleDetails,
   onToggle,
   onDiscover,
   onEdit,
   onStartOAuth,
+  onOpenAuthorization,
+  onCancelAuthorization,
   onRevokeOAuth,
   onTestTool,
   onDelete,
@@ -57,6 +61,17 @@ export default function McpServerRow({
           {server.last_error && (
             <RowNotice tone="error" title="最近一次連線或探索的錯誤">{server.last_error}</RowNotice>
           )}
+          {authorization?.url && (
+            <div role="alert">
+              <RowNotice tone="warning" title={<>將前往 <bdi dir="ltr">{revealHiddenCharacters(authorization.issuer)}</bdi> 授權</>}>
+                授權頁面在 {authorization.host}。確認這是你認識的授權服務後，再登入並同意授權。
+                <div className={styles.alertActions}>
+                  <Button size="sm" onClick={onOpenAuthorization}>前往授權</Button>
+                  <Button variant="secondary" size="sm" onClick={onCancelAuthorization}>取消</Button>
+                </div>
+              </RowNotice>
+            </div>
+          )}
         </>
       )}
       status={(
@@ -85,7 +100,13 @@ export default function McpServerRow({
             編輯設定<span className="sr-only">「{title}」</span>
           </Button>
           {!isStdio && (
-            <Button variant="secondary" size="sm" onClick={onStartOAuth} startIcon={<Icon name="lock" size={16} />}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onStartOAuth}
+              loading={Boolean(authorization && !authorization.url)}
+              startIcon={<Icon name="lock" size={16} />}
+            >
               {server.oauth_authorized ? '重新 OAuth 授權' : 'OAuth 授權'}<span className="sr-only">「{title}」</span>
             </Button>
           )}

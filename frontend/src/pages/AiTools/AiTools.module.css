@@ -509,6 +509,7 @@
 
 .rowNoticeBody {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .rowNoticeTitle {
@@ -518,7 +519,6 @@
 
 .rowNoticeText {
   font-size: var(--font-size-xs);
-  overflow-wrap: anywhere;
 }
 
 .skeleton {

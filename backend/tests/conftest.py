@@ -35,9 +35,20 @@ def inline_parsing(monkeypatch):
     from app.services import parse_sandbox
     monkeypatch.setattr(parse_sandbox, "inline", True)
 @pytest.fixture(autouse=True)
+def no_email_unless_a_test_enables_it(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", False)
+@pytest.fixture(autouse=True)
 def no_events_from_earlier_tests(monkeypatch):
     from app.core import security_logging
     monkeypatch.setattr(security_logging, "repeated_events", security_logging.RepeatedEvents())
+@pytest.fixture(autouse=True)
+def no_failed_attempts_from_earlier_tests():
+    from app.core.login_throttle import email_changes, email_recipients, login_throttle, registration_attempts, registrations
+    known, unknown = login_throttle._known, login_throttle._unknown
+    failures = (known.pairs, known.totals, unknown.pairs, unknown.totals, login_throttle._addresses)
+    for tracker in (*failures, registrations, registration_attempts, email_changes, email_recipients):
+        tracker._records.clear()
 @pytest.fixture(scope="session", autouse=True)
 def isolated_log_dir(tmp_path_factory):
     from app.core.config import settings

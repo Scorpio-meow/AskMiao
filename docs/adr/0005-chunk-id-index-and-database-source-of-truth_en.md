@@ -77,3 +77,10 @@ This design caused four problems:
 
 - **Upgrade**: follow the [upgrade guide](../upgrading_en.md). After the first start renames the old index to `faiss_index.bin.legacy.bak`, run one full rebuild; once answers look right, delete `faiss_index.bin.legacy.bak` and `documents.pkl`.
 - **Rollback**: restore `backend/data/` from the pre-upgrade backup. The `rag_chunks` table can stay; older versions do not read it.
+
+---
+
+## Amendments
+
+- **2026-12-25 | Order of deletion and re-indexing**: deleting a document now removes its `rag_chunks` rows and the document row in one transaction, and the FAISS and BM25 entries only after the commit; if it is interrupted, the database stays consistent and the startup reconciliation removes the leftover index entries. Point 3's write order gains one check: after the chunks are inserted and before the commit, the document is confirmed to still exist, so a deleted document leaves no chunks behind.
+- **2026-12-25 | Documents with unfinished indexing are indexed in the background**: startup first deletes the chunks these documents left behind and reconciles the indexes, then re-chunks and embeds them in the background once the backend accepts connections, so one large document no longer prolongs startup. When the service is interrupted 3 times in a row while indexing the same document, it is no longer retried automatically and an admin handles it with Rebuild index. Trade-off: these documents cannot be found until the indexing is done.

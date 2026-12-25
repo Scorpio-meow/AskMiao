@@ -2,7 +2,7 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> 本文件說明 AskMiao 後端 **2026.12.0** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
+> 本文件說明 AskMiao 後端 **2026.12.1** 的 REST 與 SSE 串流端點，內容依 `backend/app/api/` 的實際路由撰寫。設定 `ENABLE_API_DOCS=true` 時，後端另外在 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc` 提供互動測試，OpenAPI 規格位於 `/openapi.json`；這三個路徑不需要登入且會列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者一律回傳 `404`。
 
 ## 目錄
 
@@ -16,7 +16,7 @@
 
 | 文件 | 路徑 | 內容 |
 |---|---|---|
-| [身分認證](api/auth.md) | `/api/auth` | 註冊、登入、權杖換發、個人資料與變更密碼 |
+| [身分認證](api/auth.md) | `/api/auth` | 註冊、登入、權杖換發、個人資料、驗證電子郵件與變更密碼 |
 | [對話與自主研究](api/chat.md) | `/api/chat` | 送出訊息與 SSE 串流、模型與工具清單、對話紀錄、工具核准、代理模式提問、對話檔案、長期指示 |
 | [API 連線](api/llm-connections.md) | `/api/llm-connections` | 個人 API 連線的管理、測試與模型探索 |
 | [知識庫文件](api/documents.md) | `/api/documents` | 上傳、摘要、刪除、預覽與重建索引 |
@@ -34,29 +34,45 @@
 | 內容型態 | 檔案上傳為 `multipart/form-data`，對話串流為 `text/event-stream`，下載對話檔案依檔案格式，其餘皆為 `application/json` |
 | 時間格式 | ISO 8601，時間為 UTC 但不含時區標記（例如 `2026-09-25T02:30:00`） |
 | 速率限制 | 每個來源 IP 每 60 秒 `RATE_LIMIT_PER_MINUTE` 次（預設 300），超過回傳 `429`；來源 IP 預設為實際連線對端，只有設定 `FORWARDED_ALLOW_IPS` 時才採信該代理送來的 `X-Forwarded-For` |
-| 請求本文上限 | 一般請求 1 MiB；`POST /api/chat/send` 帶有效存取權杖時放寬，`POST /api/documents/upload`、`POST /api/skills/upload` 與 `POST /api/skills/upload-folder` 只在有效存取權杖的 `is_admin` 聲明為 `true` 時放寬；超過回傳 `413` `{"detail": "請求內容超過大小上限"}`，詳見 [設定參考：資源上限](configuration.md#資源上限) |
+| 請求本文上限 | 一般請求 1 MiB；`POST /api/chat/send` 對已登入的帳號放寬，`POST /api/documents/upload`、`POST /api/skills/upload` 與 `POST /api/skills/upload-folder` 對管理員放寬；超過回傳 `413` `{"detail": "請求內容超過大小上限"}`，詳見 [大型請求本文](#大型請求本文) |
 
 ### 權限層級
 
 | 層級 | 條件 | 未符合時 |
 |---|---|---|
 | 公開 | 不需要權杖 | — |
-| 登入 | 有效且未撤銷的存取權杖，對應的帳號仍存在並為啟用狀態，且簽發時間不早於該帳號的 `tokens_valid_after` | `401` |
+| 登入 | 有效且未撤銷的存取權杖，所屬的工作階段仍有效，對應的帳號仍存在並為啟用狀態，且權杖是在該帳號目前的 `tokens_valid_after` 之後簽發 | `401` |
 | 管理員 | 資料庫中該帳號的 `is_admin` 為 `true` | `403`（`{"detail": "需要管理員權限"}`） |
 
 > [!NOTE]
 > 每次請求都依權杖的 `sub` 從資料庫讀取帳號：帳號被刪除或停用後，已簽發的存取權杖立即失效；`is_admin` 與角色也取自資料庫，變更管理員身分後下一個請求就生效。簽發時間早於帳號 `tokens_valid_after` 的權杖一律回傳 `401`：建立帳號時它等於建立時間（帳號刪除後 id 被新帳號重用時，舊權杖不會對應到新帳號），變更密碼時更新為當下（見 [權杖模型](api/auth.md#權杖模型)）。
 
+### 大型請求本文
+
+`POST /api/chat/send`、`POST /api/documents/upload`、`POST /api/skills/upload` 與 `POST /api/skills/upload-folder` 的本文上限高於 1 MiB，各路徑的值見 [設定參考：資源上限](configuration.md#資源上限)。後端讀取這四個路徑的本文之前，先從資料庫確認存取權杖對應的帳號與它目前的權限；沒有通過時不讀取本文，直接回應。
+
+| 狀態碼 | 情況 |
+|---|---|
+| `400` | `表單只接受 UTF-8 編碼`：`multipart/form-data` 的 `charset` 不是 utf-8（適用所有路徑） |
+| `401` | `需要有效的登入`：沒有帶存取權杖，或權杖無效 |
+| `403` | `需要管理員權限`：帳號目前不是管理員（三個上傳端點） |
+| `408` | `上傳時間過長，請檢查網路後再試`：本文沒有在時限內傳完。時限為 60 秒，再依 `Content-Length` 每 32 KiB 加 1 秒；沒有 `Content-Length` 時依該路徑的上限計算 |
+| `413` | `請求內容超過大小上限`：本文超過上限、實際送出的內容多於 `Content-Length`，或 `Content-Length` 不是有效的數字（適用所有路徑） |
+| `429` | `同時傳送的大型內容過多，請稍後再試`，附 `Retry-After: 5`（只有 `POST /api/chat/send`）：處理中的訊息本文，每個帳號合計最多 64 MiB、全站合計最多 512 MiB（估算值不超過 1 MiB 的訊息不受全站上限限制），回應結束才釋放。大小以位元組數加上每個 `,`、`[`、`{` 128 位元組估算；單一訊息的估算值就超過 64 MiB 時回傳 `413` |
+
 ### 端點總覽
 
 | 方法 | 路徑 | 權限 | 說明 |
 |---|---|---|---|
-| GET | `/api/auth/registration` | 公開 | 是否開放自行註冊 |
-| POST | `/api/auth/register` | 公開 | 註冊並登入（只在 `ALLOW_REGISTRATION=true` 時開放） |
+| GET | `/api/auth/registration` | 公開 | 是否開放自行註冊，以及註冊前要不要先驗證電子郵件 |
+| POST | `/api/auth/register` | 公開 | 註冊並登入（只在 `ALLOW_REGISTRATION=true` 且 `EMAIL_ENABLED=false` 時可用） |
+| POST | `/api/auth/register/email` | 公開 | 寄出註冊用的驗證信（只在 `ALLOW_REGISTRATION=true` 且 `EMAIL_ENABLED=true` 時可用） |
+| POST | `/api/auth/register/complete` | 公開 | 以信中連結的權杖完成註冊並登入 |
 | POST | `/api/auth/login` | 公開 | 登入 |
 | POST | `/api/auth/refresh` | 公開（需 Cookie） | 以重新整理權杖換發權杖 |
 | GET | `/api/auth/me` | 登入 | 取得個人資料 |
-| PUT | `/api/auth/me` | 登入 | 更新電子郵件 |
+| PUT | `/api/auth/me` | 登入 | 變更電子郵件（要附目前的密碼） |
+| POST | `/api/auth/me/email/confirm` | 登入 | 以信中連結的權杖確認電子郵件 |
 | POST | `/api/auth/change-password` | 登入 | 變更密碼 |
 | POST | `/api/auth/logout` | 存取權杖（只驗簽章） | 登出並撤銷權杖 |
 | POST | `/api/auth/validate-token` | 登入 | 檢查存取權杖是否有效 |
@@ -166,7 +182,9 @@
 | 方法 | 路徑 | 回應 |
 |---|---|---|
 | GET | `/` | `{"message": "ChatBot API is running"}` |
-| GET | `/health` | `{"status": "healthy"}` |
+| GET | `/health` | `{"status": "healthy", "security_log": "ok"}` |
+
+`security_log` 在安全日誌無法寫入時為 `failing`；狀態碼仍是 `200`，`status` 仍是 `healthy`。
 
 互動式文件 `/docs`、`/redoc` 與 OpenAPI 規格 `/openapi.json` 只在 `ENABLE_API_DOCS=true` 時提供（不需要登入），設為 `false` 時這三個路徑回傳 `404`。
 
@@ -180,12 +198,12 @@
 {"detail": "找不到該自訂 API 工具"}
 ```
 
-例外是速率限制的 `429`（純文字 `Rate limit exceeded. Please try again later.`）與未攔截例外的 `500`（純文字 `Internal Server Error`，見下方「錯誤代碼機制」），兩者都沒有 `detail`。
+例外是速率限制的 `429`：內容是純文字 `Rate limit exceeded. Please try again later.`，沒有 `detail`。
 
-欄位驗證失敗（`422`）時，`detail` 是 FastAPI 的錯誤陣列（前端送出聊天訊息時會把每一項的 `msg` 取出顯示，例如附件過大）：
+欄位驗證失敗（`422`）時，`detail` 是錯誤陣列，每一項只有 `type`、`loc` 與 `msg`，不含送出的內容；最多列出 20 項，`msg` 最長 500 字元（前端送出聊天訊息時會把每一項的 `msg` 取出顯示，例如附件過大）：
 
 ```json
-{"detail": [{"type": "missing", "loc": ["body", "content"], "msg": "Field required", "input": {}}]}
+{"detail": [{"type": "missing", "loc": ["body", "content"], "msg": "Field required"}]}
 ```
 
 ### 錯誤代碼機制
@@ -211,14 +229,17 @@
 
 | 狀態碼 | 說明 |
 |---|---|
-| `400` | 請求內容錯誤：名稱重複、規格解析失敗（含 YAML 別名）、網址未通過 SSRF 驗證、密碼規則不符、不支援的模型，或更新工具與 MCP 伺服器時送回 `••••••••` 但沒有已儲存的值 |
-| `401` | 缺少或無效的存取權杖（`Not authenticated`、`認證權杖無效：驗證失敗`、`權杖已被撤銷`；帳號已刪除或停用，或權杖簽發後變更過密碼時也是 `認證權杖無效：驗證失敗`）、登入失敗 |
-| `403` | 權限不足（`需要管理員權限`），或 `ALLOW_REGISTRATION=false` 時的註冊請求（`目前不開放註冊，請聯絡管理員建立帳號`） |
+| `400` | 請求內容錯誤：名稱重複、規格解析失敗（含 YAML 別名）或超過上限、網址未通過 SSRF 驗證、密碼規則不符、不支援的模型、個人 API 連線已達 20 個，或更新工具與 MCP 伺服器時送回 `••••••••`，但沒有已儲存的值或工具的目標主機已變更 |
+| `401` | 缺少或無效的存取權杖（`Not authenticated`、`認證權杖無效：驗證失敗`、`權杖已被撤銷`，大型請求為 `需要有效的登入`；帳號已刪除或停用，或權杖簽發後變更過密碼時也是 `認證權杖無效：驗證失敗`，工作階段結束後為 `權杖已被撤銷`）、登入失敗 |
+| `403` | 權限不足（`需要管理員權限`）、`ALLOW_REGISTRATION=false` 時的註冊請求（`目前不開放註冊，請聯絡管理員建立帳號`），或網頁檔的預覽連結無效 |
 | `404` | 資源不存在（對話、文件、工具、MCP 伺服器、使用者、待核准的工具呼叫），或 `ENABLE_API_DOCS=false` 時的 `/docs`、`/redoc`、`/openapi.json` |
-| `413` | 請求本文超過上限，或使用者的附件儲存量已達上限 |
+| `408` | 大型請求的本文沒有在時限內傳完（見 [大型請求本文](#大型請求本文)） |
+| `409` | 和目前的狀態衝突：對話正在產生回答、要重試的訊息已有後續內容、已有同名技能、技能正在更新、索引正在重建或補建，或 MCP 伺服器的設定在處理期間被變更 |
+| `413` | 請求本文超過上限，或使用者的儲存空間已達上限（`儲存空間已達上限，請刪除部分對話或對話檔案後再試`） |
 | `422` | 欄位驗證失敗（含長度、數量與大小上限） |
-| `429` | 超過速率限制（回應為純文字 `Rate limit exceeded. Please try again later.`，附 `Retry-After: 60`）、登入識別或來源 IP 因登入失敗次數過多而暫停登入（`登入失敗次數過多，請稍後再試`，`Retry-After` 為剩餘秒數；暫停期間即使密碼正確也一樣），或同一位使用者已有 2 個回答正在產生 |
+| `429` | 超過速率限制（回應為純文字 `Rate limit exceeded. Please try again later.`，附 `Retry-After: 60`）；密碼錯誤次數過多而暫停登入（`登入失敗次數過多，請稍後再試`，`Retry-After` 為剩餘秒數；暫停期間即使密碼正確也一樣）或暫停變更密碼與電子郵件（`密碼錯誤次數過多，請稍後再試`）；註冊或變更電子郵件的次數過多（`嘗試次數過多，請稍後再試`）；同時傳送的大型訊息過多；同一位使用者已有 2 個回答正在產生、同一個回答已在 10 個分頁中接續、預覽時等待處理的檔案過多，或已有 2 個 API 連線測試或模型查詢正在進行 |
 | `500` | 未預期例外：`detail` 中附錯誤代碼，或固定的說明（見「錯誤代碼機制」） |
+| `503` | `POST /api/auth/refresh` 暫時無法換發權杖（`伺服器暫時無法更新登入狀態，請稍後再試`），登入狀態不變，可以重試 |
 
 自訂 API 工具的執行結果（[`POST /api/api-tools/{tool_id}/test`](api/api-tools.md#post-apiapi-toolstool_idtest) 的測試端點與 Agent 的工具結果）另以 `status_code` 欄位回報：請求送出後為上游回傳的狀態碼；後端自行中止時附 `error`，狀態碼為 `400`（參數無效）、`403`（SSRF 防護拒絕）、`500`（未預期例外）、`502`（上游回應超過 1 MiB，或無法取得 OAuth2 存取權杖）或 `504`（超過工具的總時限）。這些不是 API 本身的 HTTP 狀態碼，測試端點仍回傳 `200`。
 
@@ -226,14 +247,14 @@
 
 回應會加上 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`X-XSS-Protection: 1; mode=block`、`Referrer-Policy: strict-origin-when-cross-origin` 、`Permissions-Policy: geolocation=(), microphone=(), camera=()` 與 `Cache-Control: no-store`（端點自己設定快取方式時沿用），且不帶 `Server` 標頭。
 
-中介層由外而內依序為 SecurityHeaders → CORS → RateLimit → AccessLog（加上 `X-Request-ID`）→ BodyLimit → UnhandledError，因此所有回應都帶上述安全標頭，包括速率限制的 `429`、超過上限的 `413`、CORS 預檢（`OPTIONS`）與未攔截例外的 `500`。
+中介層由外而內依序為 SecurityHeaders → CORS → RateLimit → AccessLog（加上 `X-Request-ID`）→ UnhandledError → BodyLimit，因此所有回應都帶上述安全標頭，包括速率限制的 `429`、超過上限的 `413`、CORS 預檢（`OPTIONS`）與未攔截例外的 `500`。
 
 ## 已知限制
 
 以下是現況，整合時請留意：
 
 - 存取權杖回應的 `expires_in` 固定為 `1800`，不隨 `ACCESS_TOKEN_EXPIRE_MINUTES` 變動。
-- 速率限制計數、登入失敗節流的計數與暫停狀態、每位使用者的同時串流數與待核准的工具呼叫都存在單一後端行程的記憶體中；多行程或多台部署時彼此不共享，後端重啟後清空（暫停中的登入隨即解除）。速率限制追蹤的來源 IP 最多 10,000 個，最久未活動的先淘汰；登入節流追蹤的登入識別與來源 IP 也各最多 10,000 個，最久沒有新失敗的先淘汰。
-- 速率限制與登入節流都依來源 IP 計算：未設定 `FORWARDED_ALLOW_IPS` 時，經由 Vite 開發代理或反向代理連線的所有使用者共用同一個來源 IP，除了共用速率限制的額度，依位址的登入失敗次數也一起累計，達到門檻時經由該代理的所有登入都會暫停。
-- 附件與對話檔案的儲存量沒有自動清除機制：使用者達到 200 MiB 上限後，需刪除對話檔案或含附件的對話，才能再送出附件或讓研究助理建立檔案。
+- 速率限制計數、登入失敗節流的計數與暫停狀態、註冊、變更電子郵件與寄信的次數、等待寄出的信、每位使用者的同時串流數與待核准的工具呼叫都存在單一後端行程的記憶體中；多行程或多台部署時彼此不共享，後端重啟後清空（暫停中的登入隨即解除）。速率限制追蹤的來源 IP 最多 10,000 個，最久未活動的先淘汰；登入節流的追蹤筆數也有上限，額滿時只移除已過期的紀錄，仍有效的計數與暫停保留，新的識別或位址不再記錄（見 [登入失敗節流](api/auth.md#post-apiauthlogin)）。
+- 速率限制、登入節流與註冊次數都依來源 IP 計算：未設定 `FORWARDED_ALLOW_IPS` 時，經由 Vite 開發代理或反向代理連線的所有使用者共用同一個來源 IP，除了共用速率限制與註冊次數的額度，依位址的登入失敗次數也一起累計，達到門檻時經由該代理的所有登入都會暫停。
+- 對話、附件與對話檔案沒有自動清除機制：使用者的訊息、回答、研究過程、附件與對話檔案合計達到 200 MiB 後，需刪除對話或對話檔案，才能再送出問題或讓研究助理建立檔案。
 - 8.3.0 以前送出的附件仍以 base64 存在訊息中，可以照常顯示與帶入前文，但不在對話檔案清單中，研究助理也不能修改。

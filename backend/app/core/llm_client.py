@@ -1,15 +1,25 @@
+import io
 import json
 import time
 import uuid
 import logging
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 import httpx
+import httpx2
 from urllib.parse import urlparse
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Hashable, List, Optional, Tuple, Union
 from app.core.config import settings
-from app.core.limits import MAX_DISCOVERED_MODELS, MAX_REPLY_TEXT_CHARS, MAX_TOOL_CALLS_PER_REPLY, VLLM_MODEL_LENGTH_CACHE_SECONDS
+from app.core.limits import (
+    MAX_CACHED_MODEL_LIMITS,
+    MAX_DISCOVERED_MODELS,
+    MAX_REPLY_EXTRA_CHARS,
+    MAX_REPLY_EXTRA_FIELDS,
+    MAX_REPLY_TEXT_CHARS,
+    MAX_TOOL_CALLS_PER_REPLY,
+    VLLM_MODEL_LENGTH_CACHE_SECONDS,
+)
 from app.core.personal_llm_transport import PersonalLlmHttpx2Transport, PersonalLlmTransport
 from app.core.security_logging import log_fields
 from app.core.ssrf_protection import DnsPool
@@ -69,12 +79,38 @@ async def _post_stream(client: httpx.AsyncClient, url: str, **request: Any) -> A
         yield response
     finally:
         await response.aclose()
+async def _reply_lines(response: Any) -> AsyncIterator[str]:
+    unfinished: List[bytes] = []
+    async for chunk in response.aiter_bytes():
+        *lines, rest = chunk.split(b"\n")
+        if lines:
+            lines[0] = b"".join([*unfinished, lines[0]])
+            unfinished = []
+        for line in lines:
+            yield line.decode("utf-8", "replace").removesuffix("\r")
+        unfinished.append(rest)
+    if any(unfinished):
+        yield b"".join(unfinished).decode("utf-8", "replace")
+async def _sse_events(response: Any) -> AsyncIterator[Tuple[str, str]]:
+    kind = ""
+    data: List[str] = []
+    async for line in _reply_lines(response):
+        field, _, value = line.partition(":")
+        if not line:
+            if kind:
+                yield kind, "\n".join(data)
+            kind = ""
+            data = []
+        elif field == "event":
+            kind = value.removeprefix(" ")
+        elif field == "data":
+            data.append(value.removeprefix(" "))
 async def get_llm_http_client(public_only: bool) -> httpx.AsyncClient:
     global _http_client, _public_http_client
     async with _client_lock:
         if public_only:
             if _public_http_client is None or _public_http_client.is_closed:
-                _public_http_client = _new_llm_http_client(PersonalLlmTransport(DnsPool.USER_URL))
+                _public_http_client = _new_llm_http_client(PersonalLlmTransport(DnsPool.PERSONAL_LLM))
             return _public_http_client
         if _http_client is None or _http_client.is_closed:
             _http_client = _new_llm_http_client(None)
@@ -96,14 +132,19 @@ GPT5_NONE_EFFORT_MARKER = "gpt-5."
 ORIGINAL_GPT5_EFFORT_BY_REASONING = {"none": "minimal", "xhigh": "high", "max": "high"}
 OPENAI_OUTPUT_KEY = "_openai_output"
 DEFAULT_OPENAI_MODELS = ["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.4", "gpt-5.4-mini"]
-DEFAULT_CLAUDE_MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-haiku-4-5"]
+DEFAULT_CLAUDE_MODELS = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5"]
 ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
 BEARER_PREFIX = "Bearer "
 ANTHROPIC_EFFORT_BY_REASONING = {"none": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}
-ANTHROPIC_MODELS_WITHOUT_EFFORT = ("claude-haiku-4-5",)
+ANTHROPIC_MODELS_WITHOUT_EFFORT = "claude-haiku-4-5"
 ANTHROPIC_MODELS_WITH_OPT_IN_THINKING = ("claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6")
-ANTHROPIC_FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5")
+ANTHROPIC_FALLBACK_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+ANTHROPIC_TEXT_DELTAS = {
+    "text_delta": ("text", "text"),
+    "thinking_delta": ("thinking", "thinking"),
+    "input_json_delta": ("partial_json", "input"),
+}
 ANTHROPIC_INCOMPLETE_STOP_REASONS = {
     "pause_turn": "Claude 回合被暫停（pause_turn），回應不完整",
     "model_context_window_exceeded": "對話超出 Claude 的 context window，請縮短內容"
@@ -152,17 +193,17 @@ def _ollama_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     if data.get("done_reason"):
         stats["stop_reason"] = data["done_reason"]
     return stats
-def _anthropic_stats(response, model: str) -> Dict[str, Any]:
-    usage = getattr(response, "usage", None)
+def _anthropic_stats(reply: Dict[str, Any], model: str) -> Dict[str, Any]:
+    usage = reply.get("usage") or {}
     stats: Dict[str, Any] = _int_fields(
-        input_tokens=getattr(usage, "input_tokens", None),
-        output_tokens=getattr(usage, "output_tokens", None),
-        cache_read_tokens=getattr(usage, "cache_read_input_tokens", None),
-        cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", None),
+        input_tokens=usage.get("input_tokens"),
+        output_tokens=usage.get("output_tokens"),
+        cache_read_tokens=usage.get("cache_read_input_tokens"),
+        cache_creation_tokens=usage.get("cache_creation_input_tokens"),
     )
-    if getattr(response, "stop_reason", None):
-        stats["stop_reason"] = response.stop_reason
-    served_model = getattr(response, "model", None)
+    if reply.get("stop_reason"):
+        stats["stop_reason"] = reply["stop_reason"]
+    served_model = reply.get("model")
     if served_model and served_model != model:
         stats["served_model"] = served_model
     return stats
@@ -313,6 +354,11 @@ def _openai_payload(
         if max_output_tokens is not None:
             payload["max_completion_tokens"] = max_output_tokens
     return payload
+def _remember_model_limit(cache: Dict[Tuple[str, str], Any], key: Tuple[str, str], value: Any) -> None:
+    cache.pop(key, None)
+    while len(cache) >= MAX_CACHED_MODEL_LIMITS:
+        del cache[next(iter(cache))]
+    cache[key] = value
 async def _vllm_model_length(endpoint: LlmEndpoint, model: str) -> Optional[int]:
     key = (endpoint.api_base, model)
     cached = _vllm_model_lengths.get(key)
@@ -326,7 +372,7 @@ async def _vllm_model_length(endpoint: LlmEndpoint, model: str) -> Optional[int]
         logger.warning("讀取 vLLM 模型 %s 的上下文長度失敗，沿用連線設定的輸出 token 上限", model, exc_info=True)
         length = None
     length = length if isinstance(length, int) else None
-    _vllm_model_lengths[key] = (time.monotonic() + VLLM_MODEL_LENGTH_CACHE_SECONDS, length)
+    _remember_model_limit(_vllm_model_lengths, key, (time.monotonic() + VLLM_MODEL_LENGTH_CACHE_SECONDS, length))
     return length
 async def _vllm_output_tokens(endpoint: LlmEndpoint, model: str) -> Optional[int]:
     limit = endpoint.max_output_tokens
@@ -351,7 +397,7 @@ async def _openai_events(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout
                 if _drop_rejected_limit(payload, response.status_code):
                     continue
                 raise RuntimeError(_openai_error(provider, "API 錯誤", response.status_code, body.decode("utf-8", "replace")))
-            async for line in response.aiter_lines():
+            async for line in _reply_lines(response):
                 if not line.startswith("data: "):
                     continue
                 try:
@@ -369,34 +415,79 @@ def _first_choice(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         return choices[0]
     return None
-def _merge_delta(target: Dict[str, Any], delta: Dict[str, Any]) -> None:
-    for key, value in delta.items():
-        if value is None or value == "":
-            continue
-        if key == "tool_calls":
-            _merge_tool_call_deltas(target.setdefault("tool_calls", []), value)
-        elif isinstance(value, dict):
-            _merge_delta(target.setdefault(key, {}), value)
-        elif key in STREAMED_TEXT_FIELDS and isinstance(value, str):
-            text = target.get(key) or ""
-            _require_reply_length(len(text) + len(value))
-            target[key] = text + value
-        else:
-            target[key] = value
+def _require_reply_text(text: Any) -> None:
+    if not isinstance(text, str):
+        raise RuntimeError("模型回覆的文字格式不正確，已中斷")
 def _require_reply_length(chars: int) -> None:
     if chars > MAX_REPLY_TEXT_CHARS:
         raise RuntimeError(f"模型的回覆超過 {MAX_REPLY_TEXT_CHARS} 個字元，已中斷")
 def _require_tool_call_count(count: int) -> None:
     if count > MAX_TOOL_CALLS_PER_REPLY:
         raise RuntimeError(f"模型一次要求的工具呼叫超過 {MAX_TOOL_CALLS_PER_REPLY} 個，已中斷")
-def _merge_tool_call_deltas(calls: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
-    for delta in deltas:
-        index = delta.get("index")
-        continues = isinstance(index, int) and index < len(calls) and (not delta.get("id") or delta["id"] == calls[index].get("id"))
-        if not continues:
-            _require_tool_call_count(len(calls) + 1)
-            calls.append({})
-        _merge_delta(calls[index] if continues else calls[-1], {key: value for key, value in delta.items() if key != "index"})
+class _ReplySize:
+    def __init__(self) -> None:
+        self.sizes: Dict[Hashable, int] = {}
+        self.chars = 0
+        self.text_chars = 0
+    def append_text(self, buffer: io.StringIO, text: str) -> None:
+        _require_reply_text(text)
+        self.text_chars += len(text)
+        _require_reply_length(self.text_chars)
+        buffer.write(text)
+    def keep(self, slot: Hashable, value: Any) -> None:
+        size = len(json.dumps(value, ensure_ascii=False, default=str))
+        self.chars += size - self.sizes.get(slot, 0)
+        self.sizes[slot] = size
+        if self.chars > MAX_REPLY_EXTRA_CHARS:
+            raise RuntimeError(f"模型回覆中文字以外的資料超過 {MAX_REPLY_EXTRA_CHARS} 個字元，已中斷")
+def _joined_text(value: Any) -> Any:
+    if isinstance(value, io.StringIO):
+        return value.getvalue()
+    if isinstance(value, dict):
+        return {key: _joined_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_joined_text(item) for item in value]
+    return value
+class _ChatCompletionReply:
+    def __init__(self) -> None:
+        self._message: Dict[str, Any] = {"role": "assistant", "content": None}
+        self._size = _ReplySize()
+        self._changed_fields = 0
+    def add(self, delta: Dict[str, Any]) -> None:
+        self._changed_fields = 0
+        self._merge(self._message, delta)
+    def message(self) -> Dict[str, Any]:
+        return _joined_text(self._message)
+    def _merge(self, target: Dict[str, Any], delta: Dict[str, Any]) -> None:
+        for key, value in delta.items():
+            if value is None or value == "":
+                continue
+            if key == "tool_calls" and target is self._message:
+                self._merge_tool_calls(target.setdefault("tool_calls", []), value)
+            elif isinstance(value, dict):
+                if not isinstance(target.get(key), dict):
+                    self._keep(target, key, {})
+                self._merge(target[key], value)
+            elif key in STREAMED_TEXT_FIELDS and isinstance(value, str):
+                if not isinstance(target.get(key), io.StringIO):
+                    self._keep(target, key, io.StringIO())
+                self._size.append_text(target[key], value)
+            else:
+                self._keep(target, key, value)
+    def _keep(self, target: Dict[str, Any], key: str, value: Any) -> None:
+        self._changed_fields += 1
+        if self._changed_fields > MAX_REPLY_EXTRA_FIELDS:
+            raise RuntimeError(f"模型的一筆資料中，文字以外的欄位超過 {MAX_REPLY_EXTRA_FIELDS} 個，已中斷")
+        self._size.keep((id(target), key), [key, None if isinstance(value, io.StringIO) else value])
+        target[key] = value
+    def _merge_tool_calls(self, calls: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
+        for delta in deltas:
+            index = delta.get("index")
+            continues = isinstance(index, int) and index < len(calls) and (not delta.get("id") or delta["id"] == calls[index].get("id"))
+            if not continues:
+                _require_tool_call_count(len(calls) + 1)
+                calls.append({})
+            self._merge(calls[index] if continues else calls[-1], {key: value for key, value in delta.items() if key != "index"})
 async def _openai_chat(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -409,7 +500,7 @@ async def _openai_chat(
     provider = endpoint.provider
     max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
     payload = _openai_payload(provider, messages, model, tools, reasoning_effort, max_output_tokens)
-    message: Dict[str, Any] = {"role": "assistant", "content": None}
+    reply = _ChatCompletionReply()
     stats: Dict[str, Any] = {}
     answered = False
     async for event in _openai_events(endpoint, payload, timeout):
@@ -422,12 +513,12 @@ async def _openai_chat(
         delta = choice.get("delta") or {}
         if isinstance(delta.get("content"), str) and delta["content"]:
             on_text(delta["content"])
-        _merge_delta(message, delta)
+        reply.add(delta)
         if choice.get("finish_reason"):
             stats["stop_reason"] = choice["finish_reason"]
     if not answered:
         raise RuntimeError(f"{provider} API 回傳空的 choices")
-    return message, stats
+    return reply.message(), stats
 async def _openai_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -546,8 +637,9 @@ def _responses_message(data: Dict[str, Any]) -> Dict[str, Any]:
     if status == "failed":
         raise RuntimeError(f"openai Responses 失敗: {((data.get('error') or {}).get('message') or '')[:500]}")
     if status == "incomplete" and not _responses_cut_at_output_limit(data):
-        raise RuntimeError(f"openai Responses 回應不完整（{_responses_incomplete_reason(data)}）")
+        raise RuntimeError(f"openai Responses 回應不完整（{str(_responses_incomplete_reason(data))[:500]}）")
     output = data.get("output") or []
+    _ReplySize().keep("output", output)
     texts: List[str] = []
     tool_calls: List[Dict[str, Any]] = []
     for item in output:
@@ -576,7 +668,7 @@ async def _responses_events(endpoint: LlmEndpoint, payload: Dict[str, Any], time
         if response.status_code != 200:
             body = await response.aread()
             raise RuntimeError(f"{provider} Responses API 錯誤 ({response.status_code}): {body.decode('utf-8', 'replace')[:500]}")
-        async for line in response.aiter_lines():
+        async for line in _reply_lines(response):
             if not line.startswith("data: "):
                 continue
             try:
@@ -720,7 +812,7 @@ async def _ollama_chunks(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout
         if response.status_code != 200:
             body = await response.aread()
             raise RuntimeError(f"Ollama API 錯誤 ({response.status_code}): {body.decode('utf-8', 'replace')[:500]}")
-        async for line in response.aiter_lines():
+        async for line in _reply_lines(response):
             if not line:
                 continue
             try:
@@ -741,25 +833,24 @@ async def _ollama_chat(
     timeout: float,
     on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    content: List[str] = []
-    thinking: List[str] = []
-    thinking_chars = 0
+    content = io.StringIO()
+    thinking = io.StringIO()
     tool_calls: List[Dict[str, Any]] = []
+    size = _ReplySize()
     stats: Dict[str, Any] = {}
     async for chunk in _ollama_chunks(endpoint, _ollama_payload(messages, model, tools, reasoning_effort), timeout):
         message = chunk.get("message") or {}
         if message.get("content"):
             on_text(message["content"])
-        content.append(message.get("content") or "")
-        thinking.append(message.get("thinking") or "")
-        thinking_chars += len(thinking[-1])
-        _require_reply_length(thinking_chars)
+        size.append_text(content, message.get("content") or "")
+        size.append_text(thinking, message.get("thinking") or "")
         for call in message.get("tool_calls") or []:
             _require_tool_call_count(len(tool_calls) + 1)
+            size.keep(len(tool_calls), call)
             tool_calls.append(call)
         if chunk.get("done"):
             stats = _ollama_stats(chunk)
-    return _normalize_ollama_message({"content": "".join(content), "thinking": "".join(thinking), "tool_calls": tool_calls}), stats
+    return _normalize_ollama_message({"content": content.getvalue(), "thinking": thinking.getvalue(), "tool_calls": tool_calls}), stats
 async def _ollama_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -784,7 +875,7 @@ def _anthropic_http_client(public_only: bool):
     client = _anthropic_http_clients.get(public_only)
     if client is None or client.is_closed:
         import anthropic
-        transport = PersonalLlmHttpx2Transport(DnsPool.USER_URL) if public_only else None
+        transport = PersonalLlmHttpx2Transport(DnsPool.PERSONAL_LLM) if public_only else None
         options = {"auth": _send_api_key_header, **({"transport": transport} if transport else {})}
         client = anthropic.DefaultAsyncHttpxClient(follow_redirects=False, **options)
         _anthropic_http_clients[public_only] = client
@@ -809,13 +900,16 @@ def _anthropic_client(endpoint: LlmEndpoint):
         timeout=settings.LLM_TIMEOUT,
         http_client=_anthropic_http_client(endpoint.public_only)
     )
+async def _anthropic_json(call: Awaitable[Any]) -> Dict[str, Any]:
+    payload = (await call).http_response.json()
+    return payload if isinstance(payload, dict) else {}
 async def _anthropic_model_output_limit(endpoint: LlmEndpoint, model: str) -> Optional[int]:
     if endpoint.provider == "foundry":
         return None
     key = (endpoint.api_base, model)
     if key not in _anthropic_output_limits:
-        info = await _anthropic_client(endpoint).models.retrieve(model)
-        _anthropic_output_limits[key] = info.max_tokens
+        max_tokens = (await _anthropic_json(_anthropic_client(endpoint).models.with_raw_response.retrieve(model))).get("max_tokens")
+        _remember_model_limit(_anthropic_output_limits, key, max_tokens if isinstance(max_tokens, int) else None)
     return _anthropic_output_limits[key]
 async def _anthropic_max_tokens(endpoint: LlmEndpoint, model: str) -> int:
     limits = [value for value in (endpoint.max_output_tokens, await _anthropic_model_output_limit(endpoint, model)) if value is not None]
@@ -908,7 +1002,7 @@ def _anthropic_effort_options(reasoning_effort: Optional[str], model: str, provi
     options: Dict[str, Any] = {}
     extra_body: Dict[str, Any] = {}
     effort = ANTHROPIC_EFFORT_BY_REASONING.get(reasoning_effort or "")
-    if effort is not None and model not in ANTHROPIC_MODELS_WITHOUT_EFFORT:
+    if effort is not None and not model.startswith(ANTHROPIC_MODELS_WITHOUT_EFFORT):
         extra_body["output_config"] = {"effort": effort}
     if model in ANTHROPIC_MODELS_WITH_OPT_IN_THINKING and reasoning_effort != "none":
         options["thinking"] = {"type": "adaptive"}
@@ -918,34 +1012,124 @@ def _anthropic_effort_options(reasoning_effort: Optional[str], model: str, provi
     if extra_body:
         options["extra_body"] = extra_body
     return options
-def _raise_if_refused(response) -> None:
-    if response.stop_reason == "refusal":
-        stop_details = getattr(response, "stop_details", None)
-        category = getattr(stop_details, "category", None)
+def _raise_if_refused(reply: Dict[str, Any]) -> None:
+    stop_reason = reply.get("stop_reason")
+    if stop_reason == "refusal":
+        category = str((reply.get("stop_details") or {}).get("category"))[:500]
         raise RuntimeError(f"Claude 拒絕回應此請求（refusal，類別：{category}）")
-    incomplete = ANTHROPIC_INCOMPLETE_STOP_REASONS.get(response.stop_reason)
+    incomplete = ANTHROPIC_INCOMPLETE_STOP_REASONS.get(stop_reason)
     if incomplete:
         raise RuntimeError(incomplete)
-def _anthropic_message(response) -> Dict[str, Any]:
-    _raise_if_refused(response)
-    tool_uses = [block for block in response.content if block.type == "tool_use"]
-    if tool_uses and response.stop_reason == "max_tokens":
+def _anthropic_message(reply: Dict[str, Any]) -> Dict[str, Any]:
+    _raise_if_refused(reply)
+    blocks = reply["content"]
+    tool_uses = [block for block in blocks if block["type"] == "tool_use"]
+    if tool_uses and reply.get("stop_reason") == "max_tokens":
         raise RuntimeError("Claude 的工具呼叫參數被輸出 token 上限截斷：請調高 API 連線的「輸出 token 上限」（系統模型請調整所指定的共用連線）；已是模型的上限時，請要求分段產生或縮短內容")
     message: Dict[str, Any] = {
         "role": "assistant",
-        "content": "".join(block.text for block in response.content if block.type == "text"),
-        ANTHROPIC_CONTENT_KEY: response.content
+        "content": "".join(block["text"] for block in blocks if block["type"] == "text"),
+        ANTHROPIC_CONTENT_KEY: blocks
     }
     if tool_uses:
         message["tool_calls"] = [
             {
-                "id": block.id,
+                "id": block["id"],
                 "type": "function",
-                "function": {"name": block.name, "arguments": json.dumps(block.input, ensure_ascii=False)}
+                "function": {"name": block["name"], "arguments": json.dumps(block["input"], ensure_ascii=False)}
             }
             for block in tool_uses
         ]
     return message
+ANTHROPIC_TOOL_BLOCKS = ("tool_use", "server_tool_use")
+class _AnthropicReply:
+    def __init__(self) -> None:
+        self._message: Dict[str, Any] = {}
+        self._blocks: List[Dict[str, Any]] = []
+        self._texts: Dict[Tuple[int, str], io.StringIO] = {}
+        self._size = _ReplySize()
+        self._events = 0
+    def add(self, event: Dict[str, Any]) -> str:
+        kind = event.get("type")
+        if not self._message and kind != "message_start":
+            raise RuntimeError(f"Claude 的串流順序不正確，在 message_start 之前收到 {str(kind)[:100]}")
+        delta = event["delta"] if kind == "content_block_delta" else {}
+        delta_type = delta.get("type")
+        if delta_type in ANTHROPIC_TEXT_DELTAS:
+            source, field = ANTHROPIC_TEXT_DELTAS[delta_type]
+            text = delta[source]
+            block = self._blocks[event["index"]]
+            if field in block or field == "input" and block.get("type") in ANTHROPIC_TOOL_BLOCKS:
+                self._size.append_text(self._texts.setdefault((event["index"], field), io.StringIO()), text)
+            return text if field == "text" else ""
+        self._events += 1
+        self._size.keep(self._events, event)
+        if not self._message:
+            self._message = event["message"]
+            self._blocks = list(self._message.get("content") or [])
+        elif kind == "content_block_start":
+            self._blocks.append(event["content_block"])
+        elif kind == "message_delta":
+            self._message.update(event["delta"])
+            usage = self._message.get("usage") or {}
+            usage.update((key, value) for key, value in (event.get("usage") or {}).items() if value is not None)
+            self._message["usage"] = usage
+        elif delta_type == "signature_delta":
+            self._blocks[event["index"]]["signature"] = delta["signature"]
+        elif delta_type == "citations_delta":
+            block = self._blocks[event["index"]]
+            block["citations"] = block.get("citations") or []
+            block["citations"].append(delta["citation"])
+        return ""
+    def message(self) -> Dict[str, Any]:
+        if not self._message:
+            raise RuntimeError("Claude 的串流沒有回傳任何內容")
+        for (index, field), buffer in self._texts.items():
+            block, text = self._blocks[index], buffer.getvalue()
+            if field != "input":
+                block[field] = (block[field] or "") + text
+            elif text:
+                block["input"] = self._tool_input(text)
+        for block in self._blocks:
+            if block.get("type") in ANTHROPIC_TOOL_BLOCKS:
+                block.setdefault("input", {})
+        return {**self._message, "content": self._blocks}
+    def _tool_input(self, text: str) -> Any:
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            if self._message.get("stop_reason") in ("max_tokens", "refusal", *ANTHROPIC_INCOMPLETE_STOP_REASONS):
+                return {}
+            raise RuntimeError("Claude 的工具呼叫參數不是完整的 JSON") from exc
+def _anthropic_stream_error(client: Any, response: Any, data: str) -> Exception:
+    try:
+        body = json.loads(data)
+    except ValueError:
+        body = data[:500]
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        error.pop("details", None)
+        if isinstance(error.get("message"), str):
+            error["message"] = error["message"][:500]
+    return client._make_status_error(data[:500], body=body, response=response)
+async def _anthropic_events(client: Any, request: Dict[str, Any]) -> AsyncIterator[Dict[str, Any]]:
+    response = (await client.messages.with_raw_response.create(stream=True, **request)).http_response
+    try:
+        async for kind, data in _sse_events(response):
+            if kind == "error":
+                raise _anthropic_stream_error(client, response, data)
+            if kind == "ping" or not data:
+                continue
+            event = json.loads(data)
+            if not isinstance(event, dict):
+                raise RuntimeError("Claude 的串流內容格式不正確，已中斷")
+            yield event
+    except httpx2.TimeoutException as exc:
+        raise client._make_timeout_error(response.request, exc) from exc
+    except httpx2.HTTPError as exc:
+        raise client._make_connection_error(response.request, exc) from exc
+    finally:
+        await response.aclose()
 async def _anthropic_chat(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -956,16 +1140,20 @@ async def _anthropic_chat(
     on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     client = _anthropic_client(endpoint).with_options(timeout=timeout)
-    async with client.messages.stream(
-        model=model,
-        max_tokens=await _anthropic_max_tokens(endpoint, model),
+    request = {
+        "model": model,
+        "max_tokens": await _anthropic_max_tokens(endpoint, model),
         **_anthropic_request(messages, tools),
         **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
-    ) as stream:
-        async for text in stream.text_stream:
-            on_text(text)
-        response = await stream.get_final_message()
-    return _anthropic_message(response), _anthropic_stats(response, model)
+    }
+    reply = _AnthropicReply()
+    async with aclosing(_anthropic_events(client, request)) as events:
+        async for event in events:
+            text = reply.add(event)
+            if text:
+                on_text(text)
+    final_message = reply.message()
+    return _anthropic_message(final_message), _anthropic_stats(final_message, model)
 async def _anthropic_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -973,18 +1161,22 @@ async def _anthropic_stream(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str]
 ) -> AsyncIterator[Union[str, LlmStreamStats]]:
-    request = _anthropic_request(messages, tools)
+    client = _anthropic_client(endpoint)
+    request = {
+        "model": model,
+        "max_tokens": await _anthropic_max_tokens(endpoint, model),
+        **_anthropic_request(messages, tools),
+        **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
+    }
     if tools:
         request["tool_choice"] = {"type": "none"}
-    async with _anthropic_client(endpoint).messages.stream(
-        model=model,
-        max_tokens=await _anthropic_max_tokens(endpoint, model),
-        **request,
-        **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
-    ) as stream:
-        async for text in stream.text_stream:
-            yield text
-        final_message = await stream.get_final_message()
+    reply = _AnthropicReply()
+    async with aclosing(_anthropic_events(client, request)) as events:
+        async for event in events:
+            text = reply.add(event)
+            if text:
+                yield text
+    final_message = reply.message()
     yield LlmStreamStats(_anthropic_stats(final_message, model))
     _raise_if_refused(final_message)
 async def chat_completion(
@@ -1006,6 +1198,7 @@ async def chat_completion(
     received_chars = 0
     def receive(text: str) -> None:
         nonlocal received_chars
+        _require_reply_text(text)
         received_chars += len(text)
         _require_reply_length(received_chars)
         if on_text is not None:
@@ -1060,6 +1253,7 @@ async def stream_completion(
                 if on_stats is not None:
                     on_stats(chunk.fields)
                 continue
+            _require_reply_text(chunk)
             call_log.chunk(chunk)
             _require_reply_length(call_log.output_chars)
             yield chunk
@@ -1074,20 +1268,23 @@ async def _http_models(endpoint: LlmEndpoint, url: str, headers: Dict[str, str])
     client = await get_llm_http_client(endpoint.public_only)
     response = await client.get(url, headers=headers, timeout=httpx.Timeout(settings.LLM_TAGS_TIMEOUT, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS))
     if response.status_code != 200:
-        raise RuntimeError(f"{endpoint.provider} 模型清單錯誤 ({response.status_code}): {response.text[:500]}")
+        raise RuntimeError(f"{endpoint.provider} 模型清單錯誤 ({response.status_code}): {response.content.decode('utf-8', 'replace')[:500]}")
     payload = response.json()
     items = payload.get("models" if endpoint.provider == "ollama" else "data") if isinstance(payload, dict) else None
     return [item for item in items or [] if isinstance(item, dict)]
+def _text_ids(items: List[Any], key: str) -> List[str]:
+    return [item[key] for item in items if isinstance(item, dict) and isinstance(item.get(key), str) and item[key]]
 async def _http_model_ids(endpoint: LlmEndpoint, url: str, headers: Dict[str, str]) -> List[str]:
     key = "name" if endpoint.provider == "ollama" else "id"
-    return [item[key] for item in await _http_models(endpoint, url, headers) if item.get(key)]
+    return _text_ids(await _http_models(endpoint, url, headers), key)
 async def list_models(endpoint: LlmEndpoint) -> List[str]:
     base = endpoint.api_base.rstrip("/")
     if endpoint.provider == "foundry":
         raise ValueError("Foundry 無法從 API 列出部署，請手動填寫部署名稱")
     if endpoint.provider == "anthropic":
         client = _anthropic_client(endpoint).with_options(timeout=settings.LLM_TAGS_TIMEOUT)
-        models = [model.id for model in (await client.models.list(limit=MAX_DISCOVERED_MODELS)).data]
+        items = (await _anthropic_json(client.models.with_raw_response.list(limit=MAX_DISCOVERED_MODELS))).get("data")
+        models = _text_ids(items or [], "id")
     elif endpoint.provider == "ollama":
         models = await _http_model_ids(endpoint, f"{base}/api/tags", _ollama_request_headers(endpoint))
     elif endpoint.provider == "gemini":

@@ -5,10 +5,11 @@ import csv
 import logging
 import re
 import zipfile
-from typing import Callable, Optional
+from functools import partial
+from typing import Callable, Dict, Iterator, List, Optional, Tuple, Union
 from lxml import etree
 from docx import Document as DocxDocument
-from docx.table import Table as DocxTable
+from docx.table import Table as DocxTable, _Cell as DocxCell
 from pptx import Presentation
 from pptx.shapes.group import GroupShape
 import openpyxl
@@ -18,8 +19,10 @@ from app.core.domain_profile import domain_profile
 from app.core.html_text import extract_text_and_title
 from app.core.limits import (
     DOCUMENT_SUMMARY_TIMEOUT_SECONDS,
+    MAX_MERGED_CELL_REPEAT_CHARS,
     MAX_OCR_PIXELS,
     MAX_OOXML_COMPRESSION_RATIO,
+    MAX_DOCUMENT_SUMMARY_CHARS,
     MAX_SUMMARY_FIELD_NAMES,
     OOXML_RATIO_CHECK_MIN_BYTES,
     ExtractionLimits,
@@ -32,6 +35,8 @@ from app.services.structured_data import (
     KIND_LABELS,
     TREE_TEXT_EXTENSIONS,
     ExtractionResult,
+    StructuredDataError,
+    TextBudget,
     clean_noise,
     count_rendered_records,
     extract_csv,
@@ -46,10 +51,20 @@ DOCX_TITLE_STYLE = "Title"
 DOCX_HEADING_STYLE_PATTERN = re.compile(r"^(?:Heading|標題)\s*(\d+)$")
 MAX_MARKDOWN_HEADING_LEVEL = 6
 OOXML_CONTENT_TYPES_PART = "[Content_Types].xml"
+OOXML_CONTENT_TYPE_TAG = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+XML_LEADING_BYTES = b"\xef\xbb\xbf\xfe\xff\x00 \t\r\n"
+XML_STARTS = (b"<", "<?xm".encode("cp037"))
 OOXML_XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
 def _is_xml_content_type(content_type: str) -> bool:
     lowered = content_type.lower()
     return lowered.endswith("+xml") or lowered.endswith("/xml")
+def _starts_like_xml(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
+    try:
+        with archive.open(info) as part:
+            start = part.read(16).lstrip(XML_LEADING_BYTES)
+    except Exception:
+        return True
+    return not start or start.startswith(XML_STARTS)
 def _ooxml_xml_bytes(archive: zipfile.ZipFile, members: list, max_xml_bytes: int) -> int:
     try:
         content_types_info = archive.getinfo(OOXML_CONTENT_TYPES_PART)
@@ -64,15 +79,12 @@ def _ooxml_xml_bytes(archive: zipfile.ZipFile, members: list, max_xml_bytes: int
     defaults = {}
     overrides = {}
     for element in root:
-        if not isinstance(element.tag, str):
-            continue
-        name = etree.QName(element).localname
         content_type = element.get("ContentType")
         extension = element.get("Extension")
         part_name = element.get("PartName")
-        if name == "Default" and content_type is not None and extension is not None:
+        if element.tag == OOXML_CONTENT_TYPE_TAG + "Default" and content_type is not None and extension is not None:
             defaults[extension.lower()] = content_type
-        elif name == "Override" and content_type is not None and part_name is not None:
+        elif element.tag == OOXML_CONTENT_TYPE_TAG + "Override" and content_type is not None and part_name is not None:
             overrides[part_name.lower()] = content_type
     total = content_types_info.file_size
     for info in members:
@@ -82,9 +94,36 @@ def _ooxml_xml_bytes(archive: zipfile.ZipFile, members: list, max_xml_bytes: int
         content_type = overrides.get("/" + name)
         if content_type is None:
             content_type = defaults.get(os.path.splitext(name)[1].lstrip("."))
-        if name.endswith(".rels") or (content_type is not None and _is_xml_content_type(content_type)):
+        if name.endswith(".rels") or (content_type is not None and _is_xml_content_type(content_type)) or _starts_like_xml(archive, info):
             total += info.file_size
     return total
+def spend_text(budget: TextBudget, chars: int) -> None:
+    try:
+        budget.spend(chars)
+    except StructuredDataError as e:
+        raise DocumentLimitExceeded("文件展開後的文字超過上限，請拆成較小的檔案") from e
+class DocxTableTexts:
+    def __init__(self):
+        self.repeat_chars = MAX_MERGED_CELL_REPEAT_CHARS
+    def _repeats(self, text: str, wanted: int) -> int:
+        count = max(0, min(wanted, self.repeat_chars // (len(text) + 1)))
+        self.repeat_chars -= count * (len(text) + 1)
+        return count
+    def rows(self, table: DocxTable) -> Iterator[List[str]]:
+        above: Dict[int, Tuple[str, int]] = {}
+        for row in table.rows:
+            current: Dict[int, Tuple[str, int]] = {}
+            texts: List[str] = []
+            offset = row._tr.grid_before
+            for tc in row._tr.tc_lst:
+                merged = above.get(offset) if tc.vMerge == "continue" else None
+                text, span = merged or (DocxCell(tc, table).text, tc.grid_span)
+                shown = self._repeats(text, span) if merged else min(span, 1) + self._repeats(text, span - 1)
+                texts.extend([text] * shown)
+                current.setdefault(offset, (text, span))
+                offset += tc.grid_span
+            above = current
+            yield texts
 CODE_OR_DATA_EXTENSIONS = (".js", ".ts", ".jsx", ".tsx", ".json", ".jsonl", ".py", ".yaml", ".yml", ".ini", ".env", ".sql")
 class DocumentProcessor:
     
@@ -140,8 +179,9 @@ class DocumentProcessor:
     @staticmethod
     def extract_text_from_file(
         file_path: str, content_type: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]
-    ) -> Optional[str]:
-        return DocumentProcessor.extract_document(file_path, content_type, limits, ocr).text
+    ) -> Union[str, Callable[[], str], None]:
+        result = DocumentProcessor.begin_extraction(file_path, content_type, limits, ocr)
+        return (lambda: result().text) if callable(result) else result.text
     @staticmethod
     def stored_text_extraction(filename: str, content: str) -> ExtractionResult:
         return plain_result(content, is_data_format(filename), None)
@@ -149,6 +189,12 @@ class DocumentProcessor:
     def extract_document(
         file_path: str, content_type: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]
     ) -> ExtractionResult:
+        result = DocumentProcessor.begin_extraction(file_path, content_type, limits, ocr)
+        return result() if callable(result) else result
+    @staticmethod
+    def begin_extraction(
+        file_path: str, content_type: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]
+    ) -> Union[ExtractionResult, Callable[[], ExtractionResult]]:
         try:
             ext = os.path.splitext(file_path)[1].lower()
             
@@ -176,9 +222,10 @@ class DocumentProcessor:
             if file_size > max_size:
                 raise DocumentRejected(f"檔案大小 ({file_size} bytes) 超過限制")
             if ext in IMAGE_CONTENT_TYPES:
-                return plain_result(DocumentProcessor._extract_from_image(file_path, limits, ocr), False, None)
+                return partial(DocumentProcessor._recognize_image, DocumentProcessor._read_image(file_path, limits, ocr), os.path.basename(file_path), ocr)
             if ext == ".pdf" or content_type == "application/pdf":
-                return plain_result(DocumentProcessor._extract_from_pdf(file_path, limits, ocr), False, None)
+                text = DocumentProcessor._begin_pdf(file_path, limits, ocr)
+                return (lambda: plain_result(text(), False, None)) if callable(text) else plain_result(text, False, None)
             return run_isolated(DocumentProcessor._parse_document, limits, InputFile(file_path), ext, content_type, limits)
         except Exception as e:
             logger.error(f"擷取文字時發生錯誤: {e}")
@@ -285,36 +332,39 @@ class DocumentProcessor:
         with open(file_path, "rb") as f:
             return png_bytes(f.read(), within_pixels(max_pixels))
     @staticmethod
-    def _extract_from_image(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> str:
+    def _read_image(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> bytes:
         if ocr is None:
             raise DocumentRejected("圖片要經過 OCR 才能讀出文字，請先到「管理後台 → 系統模型」指定「掃描 PDF 與圖片辨識（OCR）」的模型")
         try:
-            png = run_isolated(DocumentProcessor._image_for_ocr, limits, InputFile(file_path), MAX_OCR_PIXELS)
+            return run_isolated(DocumentProcessor._image_for_ocr, limits, InputFile(file_path), MAX_OCR_PIXELS)
         except ImageFileError as e:
             raise DocumentRejected(str(e)) from e
+    @staticmethod
+    def _recognize_image(png: bytes, name: str, ocr: Callable[[bytes], str]) -> ExtractionResult:
         try:
             text = ocr(png).strip()
         except Exception as e:
-            logger.warning(f"圖片 OCR 失敗 ({os.path.basename(file_path)}): {type(e).__name__}: {e}")
+            logger.warning(f"圖片 OCR 失敗 ({name}): {type(e).__name__}: {e}")
             raise DocumentRejected("圖片 OCR 失敗，請確認 OCR 模型可以連線後再試") from e
         if not text:
             raise DocumentRejected("OCR 沒有從圖片辨識出文字")
-        logger.info(f"成功從圖片 {os.path.basename(file_path)} 辨識出 {len(text)} 字元")
-        return text
+        logger.info(f"成功從圖片 {name} 辨識出 {len(text)} 字元")
+        return plain_result(text, False, None)
     @staticmethod
-    def _extract_from_pdf(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> str:
+    def _begin_pdf(file_path: str, limits: ExtractionLimits, ocr: Optional[Callable[[bytes], str]]) -> Union[str, Callable[[], str]]:
         from app.services.pdf_service import PDFService
-        return PDFService.extract_text_robust(file_path, limits, ocr)
+        return PDFService.begin_extraction(file_path, limits, ocr)
     
     @staticmethod
     def _extract_from_docx(file_path: str) -> str:
         doc = DocxDocument(file_path)
         text_content = []
+        table_texts = DocxTableTexts()
         
         for block in doc.iter_inner_content():
             if isinstance(block, DocxTable):
-                for row in block.rows:
-                    row_text = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                for texts in table_texts.rows(block):
+                    row_text = [text.strip() for text in texts if text.strip()]
                     if row_text:
                         text_content.append(" | ".join(row_text))
             elif block.text.strip():
@@ -337,6 +387,7 @@ class DocumentProcessor:
     @staticmethod
     def _extract_from_pptx(file_path: str) -> str:
         prs = Presentation(file_path)
+        budget = TextBudget(os.path.getsize(file_path))
         slides_text = []
         for idx, slide in enumerate(prs.slides):
             slide_lines = [f"--- 投影片 {idx + 1} ---"]
@@ -345,6 +396,7 @@ class DocumentProcessor:
                 notes = slide.notes_slide.notes_text_frame.text.strip()
                 if notes:
                     slide_lines.append(f"備忘稿：{notes}")
+            spend_text(budget, sum(map(len, slide_lines)))
             if len(slide_lines) > 1:
                 slides_text.append("\n".join(slide_lines))
         
@@ -374,6 +426,7 @@ class DocumentProcessor:
     @staticmethod
     def _extract_from_xlsx(file_path: str) -> str:
         wb = openpyxl.load_workbook(file_path, data_only=True, read_only=True)
+        budget = TextBudget(os.path.getsize(file_path))
         sheets_text = []
         for sheetname in wb.sheetnames:
             sheet = wb[sheetname]
@@ -381,6 +434,7 @@ class DocumentProcessor:
             for row in sheet.iter_rows(values_only=True):
                 if any(cell is not None and str(cell).strip() != "" for cell in row):
                     row_str = [str(c).strip() if c is not None else "" for c in row]
+                    spend_text(budget, sum(len(text) + 3 for text in row_str))
                     sheet_lines.append(" | ".join(row_str))
             if len(sheet_lines) > 1:
                 sheets_text.append("\n".join(sheet_lines))
@@ -453,7 +507,7 @@ class DocumentProcessor:
                 if cleaned.startswith(prefix) and len(cleaned) > len(prefix) + 10:
                     cleaned = cleaned[len(prefix):].strip()
             if cleaned and len(cleaned) >= 20:
-                return cleaned
+                return cleaned[:MAX_DOCUMENT_SUMMARY_CHARS]
         except Exception as e:
             logger.warning(f"使用 LLM 生成文件大綱摘要失敗 ({type(e).__name__}: {e})，切換至規則解析器降級處理")
         return cls._generate_fallback_summary(filename, content, file_type, extraction)

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { LOGOUT_UNCONFIRMED_PARAM } from '../services/api';
+import { LOGOUT_UNCONFIRMED_NOTICE } from '../services/authService';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 import { APP_NAME, APP_TAGLINE } from '../config/brand';
@@ -17,10 +19,11 @@ const LoginPage = () => {
   });
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState('');
-  const registrationOpen = useRegistrationStatus();
+  const registration = useRegistrationStatus();
   useDocumentTitle('登入');
   const from = location.state?.from?.pathname || '/';
-  const notice = location.state?.notice;
+  const logoutUnconfirmed = new URLSearchParams(location.search).has(LOGOUT_UNCONFIRMED_PARAM);
+  const notice = location.state?.notice || (logoutUnconfirmed ? LOGOUT_UNCONFIRMED_NOTICE : null);
   const handleChange = (e) => {
     setFormData({
       ...formData,
@@ -103,7 +106,7 @@ const LoginPage = () => {
             登入
           </Button>
         </form>
-        {registrationOpen && (
+        {registration?.enabled && (
           <div className={styles.footer}>
             還沒有帳號？
             <Link to="/register" className={styles.link}>

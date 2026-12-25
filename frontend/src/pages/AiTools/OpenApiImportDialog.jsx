@@ -2,22 +2,23 @@ import { useId, useState } from 'react';
 import { apiToolService } from '../../services/api';
 import { describeRequestError } from '../../utils/secureLogger';
 import { Alert, Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Icon } from '../../components/ui';
-import { MethodBadge, Tag } from './CatalogParts';
+import { Tag } from './CatalogParts';
 import { Field } from './FormParts';
+import { EndpointItem, TokenDestinations } from './OpenApiImportParts';
 import {
-  AUTH_TYPE_LABELS,
   SAMPLE_OAS_SPECS,
   allEndpointsSelected,
   countSelected,
+  defaultApprovedDestinations,
   describeVersion,
-  endpointBadge,
-  endpointParameterCount,
-  endpointTarget,
+  documentOrigin,
   importPayload,
+  isTokenHostMissing,
   parseSpecArgs,
   selectAllEndpoints,
   selectedEndpoints as pickSelected,
   toggleAllEndpoints,
+  tokenDestinations,
 } from './openApiImport';
 import { getRequestErrorMessage } from './shared';
 import styles from './AiTools.module.css';
@@ -54,8 +55,14 @@ export default function OpenApiImportDialog({ onClose, onImported }) {
   const [parseResult, setParseResult] = useState(null);
   const [selectedEndpoints, setSelectedEndpoints] = useState({});
   const [globalAuthToken, setGlobalAuthToken] = useState('');
+  const [approvedDestinations, setApprovedDestinations] = useState([]);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
+  const mainOrigin = parseResult ? documentOrigin(parseResult, defaultBaseUrl) : '';
+  const tokenHosts = parseResult ? tokenDestinations(pickSelected(parseResult.endpoints, selectedEndpoints), mainOrigin) : [];
+  const toggleDestination = (destination) => setApprovedDestinations((prev) => (
+    prev.includes(destination) ? prev.filter((item) => item !== destination) : [...prev, destination]
+  ));
   const handleParseSpec = async () => {
     if (!specInput.trim()) {
       setError('請輸入 OpenAPI 規格內容或網址');
@@ -68,6 +75,7 @@ export default function OpenApiImportDialog({ onClose, onImported }) {
       if (res?.data) {
         setParseResult(res.data);
         setSelectedEndpoints(selectAllEndpoints(res.data.endpoints, true));
+        setApprovedDestinations(defaultApprovedDestinations(res.data, defaultBaseUrl));
       }
     } catch (err) {
       setError(getRequestErrorMessage(err, '解析 OpenAPI 規格失敗，請檢查格式'));
@@ -82,10 +90,14 @@ export default function OpenApiImportDialog({ onClose, onImported }) {
       setError('請至少勾選一個要匯入的 API 端點');
       return;
     }
+    if (isTokenHostMissing(globalAuthToken, tokenHosts, approvedDestinations)) {
+      setError('請勾選權杖要送往的主機，或清空權杖');
+      return;
+    }
     try {
       setImporting(true);
       setError('');
-      const res = await apiToolService.importTools(importPayload({ tools: toImport, parseResult, defaultBaseUrl, globalAuthToken }));
+      const res = await apiToolService.importTools(importPayload({ tools: toImport, parseResult, defaultBaseUrl, globalAuthToken, approvedDestinations }));
       onImported(res.message);
     } catch (err) {
       console.warn('匯入工具失敗:', describeRequestError(err));
@@ -137,7 +149,7 @@ export default function OpenApiImportDialog({ onClose, onImported }) {
                 ))}
               </div>
             </div>
-            <Field id="oas-base-url" label="預設 Base URL（選填）" hint="覆蓋規格中的伺服器位址">
+            <Field id="oas-base-url" label="預設 Base URL（選填）" hint="取代規格中所有的伺服器位址，包含個別端點自己指定的">
               <input
                 id="oas-base-url"
                 type="url"
@@ -219,55 +231,42 @@ export default function OpenApiImportDialog({ onClose, onImported }) {
                 </span>
               </div>
               <ul className={styles.endpointList} role="list">
-                {parseResult.endpoints.map((ep) => {
-                  const isChecked = Boolean(selectedEndpoints[ep.name]);
-                  return (
-                    <li key={ep.name}>
-                      <label className={`${styles.endpointItem} ${isChecked ? styles.endpointSelected : ''}`}>
-                        <input
-                          type="checkbox"
-                          className={styles.endpointCheck}
-                          checked={isChecked}
-                          onChange={() => setSelectedEndpoints((prev) => ({ ...prev, [ep.name]: !prev[ep.name] }))}
-                        />
-                        <span className={styles.endpointBody}>
-                          <span className={styles.endpointTitleLine}>
-                            <MethodBadge method={ep.method}>{endpointBadge(ep)}</MethodBadge>
-                            <span className={styles.endpointPath}>{endpointTarget(ep)}</span>
-                          </span>
-                          <span className={styles.endpointSummary}>{ep.display_name}</span>
-                          {ep.warnings?.length > 0 && (
-                            <span className={styles.endpointWarnings}>{ep.warnings.join('；')}</span>
-                          )}
-                        </span>
-                        <span className={styles.endpointTags}>
-                          {ep.auth_type && ep.auth_type !== 'none' && (
-                            <Tag>{AUTH_TYPE_LABELS[ep.auth_type] || ep.auth_type}</Tag>
-                          )}
-                          <Tag>{endpointParameterCount(ep)} 參數</Tag>
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
+                {parseResult.endpoints.map((ep) => (
+                  <li key={ep.name}>
+                    <EndpointItem
+                      endpoint={ep}
+                      mainOrigin={mainOrigin}
+                      checked={Boolean(selectedEndpoints[ep.name])}
+                      onToggle={() => setSelectedEndpoints((prev) => ({ ...prev, [ep.name]: !prev[ep.name] }))}
+                    />
+                  </li>
+                ))}
               </ul>
             </div>
             <Field
               id="oas-token"
               label="全域 Bearer Token（選填）"
-              hint="套用到規格宣告為 Bearer 或沒有宣告驗證的端點。規格中宣告的 API Key、Basic 與 OAuth2 client credentials 會自動帶入工具設定，匯入後請編輯工具填入金鑰。"
+              hint="套用到規格宣告為 Bearer 或沒有宣告驗證、而且主機已勾選的端點。規格中宣告的 API Key、Basic 與 OAuth2 client credentials 會自動帶入工具設定，匯入後請編輯工具填入金鑰。"
             >
               <input
                 id="oas-token"
                 type="password"
                 className={styles.input}
-                placeholder="若 API 需要認證請填寫 Bearer Token 或 API Key"
+                placeholder="若 API 使用 Bearer 認證請填寫權杖"
                 value={globalAuthToken}
                 onChange={(e) => setGlobalAuthToken(e.target.value)}
                 autoComplete="off"
                 aria-describedby="oas-token-hint"
               />
             </Field>
+            {globalAuthToken && (
+              <TokenDestinations
+                destinations={tokenHosts}
+                mainOrigin={mainOrigin}
+                approved={approvedDestinations}
+                onToggle={toggleDestination}
+              />
+            )}
           </>
         )}
       </DialogContent>

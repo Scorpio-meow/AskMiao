@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.0-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-2026.12.1-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -68,7 +68,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 ### Agentic RAG research
 
-- **ReAct research loop**: `ResearchAgent` gathers evidence over several rounds with native tool calling, with no round limit; when the model stops calling tools, that response is the final answer.
+- **ReAct research loop**: `ResearchAgent` gathers evidence over several rounds with native tool calling; when the model stops calling tools, that response is the final answer. A question gets at most 12 rounds; after that, the answer uses the evidence gathered so far.
 - **Four built-in tools**:
 
   | Tool | Purpose |
@@ -80,7 +80,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 - **Research trace**: each step's tool, arguments, result preview, and duration stream over SSE and appear as a collapsible timeline.
 - **Multimodal questions**: attach images and files (up to 5 per message, 15 MiB each, 20 MiB in total); images go to vision models as `image_url` parts, and text attachments are extracted into the question.
-- **Conversation files**: the research assistant can create Word, Excel, PowerPoint, PDF, Markdown, CSV, and other files as well as web pages in a conversation; edits to uploaded documents are saved as a new version and the original stays unchanged. Files are previewed and downloaded from under the answer or from the "Conversation files" list in the header, and web pages run right in the chat inside an isolated iframe; the research assistant asks the user for approval before deleting a file.
+- **Conversation files**: the research assistant can create Word, Excel, PowerPoint, PDF, Markdown, CSV, and other files as well as web pages in a conversation; edits to uploaded documents are saved as a new version and the original stays unchanged. Files are previewed and downloaded from under the answer or from the "Conversation files" list in the header, and web pages open in the chat inside an isolated iframe, where their scripts run only after you press 「執行腳本」 (run scripts); the research assistant asks the user for approval before deleting a file. Each user's conversations, attachments, and files may take at most 200 MiB in total.
 - **Agent mode**: the chat page switches between research and agent mode. Following Claude Code and Codex, agent mode lists a plan, works through it step by step, reads files back to check them, stops to ask when it needs to, notes what each step is doing, and can hand independent research to parallel subagents, with the plan checklist and completed count shown live; it makes at most 30 model calls and then reports its progress.
 - **Preview**: conversation files and knowledge base documents can be previewed without downloading (PDF pages as images; Word, Excel, and PowerPoint as web pages), and cited web pages first show a preview card with the title, site, and snippet; the `[n]` marks in the answer text open the same card.
 - **Conversation history**: each question loads the latest `CONVERSATION_HISTORY_MESSAGES` messages from the database, so restarts keep the context.
@@ -134,7 +134,7 @@ flowchart LR
 - **Loaded dynamically**: enabled tools are read from the database whenever tool definitions are assembled, so changes need no restart.
 - **Approval before calls**: tools with side effects run only after the asking user approves them in the chat; see [tool call approval](#tool-call-approval) below.
 - **Admins only**: tools are shared by every user's agent, so `/api/api-tools`, `/api/mcp`, `/api/skills`, and the AI tools page are admin-only (except the MCP OAuth callback and client metadata endpoints); `stdio` subprocesses never see the backend's keys and run in an empty temporary directory ([ADR-0004](docs/adr/0004-tool-admin-permissions-and-subprocess-isolation_en.md)).
-- **Credentials encrypted at rest**: custom API tools' headers and auth settings and MCP servers' environment variables and headers are encrypted with `TOOL_SECRETS_KEY` before they reach the database; the admin API returns only `••••••••`, and leaving the mask unchanged when editing keeps the stored value.
+- **Credentials encrypted at rest**: custom API tools' headers and auth settings and MCP servers' environment variables and headers are encrypted with `TOOL_SECRETS_KEY` before they reach the database; the admin API returns only `••••••••`, and leaving the mask unchanged when editing keeps the stored value. When a custom API tool moves to another host, or its OAuth2 token URL changes, the stored credentials are not carried over and must be entered again.
 
 ### Agent Skills
 
@@ -143,7 +143,7 @@ Skills following the [Agent Skills](https://agentskills.io/specification) specif
 - **Upload**: "AI tools → Upload skill" accepts a folder, a `.zip` of the skill directory, or a single instructions-only `SKILL.md`. Every directory in the folder that contains a `SKILL.md` is installed as one skill, so a collection such as `~/.agents/skills` installs in one go; invalid or duplicate skills are skipped and listed with the reason.
 - **Progressive loading**: with enabled skills, the agent gets two tools, `activate_skill` and `read_skill_resource`. The tool description lists only skill names and descriptions; the `SKILL.md` body and file list arrive after the model activates a skill, and reference files are read one at a time when needed.
 - **Choosing a skill**: a message starting with `/skill-name` loads that skill first; typing `/` in the input lists the available skills.
-- **Scripts**: not run by default. Once an admin turns on script execution for a skill, the agent can run its scripts with `run_skill_script`, and every run needs the asking user's approval (see the exception in the table under [tool call approval](#tool-call-approval)). Scripts run as the backend's OS account and are **not sandboxed**, so enable this only for trusted skills.
+- **Scripts**: not run by default. Once an admin turns on script execution for a skill, the agent can run its scripts with `run_skill_script`, and every run needs the asking user's approval (see the exception in the table under [tool call approval](#tool-call-approval)). Scripts run as the backend's OS account and are **not sandboxed**, so enable this only for trusted skills. Updating a skill with changed scripts or resource files switches this off, until an admin has checked them and turns it on again.
 - **Who can use it**: each skill is available to everyone or only to chosen accounts.
 
 ### Tool call approval
@@ -152,20 +152,23 @@ The agent can look things up on its own, but it will not submit a request, delet
 
 | Tool type | Default | Notes |
 |---|---|---|
-| Built-in tools (`search_knowledge_base` and 3 others) | Not required | Read-only; guarded by URL provenance and SSRF rules |
+| Built-in tools (`search_knowledge_base` and 3 others) | Not required | Read-only; guarded by URL provenance and SSRF rules, except in the next row |
+| The built-in `web_fetch`, opening a URL that appears only in content | Required once the question has read internal data | Keeps hostile content from carrying internal data out through URLs; URLs you typed and search results are not asked about, and a skill's `allowed-tools` cannot waive it |
 | Custom API tools using `GET`, `HEAD`, or `OPTIONS` | Not required | Admins can still tick 「AI 呼叫前需使用者在對話中確認」 ("ask the user in the chat before the AI calls it") per tool |
-| Custom API tools using any other method | Required | Existing tools are backfilled from their HTTP method when upgrading to 4.0.0 |
-| MCP servers | Required | Set per server; the card shows "server → tool" |
+| Custom API tools using any other method | Required | Existing tools without a value get one from their HTTP method when the backend starts |
+| MCP servers | Required | Set per server; the card shows "server → tool". After approval is turned off, discovering the server again turns it back on if there are new or changed tools, resources, or prompts |
 | Skill scripts (`run_skill_script`) | Required | When an admin turns on "技能列出的工具免核准" (tools the skill lists skip approval) and its `allowed-tools` lists `run_skill_script`, that skill's scripts are not asked about again within the same question |
 | Deleting conversation files (`delete_conversation_file`) | Always required | A skill's `allowed-tools` cannot waive it; users deleting files themselves in the interface need no approval |
 
+- The card offers 「這次提問都允許」 (allow for this question): calls to the same tool (for skill scripts, the same script; for MCP resources and prompts, the same item; for URLs found in content, the same site) within the same answer are not asked about again. Deleting a conversation file needs approval every time.
+- When an API tool or MCP tool listed in a skill's `allowed-tools` is added or changed, "技能列出的工具免核准" is switched off for that skill until an admin has checked it and turns it on again.
 - A pending approval is bound to the asking user; any other account replying with the same `approval_id` gets `404`.
 - Agent runs not started by a user in a chat have nobody to approve, so these tools never run there.
 - See [ADR-0006](docs/adr/0006-tool-call-approval_en.md) for the rationale and trade-offs; the [website](https://scorpio-meow.github.io/AskMiao/#approval) has an interactive demo.
 
 ### Security
 
-- **Authentication**: RSA-signed JWT access tokens, single-use refresh tokens, Argon2 password hashing, and login failure throttling; every request checks the account's current state in the database.
+- **Authentication**: RSA-signed JWT access tokens, single-use refresh tokens, Argon2 password hashing, and login failure throttling; signing out ends the whole session, and every request checks the account's current state in the database.
 - **Outbound requests**: every connection made by web reading, custom API tools, and the MCP HTTP transport is checked for SSRF hop by hop and pinned to the verified IP.
 - **Tools**: credentials are encrypted with `TOOL_SECRETS_KEY`; tool results are wrapped in untrusted-data markers, so instructions hidden in documents or web pages are not followed.
 - **Public surface**: unexpected errors return only an error code, logs mask passwords and tokens, and every entry point has resource limits.
@@ -177,7 +180,7 @@ See [Authentication & Security Design](docs/security-design_en.md) for the overv
 - Stop an answer mid-stream or retry a failed one; pressing Enter to pick a character in Zhuyin, Cangjie, and other input methods does not send the message.
 - Light, dark, and follow-system appearance, applied before first paint with no white flash.
 - Fully usable with a keyboard and screen readers, with WCAG AA contrast; phones get a single-row top bar and a chat page that fits one viewport.
-- Deletions ask for confirmation, offline and back-online states are announced, and non-admins see a "no permission" page on admin routes.
+- Deletions ask for confirmation, offline and back-online states are announced, and non-admins see a "no permission" page on admin routes. Signing out or changing the password in one tab takes the other tabs of the same browser back to the sign-in page.
 - Markdown images in answers appear as links that open in a new tab only when clicked, so nothing is loaded from external hosts automatically; external links open in a new tab and name the actual host.
 
 ## Screenshots
@@ -314,7 +317,7 @@ Edit `backend/.env` before starting:
 3. **Models**: `.env` needs no provider settings. Model addresses and keys are set up as API connections in the UI after the backend starts; see step 5.
 4. **Web access**: `web_search` queries a self-hosted SearXNG, and the template's `WEB_SEARCH_ENDPOINT` points to `http://127.0.0.1:18888/search` on this machine; see [configuration reference: SearXNG](docs/configuration_en.md#searxng) for how to start it. If you do not need web access, set `ENABLE_WEB_SEARCH=false` instead.
 
-The template provides the other required settings, and their template values suit local development: `HOST=127.0.0.1` accepts local connections only, `RELOAD=false`, `COOKIE_SECURE=false` (must be `true` when serving over HTTPS), `ENABLE_API_DOCS=false`, `ALLOW_REGISTRATION=false` (see step 4 for the first admin), and the four login failure throttling thresholds; see [Configuration](#configuration) for each. Then run the backend:
+The template provides the other required settings, and their template values suit local development: `HOST=127.0.0.1` accepts local connections only, `RELOAD=false`, `COOKIE_SECURE=false` (must be `true` when serving over HTTPS), `ENABLE_API_DOCS=false`, `ALLOW_REGISTRATION=false` (see step 4 for the first admin), `EMAIL_ENABLED=false` (no letters to verify email addresses), and the four login failure throttling thresholds; see [Configuration](#configuration) for each. Then run the backend:
 
 ```bash
 python main.py
@@ -349,7 +352,7 @@ Open `http://localhost:3000`. Without `frontend/.env`, the frontend calls the re
 
 The knowledge base, AI tools, and admin dashboard pages are admin-only, and no admin account exists out of the box. The template's `ALLOW_REGISTRATION=false` keeps self-registration closed (the login page shows no sign-up link and `POST /api/auth/register` returns `403`), so an admin creates accounts with `scripts/create_user.py`:
 
-1. In `backend/` (with the virtual environment active), run the command below and enter the password twice when prompted. User names are 3 to 50 characters of Chinese characters, English letters, digits, underscores, and hyphens; passwords need at least 8 characters and must not be a common password.
+1. In `backend/` (with the virtual environment active), run the command below and enter the password twice when prompted. User names are 3 to 50 characters of Chinese characters, English letters, digits, underscores, and hyphens, and like emails they must be unique regardless of case, while signing in needs the original upper and lower case; passwords need at least 8 characters and must not be a common password.
 
    ```bash
    python scripts/create_user.py --username admin --email admin@example.com --admin
@@ -397,7 +400,7 @@ To deploy AskMiao on a host (for example a VM) for a team, `deploy/` provides a 
 
 ## Configuration
 
-Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 27 settings have no default and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings) for the list. Model providers are not configured in `.env` but as API connections in the UI.
+Backend settings live in `backend/.env`; the template `backend/.env.example` provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 28 settings have no default and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings) for the list. Model providers are not configured in `.env` but as API connections in the UI.
 
 Every setting's default, template value, and effect, along with provider routing, resource limits, and frontend variables, is in the **[configuration reference](docs/configuration_en.md)**.
 
@@ -425,7 +428,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 2026.12.0 (2026-12-23); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 2026.12.1 (2026-12-25); see the [changelog](CHANGELOG_en.md).
 - **Policy**: year.month.number, so `2026.12.0` is the first release of December 2026. The month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible: incompatible changes, such as new required settings or changes to API permissions or the index format, are stated at the top of that release's changelog entry and in the [upgrade guide](docs/upgrading_en.md). Releases up to 12.0.0 used [Semantic Versioning](https://semver.org/).
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

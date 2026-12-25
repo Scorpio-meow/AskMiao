@@ -1,12 +1,14 @@
 import re
-from typing import Iterable, List, Optional, Pattern, Tuple
+from typing import Dict, Iterable, List, Optional, Pattern, Tuple
+from app.core.limits import MAX_QUERY_DATES
 ROC_YEAR_OFFSET = 1911
 DateValue = Tuple[int, int, Optional[int]]
+DATE_START = r"(?<!\d)(?=\d{1,4}[-/年]\d)"
 QUERY_DATE_PATTERNS = (
-    re.compile(r"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)"),
-    re.compile(r"(?<!\d)(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日"),
+    (re.compile(r"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)"), 0),
+    (re.compile(r"(?<!\d)(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日"), 0),
+    (re.compile(r"民國\s*(\d{2,3})\s*年\s*(\d{1,2})月\s*(\d{1,2})日"), ROC_YEAR_OFFSET),
 )
-ROC_QUERY_DATE_PATTERN = re.compile(r"民國\s*(\d{2,3})\s*年\s*(\d{1,2})月\s*(\d{1,2})日")
 def date_forms(year: int, month: int, day: Optional[int]) -> List[str]:
     roc = year - ROC_YEAR_OFFSET
     if day is None:
@@ -29,10 +31,12 @@ def date_alternation(forms: Iterable[str]) -> str:
         for form in forms
     )
 def date_pattern(forms: Iterable[str]) -> Pattern[str]:
-    return re.compile(date_alternation(forms))
+    return re.compile(f"{DATE_START}(?:{date_alternation(forms)})")
 def query_dates(query: str) -> List[DateValue]:
-    values: List[DateValue] = []
-    for pattern in QUERY_DATE_PATTERNS:
-        values.extend((int(m.group(1)), int(m.group(2)), int(m.group(3))) for m in pattern.finditer(query))
-    values.extend((int(m.group(1)) + ROC_YEAR_OFFSET, int(m.group(2)), int(m.group(3))) for m in ROC_QUERY_DATE_PATTERN.finditer(query))
-    return list(dict.fromkeys(values))
+    values: Dict[DateValue, None] = {}
+    for pattern, year_offset in QUERY_DATE_PATTERNS:
+        for m in pattern.finditer(query):
+            values[(int(m.group(1)) + year_offset, int(m.group(2)), int(m.group(3)))] = None
+            if len(values) == MAX_QUERY_DATES:
+                return list(values)
+    return list(values)

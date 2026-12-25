@@ -6,9 +6,10 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Union
 from app.core.limits import (
     AGENT_TOOL_RESULT_BUDGET_CHARS,
     CHAT_ATTACHMENT_EXTRACTION_LIMITS,
@@ -19,6 +20,8 @@ from app.core.limits import (
     MAX_RESEARCH_KNOWLEDGE_SEARCHES,
     MAX_RESEARCH_TURNS,
     MAX_RESEARCH_WEB_SEARCHES,
+    MAX_STEP_ARGUMENT_CHARS,
+    MAX_STEP_ARGUMENTS,
     MAX_STEP_NOTE_CHARS,
     MAX_SUBAGENT_TURNS,
 )
@@ -41,7 +44,7 @@ from app.rag.agent_mode import (
 from app import prompts
 from app.core.llm_client import LlmEndpoint, chat_completion, hit_output_limit, stream_completion
 from app.rag.file_tools import FILE_TOOL_NAMES
-from app.services.file_builders import extraction_slots
+from app.services.file_builders import ExtractionBusy, extraction_slots, ocr_slots
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, WEB_TOOL_NAMES, ResearchToolRegistry
 from app.services.agent_skills import SKILL_NAME_PATTERN
 from app.services.external_tool_definitions import split_option_values, with_original_options
@@ -49,7 +52,7 @@ from app.rag.research_session import ResearchSession, ToolResultFilter, strip_ci
 from app.rag.tool_approval import approval_broker
 from app.core.untrusted_text import untrusted_text
 from app.core.error_response import log_and_get_error_id
-from app.core.security_logging import log_fields, log_security_event
+from app.core.security_logging import log_fields, log_security_event, truncate_log_value
 logger = logging.getLogger(__name__)
 SUBAGENT_RESULTS = "subagent_results"
 OUTPUT_PREVIEW_CHARS = 300
@@ -68,6 +71,16 @@ def parse_arguments(raw_args: Any) -> Dict[str, Any]:
     else:
         args = raw_args or {}
     return args if isinstance(args, dict) else {}
+def shown_arguments(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    if len(json.dumps(arguments, ensure_ascii=False)) <= MAX_STEP_ARGUMENT_CHARS:
+        return arguments
+    kept = list(arguments.items())[:MAX_STEP_ARGUMENTS]
+    room = MAX_STEP_ARGUMENT_CHARS // len(kept)
+    shown = {}
+    for name, value in kept:
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        shown[name[:room]] = value if len(text) <= room else text[:room] + "…"
+    return shown
 def preview_output(output: Any) -> str:
     text = json.dumps(output, ensure_ascii=False)
     return text if len(text) <= OUTPUT_PREVIEW_CHARS else text[:OUTPUT_PREVIEW_CHARS] + "..."
@@ -79,8 +92,26 @@ def _attachment_ocr() -> Optional[Callable[[bytes], str]]:
     from app.services.system_models import page_ocr, system_model_target
     with SessionLocal() as db:
         return page_ocr(system_model_target(db, "pdf_ocr"))
-def _extract_attachment_text(fname: str, ftype: str, data_url: str, ocr: Optional[Callable[[bytes], str]]) -> Optional[str]:
-    from app.services.document_processor import DocumentLimitExceeded, DocumentProcessor, DocumentRejected
+def _until_stopped(ocr: Callable[[bytes], str], stopped: threading.Event) -> Callable[[bytes], str]:
+    def recognize(png: bytes) -> str:
+        if stopped.is_set():
+            raise RuntimeError("回答已停止，其餘頁面不再辨識")
+        return ocr(png)
+    return recognize
+def _attachment_text(fname: str, read: Callable[[], Any]) -> Any:
+    from app.services.document_processor import DocumentLimitExceeded, DocumentRejected
+    try:
+        return read()
+    except DocumentLimitExceeded as e:
+        logger.warning(f"附件 {fname} 超過解析上限: {e}")
+        return prompts.ATTACHMENT_OVER_LIMIT.format(reason=e.reason)
+    except DocumentRejected as e:
+        logger.warning(f"附件 {fname} 無法讀取: {e}")
+        return prompts.ATTACHMENT_REJECTED.format(reason=e.reason)
+def _extract_attachment_text(
+    fname: str, ftype: str, data_url: str, ocr: Optional[Callable[[bytes], str]]
+) -> Union[str, Callable[[], str], None]:
+    from app.services.document_processor import DocumentProcessor
     _, b64_data = data_url.split(",", 1)
     file_bytes = base64.b64decode(b64_data)
     suffix = os.path.splitext(fname)[1] or ".txt"
@@ -88,16 +119,13 @@ def _extract_attachment_text(fname: str, ftype: str, data_url: str, ocr: Optiona
         tmp.write(file_bytes)
         tmp_path = tmp.name
     try:
-        return DocumentProcessor.extract_text_from_file(tmp_path, ftype, CHAT_ATTACHMENT_EXTRACTION_LIMITS, ocr)
-    except DocumentLimitExceeded as e:
-        logger.warning(f"附件 {fname} 超過解析上限: {e}")
-        return prompts.ATTACHMENT_OVER_LIMIT.format(reason=e.reason)
-    except DocumentRejected as e:
-        logger.warning(f"附件 {fname} 無法讀取: {e}")
-        return prompts.ATTACHMENT_REJECTED.format(reason=e.reason)
+        text = _attachment_text(
+            fname, lambda: DocumentProcessor.extract_text_from_file(tmp_path, ftype, CHAT_ATTACHMENT_EXTRACTION_LIMITS, ocr)
+        )
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
+    return (lambda: _attachment_text(fname, text)) if callable(text) else text
 def attachment_context(filename: str, text: str, file_id: Optional[int]) -> str:
     filename, text = untrusted_text(" ".join(filename.split())), untrusted_text(text)
     if file_id is None:
@@ -146,6 +174,15 @@ class DraftAnswer:
 class ResearchAgent:
     def __init__(self, tool_registry: ResearchToolRegistry):
         self.tools = tool_registry
+    async def _approval_waived_by(self, session: ResearchSession, name: str, arguments: Dict[str, Any], user_id: Optional[int]) -> Optional[str]:
+        if session.is_remembered(name, arguments):
+            return "remembered"
+        for skill in session.granting_skills(name, arguments):
+            current = await self.tools.activate_skill(skill, user_id)
+            if name in (current.get("allowed_tools") or []):
+                return f"skill:{skill}"
+            session.skill_grants.pop(skill)
+        return None
     async def _delegate(
         self,
         tasks: List[Dict[str, str]],
@@ -200,16 +237,22 @@ class ResearchAgent:
             reply = await chat_completion(messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort)
             calls = reply.get("tool_calls")
             if not calls:
-                return session.drop_unknown_citations(strip_tool_result_blocks(reply.get("content") or "")).strip() or prompts.SUBAGENT_EMPTY
+                content = await asyncio.to_thread(session.drop_unknown_citations, strip_tool_result_blocks(reply.get("content") or ""))
+                return content.strip() or prompts.SUBAGENT_EMPTY
+            if not session.accepts_reply(reply):
+                messages.append({"role": "user", "content": prompts.ANSWER_NOW})
+                break
             messages.append(reply)
             note = turn_note(reply.get("content"))
             for call in calls:
+                await asyncio.sleep(0)
                 name = call.get("function", {}).get("name", "")
                 args = parse_arguments(call.get("function", {}).get("arguments", {}))
+                shown_args = shown_arguments(args)
                 step = next_step()
                 labelled = {"agent": label, **({"note": note} if note else {})}
                 note = None
-                await events.put({"event": "step_start", "data": {"step": step, "tool": name, "arguments": args, **labelled}})
+                await events.put({"event": "step_start", "data": {"step": step, "tool": name, "arguments": shown_args, **labelled}})
                 started = time.time()
                 output = session.refuse_tool_call(name, args)
                 if output is None and name not in SUBAGENT_TOOL_NAMES:
@@ -225,7 +268,7 @@ class ResearchAgent:
                 await events.put({"event": "step_end", "data": {
                     "step": step,
                     "tool": name,
-                    "arguments": args,
+                    "arguments": shown_args,
                     "output_preview": preview_output(output),
                     "duration_seconds": round(time.time() - started, 2),
                     "status": "error" if "error" in output else "success",
@@ -250,7 +293,7 @@ class ResearchAgent:
             result_filter.feed(chunk)
             async for chunk in stream_completion(messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort)
         ]) + result_filter.flush()
-        return session.drop_unknown_citations(text).strip() or prompts.SUBAGENT_EMPTY
+        return (await asyncio.to_thread(session.drop_unknown_citations, text)).strip() or prompts.SUBAGENT_EMPTY
     async def stream_research(
         self,
         query: str,
@@ -313,14 +356,15 @@ class ResearchAgent:
         ]
         history = conversation_history or []
         for turn_msg in history:
-            if turn_msg.get("role") == "assistant" and isinstance(turn_msg.get("content"), str):
-                turn_msg = {**turn_msg, "content": strip_citations(turn_msg["content"])}
-            messages.append(turn_msg)
+            content = turn_msg["content"]
+            messages.append({"role": turn_msg["role"], "content": strip_citations(content) if turn_msg["role"] == "assistant" else content})
         doc_contexts = []
         image_data_urls = []
         attachment_texts: List[Optional[str]] = []
         if attachments:
-            attachment_ocr = _attachment_ocr()
+            attachment_ocr, stopped = _attachment_ocr(), threading.Event()
+            if attachment_ocr is not None:
+                attachment_ocr = _until_stopped(attachment_ocr, stopped)
             for att in attachments:
                 fname = getattr(att, "filename", None) or (att.get("filename") if isinstance(att, dict) else "未知檔案")
                 ftype = getattr(att, "file_type", None) or (att.get("file_type") if isinstance(att, dict) else "")
@@ -328,6 +372,7 @@ class ResearchAgent:
                 content = getattr(att, "content", None) or (att.get("content") if isinstance(att, dict) else None)
                 file_id = getattr(att, "file_id", None) if not isinstance(att, dict) else att.get("file_id")
                 stored_text = None
+                unread_text = prompts.ATTACHMENT_NO_TEXT
                 if data_url and not data_url.startswith("data:"):
                     logger.warning(f"略過非 data: URL 的附件 {fname}")
                     data_url = None
@@ -340,10 +385,15 @@ class ResearchAgent:
                     extracted_text = content
                     if not extracted_text and data_url and "," in data_url:
                         try:
-                            async with extraction_slots:
-                                extracted_text = await asyncio.to_thread(
-                                    _extract_attachment_text, fname, ftype, data_url, attachment_ocr
-                                )
+                            parsed = await extraction_slots.run(
+                                approval_user_id, _extract_attachment_text, fname, ftype, data_url, attachment_ocr
+                            )
+                            extracted_text = await ocr_slots.run(approval_user_id, parsed) if callable(parsed) else parsed
+                        except asyncio.CancelledError:
+                            stopped.set()
+                            raise
+                        except ExtractionBusy as e:
+                            unread_text = prompts.ATTACHMENT_REJECTED.format(reason=e)
                         except Exception as e:
                             logger.warning(f"即時解析附件 {fname} 失敗: {e}")
                     if extracted_text and extracted_text.strip():
@@ -353,7 +403,7 @@ class ResearchAgent:
                             text = stored_text + prompts.ATTACHMENT_TRUNCATED
                         doc_contexts.append(attachment_context(fname, text, file_id))
                     elif file_id is not None:
-                        doc_contexts.append(attachment_context(fname, prompts.ATTACHMENT_NO_TEXT, file_id))
+                        doc_contexts.append(attachment_context(fname, unread_text, file_id))
                 attachment_texts.append(stored_text)
         if any(attachment_texts):
             yield {"event": "attachments_extracted", "data": {"contents": attachment_texts}}
@@ -366,9 +416,11 @@ class ResearchAgent:
             messages.append({"role": "user", "content": user_content})
         else:
             messages.append({"role": "user", "content": timed_query})
-        session = ResearchSession(
-            [effective_query]
-            + [m["content"] for m in history if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        asked_before = [turn_msg for turn_msg in history if turn_msg["role"] == "user"]
+        session = await asyncio.to_thread(
+            ResearchSession,
+            [effective_query, *(turn_msg["content"] for turn_msg in asked_before)],
+            [query, *(turn_msg.get("typed", turn_msg["content"]) for turn_msg in asked_before)],
         )
         if not allow_web:
             session.block_web()
@@ -376,6 +428,7 @@ class ResearchAgent:
             session.guard_knowledge_searches(MAX_AGENT_KNOWLEDGE_SEARCHES, MAX_AGENT_KNOWLEDGE_MISSES)
         else:
             session.limit_searches(MAX_RESEARCH_KNOWLEDGE_SEARCHES, MAX_RESEARCH_WEB_SEARCHES)
+        session.earlier_attachments = any("typed" in turn_msg for turn_msg in asked_before)
         if any(attachment_texts) or image_data_urls:
             session.mark_internal_data()
         if explicit_skill and research_trace[0]["status"] == "success":
@@ -423,7 +476,9 @@ class ResearchAgent:
             if tool_calls and draft.shown:
                 yield {"event": "answer_reset", "data": {}}
             if not tool_calls:
-                content = session.drop_unknown_citations(strip_tool_result_blocks(assistant_msg.get("content") or ""))
+                content = await asyncio.to_thread(
+                    session.drop_unknown_citations, strip_tool_result_blocks(assistant_msg.get("content") or "")
+                )
                 if content.strip():
                     final_answer = content
                     truncated = hit_output_limit(turn_stats)
@@ -435,9 +490,14 @@ class ResearchAgent:
                         yield {"event": "answer_reset", "data": {}}
                     messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
+            if not session.accepts_reply(assistant_msg):
+                logger.warning("工具呼叫的內容超過單次提問上限，改為直接回答")
+                messages.append({"role": "user", "content": prompts.ANSWER_NOW})
+                break
             messages.append(assistant_msg)
             note = turn_note(assistant_msg.get("content"))
             for tc in tool_calls:
+                await asyncio.sleep(0)
                 fn = tc.get("function", {})
                 fn_name = fn.get("name", "")
                 args = with_original_options(parse_arguments(fn.get("arguments", {})), option_values.get(fn_name, {}))
@@ -457,6 +517,7 @@ class ResearchAgent:
                         "content": session.tool_message_content(fn_name, plan_output)
                     })
                     continue
+                shown_args = shown_arguments(args)
                 step_num = next_step()
                 step_note, note = note, None
                 noted = {"note": step_note} if step_note else {}
@@ -467,7 +528,7 @@ class ResearchAgent:
                     "data": {
                         "step": step_num,
                         "tool": fn_name,
-                        "arguments": args,
+                        "arguments": shown_args,
                         **noted
                     }
                 }
@@ -512,8 +573,20 @@ class ResearchAgent:
                         finally:
                             await delegation.aclose()
                 if tool_output is None:
-                    approval = await asyncio.to_thread(self.tools.approval_requirement, fn_name, args, approval_user_id, conversation_id)
-                    if session.is_preapproved(fn_name, args):
+                    link_approval = session.link_approval(fn_name, args)
+                    approval = link_approval or await asyncio.to_thread(
+                        self.tools.approval_requirement, fn_name, args, approval_user_id, conversation_id
+                    )
+                    waived_by = await self._approval_waived_by(session, fn_name, args, approval_user_id) if approval is not None else None
+                    if waived_by is not None:
+                        log_security_event("TOOL_APPROVAL_SKIPPED", user_id=approval_user_id, details={
+                            "conversation_id": conversation_id,
+                            "tool": fn_name,
+                            "kind": approval["kind"],
+                            "target": approval["target"],
+                            "item": truncate_log_value(approval["display_name"]),
+                            "waived_by": waived_by,
+                        })
                         approval = None
                     if approval is not None:
                         if approval_user_id is None:
@@ -539,6 +612,7 @@ class ResearchAgent:
                                 "tool": fn_name,
                                 "kind": approval["kind"],
                                 "target": approval["target"],
+                                "item": truncate_log_value(approval["display_name"]),
                                 "outcome": "approved" if approved else "timed_out" if decision.cancelled() else "refused",
                                 "remember": remember,
                             })
@@ -546,7 +620,9 @@ class ResearchAgent:
                             if remember:
                                 session.preapprove(fn_name, args)
                             if not approved:
-                                tool_output = {"error": "使用者未核准執行此工具，請改以已取得的資料回答，不要再次呼叫同一工具"}
+                                if link_approval:
+                                    session.refuse_site(fn_name, args)
+                                tool_output = {"error": prompts.WEB_LINK_NOT_APPROVED if link_approval else prompts.TOOL_NOT_APPROVED}
                                 skipped_status = "not_approved"
                 if tool_output is None:
                     tool_output = session.cached_web_search(fn_name, args)
@@ -566,7 +642,7 @@ class ResearchAgent:
                 step_info = {
                     "step": step_num,
                     "tool": fn_name,
-                    "arguments": args,
+                    "arguments": shown_args,
                     "output_preview": preview_output(tool_output),
                     "duration_seconds": tool_duration,
                     "status": "error" if "error" in tool_output else "success",
@@ -628,7 +704,9 @@ class ResearchAgent:
                 yield {"event": "token", "data": {"content": tail}}
         total_time = round(time.time() - start_time, 2)
         streamed_answer = final_answer
-        final_answer, sources_detail, unsupported_numbers = session.renumber_citations(session.drop_unknown_citations(final_answer))
+        final_answer, sources_detail, unsupported_numbers = await asyncio.to_thread(
+            lambda: session.renumber_citations(session.drop_unknown_citations(streamed_answer))
+        )
         if final_answer != streamed_answer:
             yield {"event": "answer_reset", "data": {"content": final_answer}}
         sources = list(dict.fromkeys(detail["source"] for detail in sources_detail))

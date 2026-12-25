@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { llmConnectionService } from '../../services/api';
+import { updateSharedConnection } from '../../services/accessUpdates';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogForm, DialogTitle, Icon, Spinner, TextField } from '../ui';
+import UserEmail from '../UserEmail';
+import { connectionPayload, parseModels } from './connectionPayload';
 import { requestErrorMessage } from './requestErrorMessage';
 import styles from './LlmConnections.module.css';
 const API_BASE_HINTS = {
@@ -18,7 +21,6 @@ const MAX_OUTPUT_TOKENS_HINTS = {
 };
 const SEARCH_THRESHOLD = 8;
 const presetOf = (providers, provider) => providers.find((preset) => preset.provider === provider);
-const parseModels = (text) => [...new Set(text.split(/[\n,]/).map((model) => model.trim()).filter(Boolean))];
 const matches = (text, query) => text.toLowerCase().includes(query.trim().toLowerCase());
 const initialForm = (connection, providers) => {
   if (connection) {
@@ -105,20 +107,16 @@ export default function ConnectionFormDialog({ connection, shared, providers, us
       setError('限定帳號時至少要選擇一個帳號');
       return;
     }
-    const payload = {
-      name: form.name,
-      provider: form.provider,
-      api_base: form.api_base,
-      models: selectedModels,
-      max_output_tokens: preset.uses_max_output_tokens && form.max_output_tokens ? Number(form.max_output_tokens) : null,
-    };
-    if (form.api_key) payload.api_key = form.api_key;
-    if (shared) payload.allowed_user_ids = form.restricted ? [...form.selected] : [];
+    const payload = connectionPayload(form, { connection, shared, preset });
+    if (Object.keys(payload).length === 0) {
+      onClose();
+      return;
+    }
     try {
       setSaving(true);
       setError('');
       if (shared) {
-        if (connection) await llmConnectionService.updateShared(connection.id, payload);
+        if (connection) await updateSharedConnection(connection, payload);
         else await llmConnectionService.createShared(payload);
       } else if (connection) {
         await llmConnectionService.update(connection.id, payload);
@@ -305,7 +303,7 @@ export default function ConnectionFormDialog({ connection, shared, providers, us
                             <input type="checkbox" checked={form.selected.has(user.id)} onChange={() => setUsersSelected([user.id], !form.selected.has(user.id))} disabled={saving} />
                             <span>
                               {user.username}{user.is_admin ? '（管理員）' : ''}{user.is_active ? '' : '（已停用）'}
-                              <span className={styles.hint}>{user.email}</span>
+                              <span className={styles.hint}><UserEmail user={user} /></span>
                             </span>
                           </label>
                         </li>

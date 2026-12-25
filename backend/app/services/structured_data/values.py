@@ -28,14 +28,12 @@ def render_scalar(value: Any) -> Optional[str]:
     return text or None
 def is_link(text: str) -> bool:
     return text.lower().startswith(LINK_PREFIXES)
+def shortened(text: str) -> str:
+    return text[:MAX_RECORD_LABEL_CHARS] + "…" if len(text) > MAX_RECORD_LABEL_CHARS else text
 def make_label(text: Optional[str]) -> Optional[str]:
     if text is None:
         return None
     collapsed = " ".join(text.split())
-    if not collapsed:
-        return None
-    if len(collapsed) > MAX_RECORD_LABEL_CHARS:
-        return collapsed[:MAX_RECORD_LABEL_CHARS] + "…"
-    return collapsed
+    return shortened(collapsed) or None
 def unique_links(links: Iterable[str]) -> tuple:
     return tuple(dict.fromkeys(links))

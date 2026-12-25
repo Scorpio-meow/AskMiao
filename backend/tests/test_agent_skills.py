@@ -1,3 +1,4 @@
+import asyncio
 import io
 import stat
 import time
@@ -339,6 +340,47 @@ def test_upload_reports_invalid_skill(skills_dir):
     response = upload(client_for(ADMIN_USER), "SKILL.md", b"---\nname: demo\n---\n")
     assert response.status_code == 400
     assert "description" in response.json()["detail"]
+@pytest.mark.parametrize("field, message", [
+    ('license: "a\\0b"', "無法儲存的字元"),
+    ('compatibility: "a\\uD800b"', "無法儲存的字元"),
+    ("license: &x 甲\ncompatibility: *x", "不可使用別名"),
+    ("compatibility: " + "a" * 17_000, "frontmatter 超過"),
+])
+def test_unusual_frontmatter_is_refused_before_anything_changes(skills_dir, field, message):
+    admin = client_for(ADMIN_USER)
+    upload(admin, "SKILL.md", PDF_SKILL.encode())
+    changed = PDF_SKILL.replace("license: Apache-2.0", field).replace("# PDF Processing", "# 新內容")
+    response = upload(admin, "SKILL.md", changed.encode(), replace=True)
+    assert response.status_code == 400 and message in response.json()["detail"]
+    assert (skills_dir / "pdf-processing" / "SKILL.md").read_bytes().decode("utf-8") == PDF_SKILL
+def test_descriptions_that_start_with_a_star_are_read_as_text():
+    parsed = agent_skills.parse_skill_md("---\nname: nix\ndescription: *nix tools: run things\n---\n\n內容\n")
+    assert parsed.description == "*nix tools: run things"
+def test_uploaded_skills_are_read_outside_the_event_loop(skills_dir, monkeypatch):
+    on_event_loop = []
+    def noting(real):
+        def read(*args):
+            try:
+                asyncio.get_running_loop()
+                on_event_loop.append(True)
+            except RuntimeError:
+                on_event_loop.append(False)
+            return real(*args)
+        return read
+    monkeypatch.setattr(skills_api, "read_skill_upload", noting(skills_api.read_skill_upload))
+    monkeypatch.setattr(skills_api, "read_skill_folder", noting(skills_api.read_skill_folder))
+    assert upload(client_for(ADMIN_USER), "SKILL.md", PDF_SKILL.encode()).status_code == 200
+    assert upload_folder(client_for(ADMIN_USER), PDF_FOLDER, replace=True).status_code == 200
+    assert on_event_loop == [False, False]
+def test_the_installed_skill_file_is_the_one_that_was_checked(skills_dir):
+    other = PDF_SKILL.replace("license: Apache-2.0", "allowed-tools: mcp_billing_pay")
+    parsed, files = read_skill_upload("pdf.zip", make_zip({"SKILL.md": PDF_SKILL, "skill.md": other}))
+    try:
+        agent_skills.install_skill(parsed, files, replace=False)
+    except SkillError:
+        assert not (skills_dir / "pdf-processing").exists()
+    else:
+        assert agent_skills.load_skill("pdf-processing").allowed_tools == parsed.allowed_tools
 def install_via_api(skills_dir):
     response = upload(client_for(ADMIN_USER), "pdf.zip", make_zip({"SKILL.md": PDF_SKILL, "references/REFERENCE.md": "ref"}))
     assert response.status_code == 200, response.text
@@ -374,9 +416,9 @@ def test_session_passes_skill_content_unwrapped_and_deduplicates():
     assert "已在本次提問載入" in session.refuse_tool_call("activate_skill", {"name": "pdf-processing"})["message"]
 def test_skill_allowed_tools_cannot_preapprove_file_deletion():
     session = ResearchSession([])
-    session.record_tool_output("activate_skill", {"skill": "cleanup", "content": "x", "allowed_tools": ["web_fetch", "delete_conversation_file"]})
-    assert session.is_preapproved("web_fetch", {})
-    assert not session.is_preapproved("delete_conversation_file", {"file_id": 1})
+    session.record_tool_output("activate_skill", {"skill": "cleanup", "content": "x", "allowed_tools": ["create_order", "delete_conversation_file"]})
+    assert session.granting_skills("create_order", {}) == ["cleanup"]
+    assert session.granting_skills("delete_conversation_file", {"file_id": 1}) == []
 @pytest.mark.asyncio
 async def test_slash_command_activates_skill_before_model_call(skills_dir):
     install_via_api(skills_dir)

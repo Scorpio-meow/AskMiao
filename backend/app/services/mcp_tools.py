@@ -2,8 +2,10 @@ import base64
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from app.core.error_response import SafeClientError
 from app.services.openapi_documents import SpecDocuments
 from app.services.openapi_schema import SchemaNormalizer
+from app.services.spec_budget import Budget
 MCP_TOOL_SCHEMA_URI = "urn:askmiao:mcp-tool-input"
 LEGACY_SCHEMA_DIALECT_MARKERS = ("draft-04", "draft-06", "draft-07")
 UNRESOLVED_REF_WARNING = "無法解析之參照"
@@ -35,15 +37,23 @@ def _require_plain_parameter_names(schema: Dict[str, Any]) -> None:
                 if not PARAMETER_NAME_PATTERN.fullmatch(name):
                     raise McpToolDefinitionError(f"參數名稱不可含空白或標點，最長 {MAX_PARAMETER_NAME_CHARS} 字：{name[:MAX_PARAMETER_NAME_CHARS]!r}")
             stack.extend(node.values())
-def function_parameters(input_schema: Any) -> Dict[str, Any]:
+def function_parameters(input_schema: Any, server_budget: Optional[Budget] = None) -> Dict[str, Any]:
     if input_schema is None:
         return {"type": "object", "properties": {}}
     if not isinstance(input_schema, dict):
         raise McpToolDefinitionError("inputSchema 必須是 JSON Schema 物件")
+    if server_budget is not None:
+        server_budget.spend(0)
     docs = SpecDocuments(root=input_schema, root_uri=MCP_TOOL_SCHEMA_URI, retrieval_url=None)
-    docs.register(MCP_TOOL_SCHEMA_URI, input_schema)
     normalizer = SchemaNormalizer(docs, _uses_json_schema_2020(input_schema), for_request=True)
-    parameters = normalizer.normalize(input_schema, MCP_TOOL_SCHEMA_URI)
+    try:
+        docs.register(MCP_TOOL_SCHEMA_URI, input_schema)
+        parameters = normalizer.normalize(input_schema, MCP_TOOL_SCHEMA_URI)
+    except SafeClientError as e:
+        raise McpToolDefinitionError(str(e)) from e
+    finally:
+        if server_budget is not None:
+            server_budget.left -= docs.expanded_chars - docs.budget.left
     if any(warning.startswith(UNRESOLVED_REF_WARNING) for warning in normalizer.warnings):
         raise McpToolDefinitionError("inputSchema 含無法在工具定義內解析的 $ref")
     if parameters.get("type") != "object":

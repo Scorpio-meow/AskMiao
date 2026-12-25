@@ -15,7 +15,7 @@ from app import prompts
 from app.api import chat as chat_api
 from app.core.request_context import begin_request, end_request
 from app.core.user_context import get_current_user_id
-from app.models import Conversation, FileAttachment, LlmConnection, Message, MessageCreate
+from app.models import Conversation, FileAttachment, LlmConnection, Message, MessageCreate, User
 from app.models.database import Base, get_db
 from app.rag import agent as agent_module
 from app.rag.agent import ModelCallFailed, ResearchAgent
@@ -32,6 +32,8 @@ def session_factory(tmp_path):
     factory = sessionmaker(bind=engine)
     with factory() as db:
         for owner_id in (1, 2):
+            db.add(User(id=owner_id, username=f"u{owner_id}", email=f"u{owner_id}@example.com", hashed_password="x",
+                        is_active=True, tokens_valid_after=datetime(2026, 1, 1)))
             db.add(LlmConnection(name=f"連線{owner_id}", provider="ollama", api_base="https://ollama.example.com",
                                  models=json.dumps([MODEL]), owner_id=owner_id))
         db.commit()
@@ -169,7 +171,7 @@ async def test_a_second_request_while_the_first_is_generating_is_rejected_withou
         await send(session_factory, request("第二問", conversation_id=conversation_id))
     assert (raised.value.status_code, raised.value.detail) == (409, "這個對話正在產生回答，請等它完成或先停止")
     assert messages_of(session_factory, conversation_id) == [(True, "第一問")]
-    assert await chat_api.stop_generation(conversation_id, user_id=1) == {"stopped": True}
+    assert await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1) == {"stopped": True}
     assert nothing_held()
 @pytest.mark.asyncio
 async def test_another_users_conversation_id_does_not_block_or_get_blocked(session_factory, monkeypatch):
@@ -253,7 +255,7 @@ async def test_a_finished_generation_leaves_the_registry_and_its_subscribers_sti
     await generation.task
     assert running(conversation_id) is None
     with pytest.raises(HTTPException) as raised:
-        await chat_api.follow_generation(conversation_id, user_id=1)
+        await chat_api.follow_generation(conversation_id, db=session_factory(), user_id=1)
     assert (raised.value.status_code, raised.value.detail) == (404, NO_GENERATION)
     rest = await rest_of(stream)
     assert names_of(rest) == ["token", "done"]
@@ -266,12 +268,12 @@ async def test_stopping_saves_nothing_and_frees_the_conversation_for_an_immediat
     stream = (await send(session_factory, request("舊問題", conversation_id=conversation_id))).body_iterator
     await stream.__anext__()
     await stream.__anext__()
-    assert await chat_api.stop_generation(conversation_id, user_id=1) == {"stopped": True}
+    assert await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1) == {"stopped": True}
     assert nothing_held()
     assert events_of(await rest_of(stream)) == [("stopped", {"conversation_id": conversation_id})]
     assert messages_of(session_factory, conversation_id) == [(True, "舊問題")]
     with pytest.raises(HTTPException) as raised:
-        await chat_api.stop_generation(conversation_id, user_id=1)
+        await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1)
     assert (raised.value.status_code, raised.value.detail) == (404, NO_GENERATION)
     monkeypatch.setattr(chat_api, "get_rag_system", lambda: AnsweringRag())
     assert "event: done" in await body_of(await send(session_factory, request("新問題", conversation_id=conversation_id)))
@@ -287,7 +289,7 @@ async def test_a_request_during_the_grace_period_after_a_stop_succeeds(session_f
     waiting = asyncio.ensure_future(send(session_factory, request("新問題", conversation_id=conversation_id)))
     await asyncio.sleep(0.05)
     assert not waiting.done()
-    await chat_api.stop_generation(conversation_id, user_id=1)
+    await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1)
     assert "event: done" in await body_of(await waiting)
     assert messages_of(session_factory, conversation_id) == [(True, "舊問題"), (True, "新問題"), (False, "回答")]
 @pytest.mark.asyncio
@@ -303,7 +305,7 @@ async def test_a_stop_that_arrives_while_the_answer_is_being_saved_lets_it_finis
     monkeypatch.setattr(chat_api, "_save_answer", slow_save)
     response = await send(session_factory, request(conversation_id=conversation_id))
     await asyncio.to_thread(saving.wait)
-    assert await chat_api.stop_generation(conversation_id, user_id=1) == {"stopped": True}
+    assert await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1) == {"stopped": True}
     assert nothing_held()
     body = await body_of(response)
     assert names_of(body) == ["start", "token", "done"]
@@ -367,7 +369,7 @@ async def test_a_disconnect_while_the_agent_waits_only_ends_the_response(session
     assert any(b"event: step_start" in m.get("body", b"") for m in sent)
     assert not running(conversation_id).task.done()
     assert (list(chat_api._busy_conversations), chat_api._active_streams) == ([conversation_id], {1: 1})
-    await chat_api.stop_generation(conversation_id, user_id=1)
+    await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1)
     assert nothing_held()
 @pytest.mark.asyncio
 async def test_a_disconnect_behind_base_http_middleware_only_ends_the_response(session_factory, monkeypatch):
@@ -404,7 +406,7 @@ async def test_a_disconnect_behind_base_http_middleware_only_ends_the_response(s
     assert any(b"event: step_start" in m.get("body", b"") for m in sent)
     assert not running(conversation_id).task.done()
     assert (list(chat_api._busy_conversations), chat_api._active_streams) == ([conversation_id], {1: 1})
-    await chat_api.stop_generation(conversation_id, user_id=1)
+    await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1)
     assert nothing_held()
 @pytest.mark.asyncio
 async def test_the_generation_keeps_the_request_id_of_the_request_that_started_it(session_factory, monkeypatch):
@@ -436,7 +438,7 @@ async def test_the_guard_follows_the_conversation_the_question_was_saved_in(sess
     saved_in = event_data(await stream.__anext__(), "start")["conversation_id"]
     assert saved_in != gone_id + 100
     assert list(chat_api._busy_conversations) == [saved_in]
-    await chat_api.stop_generation(saved_in, user_id=1)
+    await chat_api.stop_generation(saved_in, db=session_factory(), user_id=1)
     assert nothing_held()
 @pytest.mark.asyncio
 async def test_following_replays_from_the_start_with_merged_tokens_and_continues_to_the_end(session_factory, monkeypatch):
@@ -452,7 +454,7 @@ async def test_following_replays_from_the_start_with_merged_tokens_and_continues
     rag.play("token", content="四")
     rag.play("step_start", step=1, tool="web_search", arguments={})
     await read_until(sender, "step_start")
-    response = await chat_api.follow_generation(conversation_id, user_id=1)
+    response = await chat_api.follow_generation(conversation_id, db=session_factory(), user_id=1)
     assert response.media_type == "text/event-stream"
     assert (response.headers["cache-control"], response.headers["connection"], response.headers["x-accel-buffering"]) == ("no-store", "keep-alive", "no")
     follower = response.body_iterator
@@ -485,7 +487,7 @@ async def test_two_subscribers_follow_one_generation_each_at_its_own_pace(sessio
         rag.play("token", content=text)
         seen.append(events_of(await first.__anext__())[0])
     assert seen == [("token", {"content": "一"}), ("token", {"content": "二"})]
-    second = (await chat_api.follow_generation(conversation_id, user_id=1)).body_iterator
+    second = (await chat_api.follow_generation(conversation_id, db=session_factory(), user_id=1)).body_iterator
     assert "event: start" in await second.__anext__()
     assert events_of(await second.__anext__()) == [("token", {"content": "一二"})]
     rag.play("token", content="三")
@@ -585,7 +587,7 @@ async def test_stopping_while_the_agent_waits_for_the_user_discards_what_it_wait
     await read_until(stream, event)
     assert len(set(approval_broker._pending) - pending_before) == 1
     assert running(conversation_id).summary()["waiting_for"] == waiting_for
-    assert await chat_api.stop_generation(conversation_id, user_id=1) == {"stopped": True}
+    assert await chat_api.stop_generation(conversation_id, db=session_factory(), user_id=1) == {"stopped": True}
     assert set(approval_broker._pending) == pending_before
     assert names_of(await rest_of(stream)) == ["stopped"]
     assert executed == [] and messages_of(session_factory, conversation_id) == [(True, "問題")]
@@ -799,3 +801,144 @@ async def test_an_answer_cut_by_the_output_limit_is_flagged_and_remembered(sessi
         older = ChatService().get_conversation_messages(db, conversation_id, 1)[-1]
     assert [(m.content, m.truncated) for m in listed] == [("長問題", False), ("回答", True), ("短問題", False), ("回答", False)]
     assert (older.truncated, older.incomplete, older.error_id, older.deleted_file_ids) == (False, False, None, [])
+def used_session(session_factory):
+    db = session_factory()
+    db.query(Conversation.id).all()
+    return db
+@pytest.mark.asyncio
+async def test_following_an_answer_holds_no_connection_and_has_a_limit(session_factory, monkeypatch):
+    conversation_id = add_conversation(session_factory, [])
+    rag = HeldRag()
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: rag)
+    monkeypatch.setattr(chat_api, "MAX_GENERATION_FOLLOWERS", 3)
+    stream = (await send(session_factory, request(conversation_id=conversation_id))).body_iterator
+    await stream.__anext__()
+    pool = session_factory.kw["bind"].pool
+    follower = await chat_api.follow_generation(conversation_id, db=used_session(session_factory), user_id=1)
+    assert follower.status_code == 200 and pool.checkedout() == 0
+    async with http_api(session_factory, {"user_id": 1}) as client:
+        url = f"/api/chat/conversations/{conversation_id}/generation"
+        following = [asyncio.create_task(client.get(url)) for _ in range(5)]
+        done, pending = await asyncio.wait(following, timeout=2)
+        assert (len(done), len(pending), pool.checkedout()) == (2, 3, 0)
+        assert {task.result().status_code for task in done} == {429}
+        rag.release.set()
+        assert {response.status_code for response in await asyncio.gather(*pending)} == {200}
+    assert "event: done" in await rest_of(stream)
+@pytest.mark.asyncio
+async def test_waiting_for_a_busy_conversation_holds_no_connection(session_factory, monkeypatch):
+    conversation_id = add_conversation(session_factory, [])
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: HeldRag())
+    stream = (await send(session_factory, request("第一問", conversation_id=conversation_id))).body_iterator
+    await stream.__anext__()
+    monkeypatch.setattr(chat_api, "CONVERSATION_BUSY_GRACE_SECONDS", 4)
+    waiting = asyncio.create_task(chat_api.send_message(request("第二問", conversation_id=conversation_id), db=used_session(session_factory), user_id=1))
+    async with asyncio.timeout(2):
+        while session_factory.kw["bind"].pool.checkedout():
+            await asyncio.sleep(0.01)
+    assert not waiting.done()
+    with pytest.raises(HTTPException) as raised:
+        await waiting
+    assert raised.value.status_code == 409
+def deactivate(db):
+    db.get(User, 1).is_active = False
+def delete_account(db):
+    db.delete(db.get(User, 1))
+def change_password(db):
+    db.get(User, 1).tokens_valid_after = datetime(2026, 6, 1)
+def withdraw_access(db):
+    db.get(LlmConnection, 1).allowed_user_ids = json.dumps([2])
+def delete_connection(db):
+    db.delete(db.get(LlmConnection, 1))
+def remove_model(db):
+    db.get(LlmConnection, 1).models = json.dumps(["other-model"])
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [deactivate, delete_account, change_password, withdraw_access, delete_connection, remove_model])
+async def test_a_running_answer_stops_when_the_account_or_connection_is_withdrawn(session_factory, monkeypatch, change):
+    with session_factory() as db:
+        connection = db.get(LlmConnection, 1)
+        connection.owner_id, connection.allowed_user_ids = None, json.dumps([1, 2])
+        db.commit()
+    conversation_id = add_conversation(session_factory, [])
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: HeldRag())
+    monkeypatch.setattr(chat_api, "ACCESS_RECHECK_SECONDS", 0.05, raising=False)
+    stream = (await send(session_factory, request(conversation_id=conversation_id))).body_iterator
+    await stream.__anext__()
+    await asyncio.sleep(0.3)
+    generation = running(conversation_id)
+    assert generation is not None
+    with session_factory() as db:
+        change(db)
+        db.commit()
+    done, _ = await asyncio.wait({generation.task}, timeout=5)
+    assert done
+    [*_, (name, data)] = events_of(await rest_of(stream))
+    assert name == "error" and "使用權限已變更" in data["detail"]
+    assert messages_of(session_factory, conversation_id) == [(True, "問題")]
+    assert nothing_held()
+@pytest.mark.asyncio
+@pytest.mark.parametrize("was_admin, stops", [(True, True), (False, False)])
+async def test_only_losing_the_administrator_role_stops_an_answer_on_a_personal_connection(session_factory, monkeypatch, was_admin, stops):
+    with session_factory() as db:
+        db.get(User, 1).is_admin = was_admin
+        db.commit()
+    conversation_id = add_conversation(session_factory, [])
+    rag = HeldRag()
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: rag)
+    monkeypatch.setattr(chat_api, "ACCESS_RECHECK_SECONDS", 0.05)
+    stream = (await send(session_factory, request(conversation_id=conversation_id))).body_iterator
+    await stream.__anext__()
+    with session_factory() as db:
+        db.get(User, 1).is_admin = not was_admin
+        db.commit()
+    done, _ = await asyncio.wait({running(conversation_id).task}, timeout=5 if stops else 0.5)
+    assert bool(done) is stops
+    rag.release.set()
+    assert f"event: {'error' if stops else 'done'}" in await rest_of(stream)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [deactivate, delete_account])
+async def test_a_question_is_refused_when_the_account_is_gone_after_sign_in(session_factory, monkeypatch, change):
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: HeldRag())
+    with session_factory() as db:
+        change(db)
+        db.commit()
+    with pytest.raises(HTTPException) as raised:
+        await send(session_factory, request())
+    assert raised.value.status_code == 401
+    assert nothing_held()
+@pytest.mark.asyncio
+async def test_access_withdrawn_while_a_question_is_being_accepted_does_not_become_the_baseline(session_factory, monkeypatch):
+    resolve = chat_api.resolve_chat_endpoint
+    def resolve_then_withdraw(db, *args):
+        endpoint = resolve(db, *args)
+        with session_factory() as other:
+            delete_connection(other)
+            other.commit()
+        return endpoint
+    monkeypatch.setattr(chat_api, "resolve_chat_endpoint", resolve_then_withdraw)
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: HeldRag())
+    monkeypatch.setattr(chat_api, "ACCESS_RECHECK_SECONDS", 0.05)
+    body = await asyncio.wait_for(body_of(await send(session_factory, request())), 5)
+    assert "使用權限已變更" in body
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", [chat_api.stop_generation, chat_api.delete_conversation])
+async def test_waiting_for_an_answer_to_stop_holds_no_connection(session_factory, monkeypatch, end):
+    conversation_id = add_conversation(session_factory, [])
+    held = []
+    pool = session_factory.kw["bind"].pool
+    class SlowToStopRag(HeldRag):
+        async def generate_response_stream(self, *args, **kwargs):
+            try:
+                async for event in super().generate_response_stream(*args, **kwargs):
+                    yield event
+            finally:
+                held.append(pool.checkedout())
+    monkeypatch.setattr(chat_api, "get_rag_system", lambda: SlowToStopRag())
+    stream = (await send(session_factory, request(conversation_id=conversation_id))).body_iterator
+    await stream.__anext__()
+    await stream.__anext__()
+    db = used_session(session_factory)
+    await end(conversation_id, db=db, user_id=1)
+    db.close()
+    assert held == [0]
+    assert nothing_held()

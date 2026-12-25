@@ -1,7 +1,10 @@
 from typing import List, Optional
+from sqlalchemy import insert, literal, select
 from sqlalchemy.orm import Session
 from app import prompts
-from app.models import AgentInstruction
+from app.models import AgentInstruction, User
+class AccountNotFound(Exception):
+    pass
 def _rows(db: Session, user_id: Optional[int]) -> List[AgentInstruction]:
     query = db.query(AgentInstruction)
     query = query.filter(AgentInstruction.user_id.is_(None)) if user_id is None else query.filter(AgentInstruction.user_id == user_id)
@@ -18,8 +21,13 @@ def set_instructions(db: Session, user_id: Optional[int], content: str) -> str:
     if not content:
         if row is not None:
             db.delete(row)
+    elif row is None and user_id is None:
+        db.add(AgentInstruction(user_id=None, content=content))
     elif row is None:
-        db.add(AgentInstruction(user_id=user_id, content=content))
+        owner = select(User.id, literal(content)).where(User.id == user_id)
+        if db.execute(insert(AgentInstruction).from_select(["user_id", "content"], owner)).rowcount == 0:
+            db.rollback()
+            raise AccountNotFound()
     else:
         row.content = content
     db.commit()

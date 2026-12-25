@@ -1,21 +1,27 @@
 import hashlib
+import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 from app.core.error_response import SafeClientError
-from app.core.limits import MAX_TOOL_NAME_CHARS
+from app.core.limits import MAX_OPENAPI_OPERATIONS, MAX_OPENAPI_URI_CHARS, MAX_OPENAPI_WARNINGS, MAX_TOOL_NAME_CHARS
+from app.core.tool_names import is_reserved_tool_name
 from app.models import OAUTH2_CLIENT_CREDENTIALS
+from app.services.mcp_tools import PARAMETER_NAME_PATTERN
 from app.services.openapi_documents import (
     SpecDocuments,
     build_documents,
     document_base,
     is_remote_uri,
     join_uri,
+    json_document,
     load_source,
-    load_yaml_without_aliases,
+    run_in_parser_process,
+    url_origin,
 )
-from app.services.openapi_overlay import apply_overlay, is_overlay
+from app.services.openapi_overlay import apply_overlays, is_overlay
 from app.services.openapi_schema import SchemaNormalizer
+from app.services.spec_budget import Budget
 TOOL_NAME_HASH_CHARS = 8
 SWAGGER_METHODS = ("get", "put", "post", "delete", "options", "head", "patch")
 OAS3_METHODS = SWAGGER_METHODS + ("trace",)
@@ -38,12 +44,37 @@ SWAGGER_SCHEMA_KEYS = (
 )
 INTERACTIVE_OAUTH_FLOWS = ("authorizationCode", "implicit", "password", "deviceAuthorization", "accessCode")
 IGNORED_HEADER_PARAMETERS = ("accept", "content-type", "authorization")
-__all__ = ["OpenApiParser", "fit_tool_name", "load_yaml_without_aliases", "media_family"]
+SERVER_VARIABLE_PATTERN = re.compile(r"\{([^{}]+)\}")
+MAX_ALIAS_CHARS = 40
+MAX_LISTED_NAMES = 5
+__all__ = ["OpenApiParser", "drop_unusable_names", "fit_tool_name", "listed_warnings", "media_family"]
 def fit_tool_name(name: str) -> str:
     if len(name) <= MAX_TOOL_NAME_CHARS:
         return name
     digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:TOOL_NAME_HASH_CHARS]
     return f"{name[:MAX_TOOL_NAME_CHARS - TOOL_NAME_HASH_CHARS - 1]}_{digest}"
+def listed_warnings(warnings: List[str]) -> List[str]:
+    if len(warnings) <= MAX_OPENAPI_WARNINGS:
+        return warnings
+    return warnings[:MAX_OPENAPI_WARNINGS] + [f"另有 {len(warnings) - MAX_OPENAPI_WARNINGS} 則提醒未列出"]
+def drop_unusable_names(schema: Dict[str, Any]) -> List[str]:
+    dropped: List[str] = []
+    stack: List[Dict[str, Any]] = [schema]
+    while stack:
+        node = stack.pop()
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            for name in [name for name in properties if not PARAMETER_NAME_PATTERN.fullmatch(name)]:
+                del properties[name]
+                dropped.append(name)
+            if "required" in node:
+                node["required"] = [name for name in node["required"] if name in properties]
+            stack.extend(properties.values())
+        stack.extend(node[key] for key in ("items", "additionalProperties") if isinstance(node.get(key), dict))
+    if not dropped:
+        return []
+    names = "、".join(repr(name[:MAX_ALIAS_CHARS]) for name in dropped[:MAX_LISTED_NAMES])
+    return [f"有 {len(dropped)} 個欄位的名稱含空白、標點或過長，已略過：{names}"]
 def media_family(media_type: str) -> str:
     base = media_type.split(";", 1)[0].strip().lower()
     if base in ("*/*", "application/*") or JSON_MEDIA_PATTERN.match(base):
@@ -78,13 +109,15 @@ def detect_spec_version(spec: Dict[str, Any]) -> Tuple[str, str]:
         return f"openapi_3.{match.group('minor')}", version
     raise SafeClientError("無法辨識規格版本：請確認文件包含 openapi、swagger、arazzo 或 overlay 版本欄位")
 class _Context:
-    def __init__(self, docs: SpecDocuments, label: str, base_url: str, default_base_url: Optional[str]):
+    def __init__(self, docs: SpecDocuments, label: str, base_url: str, default_base_url: Optional[str], for_model: bool):
         self.docs = docs
+        self.for_model = for_model
         self.label = label
         self.base_url = base_url
         self.default_base_url = default_base_url
         self.json_schema_2020 = label in ("openapi_3.1", "openapi_3.2")
         self.swagger = label == "swagger_2.0"
+        self.security_schemes: Optional[Dict[str, Tuple[Dict[str, Any], str]]] = None
     def deref(self, node: Any, base: str, depth: int = 0) -> Tuple[Any, str, Dict[str, Any]]:
         overrides: Dict[str, Any] = {}
         while isinstance(node, dict) and isinstance(node.get("$ref"), str) and depth < 32:
@@ -97,18 +130,18 @@ class _Context:
             depth += 1
         return node, base, overrides
     def schema(self, schema: Any, base: str, for_request: bool, warnings: List[str]) -> Dict[str, Any]:
-        normalizer = SchemaNormalizer(self.docs, self.json_schema_2020, for_request)
+        normalizer = SchemaNormalizer(self.docs, self.json_schema_2020, for_request and self.for_model)
         result = normalizer.normalize(schema, base)
-        warnings.extend(w for w in normalizer.warnings if w not in warnings)
+        for warning in normalizer.warnings:
+            if len(warnings) < MAX_OPENAPI_WARNINGS and warning not in warnings:
+                warnings.append(warning)
         return result
 class OpenApiParser:
     @classmethod
-    async def parse(
-        cls,
-        spec_content_or_url: str,
-        default_base_url: Optional[str],
-        overlays: List[str],
-    ) -> Dict[str, Any]:
+    async def parse(cls, spec_content_or_url: str, default_base_url: Optional[str], overlays: List[str]) -> Dict[str, Any]:
+        return json.loads(await cls.parse_json(spec_content_or_url, default_base_url, overlays))
+    @classmethod
+    async def parse_json(cls, spec_content_or_url: str, default_base_url: Optional[str], overlays: List[str]) -> bytes:
         root, url, size = await load_source(spec_content_or_url, "規格")
         overlay_docs: List[Dict[str, Any]] = []
         if is_overlay(root):
@@ -125,20 +158,28 @@ class OpenApiParser:
             if not is_overlay(overlay_doc):
                 raise SafeClientError("Overlay 欄位的內容不是 Overlay 文件（缺少 overlay 版本欄位）")
             overlay_docs.append(overlay_doc)
-        for overlay_doc in overlay_docs:
-            root = apply_overlay(root, overlay_doc)
+        if overlay_docs:
+            root = await run_in_parser_process(apply_overlays, root, overlay_docs)
         if "arazzo" in root:
             from app.services.arazzo import parse_arazzo
-            return await parse_arazzo(root, url, size, default_base_url)
-        return await cls.parse_document(root, url, size, default_base_url)
-    @classmethod
-    async def parse_document(
-        cls, root: Dict[str, Any], url: Optional[str], size: int, default_base_url: Optional[str]
-    ) -> Dict[str, Any]:
+            return await parse_arazzo(root, url, default_base_url)
         label, version = detect_spec_version(root)
         docs = await build_documents(root, url, size)
+        return await run_in_parser_process(json_document, cls._document_result, docs, label, version, default_base_url, True)
+    @classmethod
+    async def parse_document(
+        cls, root: Dict[str, Any], url: Optional[str], size: int, default_base_url: Optional[str], expanded_chars: int
+    ) -> Dict[str, Any]:
+        label, version = detect_spec_version(root)
+        docs = await build_documents(root, url, size, expanded_chars)
+        return await run_in_parser_process(cls._document_result, docs, label, version, default_base_url, False)
+    @classmethod
+    def _document_result(
+        cls, docs: SpecDocuments, label: str, version: str, default_base_url: Optional[str], for_model: bool
+    ) -> Dict[str, Any]:
+        root = docs.root
         base_url = default_base_url or cls._root_base_url(root, label, docs)
-        ctx = _Context(docs, label, base_url, default_base_url)
+        ctx = _Context(docs, label, base_url, default_base_url, for_model)
         warnings = list(docs.warnings)
         endpoints = cls._endpoints(ctx, warnings)
         if isinstance(root.get("webhooks"), dict) and root["webhooks"]:
@@ -156,7 +197,7 @@ class OpenApiParser:
             "base_url": base_url,
             "endpoints_count": len(endpoints),
             "endpoints": endpoints,
-            "warnings": warnings,
+            "warnings": listed_warnings(warnings),
         }
     @classmethod
     def _server_url(cls, servers: Any, docs: SpecDocuments) -> Optional[str]:
@@ -166,10 +207,7 @@ class OpenApiParser:
         if isinstance(first, str):
             url = first
         elif isinstance(first, dict) and isinstance(first.get("url"), str):
-            url = first["url"]
-            for name, variable in (first.get("variables") or {}).items():
-                if isinstance(variable, dict) and "default" in variable:
-                    url = url.replace(f"{{{name}}}", str(variable["default"]))
+            url = cls._with_variables(first["url"], first.get("variables") or {})
         else:
             return None
         if not is_remote_uri(url):
@@ -177,6 +215,16 @@ class OpenApiParser:
             if base:
                 url = urljoin(base, url)
         return url.rstrip("/")
+    @staticmethod
+    def _with_variables(url: str, variables: Dict[str, Any]) -> str:
+        budget = Budget(MAX_OPENAPI_URI_CHARS, SafeClientError, f"規格的伺服器網址超過 {MAX_OPENAPI_URI_CHARS} 個字元")
+        budget.spend(len(url))
+        def replacement(match: "re.Match[str]") -> str:
+            variable = variables.get(match.group(1))
+            text = str(variable["default"]) if isinstance(variable, dict) and "default" in variable else match.group()
+            budget.spend(len(text))
+            return text
+        return SERVER_VARIABLE_PATTERN.sub(replacement, url)
     @classmethod
     def _root_base_url(cls, spec: Dict[str, Any], label: str, docs: SpecDocuments) -> str:
         retrieval = urlparse(docs.retrieval_url) if docs.retrieval_url else None
@@ -214,6 +262,8 @@ class OpenApiParser:
                 for method, op in extra.items():
                     if isinstance(method, str) and HTTP_TOKEN_PATTERN.match(method) and method.lower() not in OAS32_METHODS and isinstance(op, dict):
                         operations.append((method, op))
+            if len(endpoints) + len(operations) > MAX_OPENAPI_OPERATIONS:
+                raise SafeClientError(f"規格的 API 超過 {MAX_OPENAPI_OPERATIONS} 個，請改用較小的規格")
             for method, raw_op in operations:
                 op, op_base, _ = ctx.deref(raw_op, item_base)
                 if not isinstance(op, dict):
@@ -245,17 +295,18 @@ class OpenApiParser:
             clean_op = re.sub(r"[^a-zA-Z0-9_]", "_", operation_id.strip())
             clean_op = re.sub(r"_+", "_", clean_op).strip("_")
             if clean_op and re.match(r"^[a-zA-Z]", clean_op):
-                return fit_tool_name(clean_op.lower())
+                clean_op = clean_op.lower()
+                return fit_tool_name(f"api_{clean_op}" if is_reserved_tool_name(clean_op) else clean_op)
         path_clean = re.sub(r"[\{\}\/]", "_", path)
         combined = f"{method.lower()}_{path_clean}"
         clean_name = re.sub(r"[^a-zA-Z0-9_]", "_", combined)
         clean_name = re.sub(r"_+", "_", clean_name).strip("_")
-        if not re.match(r"^[a-zA-Z]", clean_name):
+        if not re.match(r"^[a-zA-Z]", clean_name) or is_reserved_tool_name(clean_name):
             clean_name = f"api_{clean_name}"
         return clean_name[:MAX_TOOL_NAME_CHARS]
     @classmethod
     def _operation_base_url(cls, ctx: _Context, op: Dict[str, Any], item: Dict[str, Any]) -> str:
-        if not ctx.swagger:
+        if not ctx.swagger and not ctx.default_base_url:
             for servers in (op.get("servers"), item.get("servers")):
                 url = cls._server_url(servers, ctx.docs)
                 if url is not None:
@@ -280,14 +331,22 @@ class OpenApiParser:
         return list(merged.values())
     @classmethod
     def _arg_name(cls, wanted: str, location: str, used: Dict[str, Any]) -> str:
+        if not PARAMETER_NAME_PATTERN.fullmatch(wanted):
+            wanted = location
         if wanted not in used:
             return wanted
+        wanted = wanted[:MAX_ALIAS_CHARS]
         candidate = f"{wanted}_{location}"
         suffix = 2
         while candidate in used:
             candidate = f"{wanted}_{location}_{suffix}"
             suffix += 1
         return candidate
+    @staticmethod
+    def _with_original_name(schema: Dict[str, Any], name: str) -> Dict[str, Any]:
+        if PARAMETER_NAME_PATTERN.fullmatch(name):
+            return schema
+        return {**schema, "description": "；".join(filter(None, [f"原始名稱：{name}", schema.get("description")]))}
     @classmethod
     def _operation(
         cls, ctx: _Context, path: str, method: str, op: Dict[str, Any], op_base: str,
@@ -357,7 +416,7 @@ class OpenApiParser:
             note = "；".join(n for n in notes if n)
             if note:
                 schema = {**schema, "description": "；".join(filter(None, [note, schema.get("description")])) if schema.get("description") != note else note}
-            properties[arg] = schema
+            properties[arg] = cls._with_original_name(schema, name)
             locations[arg] = location
             styles[arg] = spec
             if param.get("required") is True or location == "path":
@@ -371,7 +430,7 @@ class OpenApiParser:
                 schema = ctx.schema({k: v for k, v in param.items() if k in SWAGGER_SCHEMA_KEYS}, param_base, True, warnings)
                 if param.get("description"):
                     schema = {**schema, "description": param["description"]}
-                properties[arg] = schema
+                properties[arg] = cls._with_original_name(schema, name)
                 locations[arg] = "body"
                 styles[arg] = {"name": name, "in": "body"}
                 if schema.get("type") == "array":
@@ -398,17 +457,22 @@ class OpenApiParser:
                     overrides.get("description") or body.get("description"), properties, required, styles, locations, encoding,
                 )
                 if media_family(body_media) == "xml":
-                    styles["$body"] = {"xml_root": cls._xml_root(raw_schema, media_base, ctx)}
+                    styles["$body"] = {**styles.get("$body", {}), "xml_root": cls._xml_root(raw_schema, media_base, ctx)}
                 if media_family(body_media) == "binary":
                     warnings.append(f"請求本文是 {body_media}，只能以文字內容送出")
         auth_type, auth_config, extra_headers, auth_warnings = cls._security(ctx, op)
         warnings.extend(auth_warnings)
         base_url = cls._operation_base_url(ctx, op, item)
+        origin = url_origin(base_url)
+        if origin is not None and origin != url_origin(ctx.base_url):
+            warnings.append(f"這個 API 會呼叫 {origin}，和整份規格的位址 {ctx.base_url or '（未標示）'} 不同")
+        for schema in properties.values() if ctx.for_model else ():
+            warnings.extend(warning for warning in drop_unusable_names(schema) if warning not in warnings)
         full_url = f"{base_url.rstrip('/')}/{path.lstrip('/')}" if base_url else path
         required = list(dict.fromkeys(required))
         parameters_schema = {"type": "object", "properties": properties, "required": required}
         function_description = f"{summary}\n\n詳細說明: {description}".strip() if description != summary else summary
-        return {
+        endpoint = {
             "name": tool_name,
             "display_name": summary.split("\n")[0][:60],
             "description": summary,
@@ -435,6 +499,8 @@ class OpenApiParser:
             "spec_version": ctx.label,
             "warnings": warnings,
         }
+        ctx.docs.budget.spend_value(endpoint)
+        return endpoint
     @staticmethod
     def _xml_root(raw_schema: Any, base: str, ctx: _Context) -> str:
         schema, _, _ = ctx.deref(raw_schema, base) if isinstance(raw_schema, dict) else (None, base, {})
@@ -464,7 +530,7 @@ class OpenApiParser:
         if flatten:
             for prop, prop_schema in schema["properties"].items():
                 arg = cls._arg_name(prop, "body", properties)
-                properties[arg] = prop_schema
+                properties[arg] = cls._with_original_name(prop_schema, prop)
                 locations[arg] = "body"
                 spec: Dict[str, Any] = {"name": prop, "in": "body"}
                 hint = encoding.get(prop) if isinstance(encoding.get(prop), dict) else {}
@@ -476,6 +542,8 @@ class OpenApiParser:
                 styles[arg] = spec
                 if body_required and prop in (schema.get("required") or []):
                     required.append(arg)
+            if schema.get("additionalProperties"):
+                styles["$body"] = {"additional_properties": True}
             return
         whole = {**schema, "description": description or schema.get("description") or "請求本文資料"}
         if family in ("text", "binary") and whole.get("type") not in ("string",):
@@ -487,6 +555,11 @@ class OpenApiParser:
             required.append("request_body")
     @classmethod
     def _security_schemes(cls, ctx: _Context) -> Dict[str, Tuple[Dict[str, Any], str]]:
+        if ctx.security_schemes is None:
+            ctx.security_schemes = cls._resolved_security_schemes(ctx)
+        return ctx.security_schemes
+    @classmethod
+    def _resolved_security_schemes(cls, ctx: _Context) -> Dict[str, Tuple[Dict[str, Any], str]]:
         root = ctx.docs.root
         schemes = root.get("securityDefinitions") if ctx.swagger else (root.get("components") or {}).get("securitySchemes")
         if not isinstance(schemes, dict):

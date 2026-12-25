@@ -21,6 +21,8 @@ class Generation:
         self.started_at = datetime.now(timezone.utc)
         self.waiting_for: Optional[str] = None
         self.saving = False
+        self.followers = 0
+        self.stop_reason: Optional[str] = None
         self.task: Optional["asyncio.Task[None]"] = None
         self._entries: List[Tuple[str, Any]] = []
         self._changed = asyncio.Event()

@@ -22,6 +22,8 @@ class ListVectorStore:
     def search(self, query_embedding, top_k, chunk_ids=None):
         return [(doc, 1.0) for doc in self.documents[:top_k]]
 class EmptyBM25:
+    def query_terms(self, query):
+        return []
     def search(self, query, chunks, top_k, chunk_ids=None):
         return []
 QUERY = "特休怎麼計算"
@@ -86,7 +88,7 @@ def test_bm25_matches_traditional_text_that_jieba_segments_differently(tmp_path,
         2: Document(page_content="加班費依勞動基準法計算。", metadata={"source": "overtime.txt"}),
     }
     store.add_documents(chunks)
-    hits = store.search(query, chunks, top_k=5)
+    hits = store.search(store.query_terms(query), chunks, top_k=5)
     assert [doc.metadata["source"] for doc, _ in hits] == ["mrt.txt"]
 def test_bm25_ranks_adjacent_characters_above_scattered_ones(tmp_path, profile_tokenizer):
     store = BM25StoreManager(data_dir=str(tmp_path), bm25_index_dir=str(tmp_path / "bm25"))
@@ -95,7 +97,7 @@ def test_bm25_ranks_adjacent_characters_above_scattered_ones(tmp_path, profile_t
         2: Document(page_content="週末去海邊散步", metadata={"source": "adjacent.txt"}),
     }
     store.add_documents(chunks)
-    hits = store.search("海邊", chunks, top_k=5)
+    hits = store.search(store.query_terms("海邊"), chunks, top_k=5)
     assert [doc.metadata["source"] for doc, _ in hits] == ["adjacent.txt", "scattered.txt"]
 def test_bm25_index_built_with_previous_rules_version_is_stale(tmp_path, profile_tokenizer):
     index_dir = tmp_path / "bm25"
@@ -114,7 +116,7 @@ def test_bm25_matches_natural_language_question(tmp_path, profile_tokenizer):
         2: Document(page_content="加班費依勞動基準法計算。", metadata={"source": "overtime.txt"}),
     }
     store.add_documents(chunks)
-    hits = store.search("特休怎麼申請？", chunks, top_k=5)
+    hits = store.search(store.query_terms("特休怎麼申請？"), chunks, top_k=5)
     assert [doc.metadata["source"] for doc, _ in hits] == ["leave.txt"]
 def test_bm25_matching_ignores_case(tmp_path, profile_tokenizer):
     store = BM25StoreManager(data_dir=str(tmp_path), bm25_index_dir=str(tmp_path / "bm25"))
@@ -123,7 +125,7 @@ def test_bm25_matching_ignores_case(tmp_path, profile_tokenizer):
         2: Document(page_content="加班費依勞動基準法計算。", metadata={"source": "overtime.txt"}),
     }
     store.add_documents(chunks)
-    hits = store.search("mes", chunks, top_k=5)
+    hits = store.search(store.query_terms("mes"), chunks, top_k=5)
     assert [doc.metadata["source"] for doc, _ in hits] == ["mes.txt"]
 def test_bm25_rebuilds_when_tokenizer_signature_changes(tmp_path):
     index_dir = tmp_path / "bm25"
@@ -138,7 +140,7 @@ def test_bm25_rebuilds_when_tokenizer_signature_changes(tmp_path):
     reopened.ensure_aligned(chunks)
     assert reopened.tokenizer_matches()
     assert json.loads((index_dir / SIGNATURE_FILENAME).read_text(encoding="utf-8")) == tokenizers.tokenizer_signature()
-    assert [doc.metadata["source"] for doc, _ in reopened.search("工時填寫", chunks, top_k=5)] == ["mes.txt"]
+    assert [doc.metadata["source"] for doc, _ in reopened.search(reopened.query_terms("工時填寫"), chunks, top_k=5)] == ["mes.txt"]
 def test_bm25_index_without_signature_is_treated_as_stale(tmp_path, profile_tokenizer):
     index_dir = tmp_path / "bm25"
     chunks = {1: Document(page_content="MES 系統的工時填寫說明", metadata={"source": "mes.txt"})}
@@ -155,8 +157,8 @@ def test_bm25_search_is_limited_to_given_chunk_ids(tmp_path, profile_tokenizer):
         2: Document(page_content="MES 報表匯出", metadata={"source": "report.txt"}),
     }
     store.add_documents(chunks)
-    assert [doc.metadata["source"] for doc, _ in store.search("mes", chunks, top_k=1, chunk_ids=[2])] == ["report.txt"]
-    assert store.search("mes", chunks, top_k=5, chunk_ids=[]) == []
+    assert [doc.metadata["source"] for doc, _ in store.search(store.query_terms("mes"), chunks, top_k=1, chunk_ids=[2])] == ["report.txt"]
+    assert store.search(store.query_terms("mes"), chunks, top_k=5, chunk_ids=[]) == []
 def test_bm25_write_failure_is_raised_after_retries(tmp_path, profile_tokenizer, monkeypatch):
     store = BM25StoreManager(data_dir=str(tmp_path), bm25_index_dir=str(tmp_path / "bm25"))
     chunks = {1: Document(page_content="MES 系統的工時填寫說明", metadata={"source": "mes.txt"})}
@@ -170,4 +172,4 @@ def test_bm25_write_failure_is_raised_after_retries(tmp_path, profile_tokenizer,
     with pytest.raises(OSError, match="index is locked"):
         store.delete_ids([1])
     assert len(attempts) == bm25_store_module.WRITE_ATTEMPTS
-    assert [doc.metadata["source"] for doc, _ in store.search("mes", chunks, top_k=5)] == ["mes.txt"]
+    assert [doc.metadata["source"] for doc, _ in store.search(store.query_terms("mes"), chunks, top_k=5)] == ["mes.txt"]

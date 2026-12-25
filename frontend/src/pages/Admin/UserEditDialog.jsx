@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { adminService } from '../../services/api';
+import { requireUnchangedConnections, restrictedConnectionIds, sameAccess } from '../../services/accessUpdates';
 import { Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogForm, DialogTitle, Icon, Spinner, Switch, TextField } from '../../components/ui';
+import { changedFields } from '../../utils/changedFields';
 import { requestErrorMessage } from '../../components/LlmConnections/requestErrorMessage';
 import formStyles from '../../components/LlmConnections/LlmConnections.module.css';
 import styles from '../AdminDashboard.module.css';
-const allowedRestrictedIds = (access) => new Set(access.shared.filter((c) => !c.all_users && c.allowed).map((c) => c.id));
-const sameIds = (a, b) => a.size === b.size && [...a].every((id) => b.has(id));
 export default function UserEditDialog({ user, isSelf, onClose, onSaved }) {
   const [form, setForm] = useState({
     username: user.username,
@@ -24,7 +24,7 @@ export default function UserEditDialog({ user, isSelf, onClose, onSaved }) {
       .then((data) => {
         if (!active) return;
         setAccess(data);
-        setAllowed(allowedRestrictedIds(data));
+        setAllowed(new Set(restrictedConnectionIds(data)));
       })
       .catch((err) => {
         if (active) setAccessError(requestErrorMessage(err, '無法載入這個帳號的 API 連線'));
@@ -42,11 +42,13 @@ export default function UserEditDialog({ user, isSelf, onClose, onSaved }) {
   });
   const handleSave = async (e) => {
     e.preventDefault();
-    const accessChanged = access !== null && !sameIds(allowed, allowedRestrictedIds(access));
+    const accessChanged = access !== null && !sameAccess([...allowed], restrictedConnectionIds(access));
+    const changes = changedFields(form, user);
     try {
       setSaving(true);
       setError('');
-      await adminService.updateUser(user.id, form);
+      if (accessChanged) await requireUnchangedConnections(user.id, access);
+      if (Object.keys(changes).length > 0) await adminService.updateUser(user.id, changes);
       if (accessChanged) {
         await adminService.updateUserConnections(user.id, [...allowed]);
       }

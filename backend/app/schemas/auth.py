@@ -1,21 +1,33 @@
 
 import re
-from pydantic import BaseModel, EmailStr, Field, ConfigDict, validator
-from typing import Optional
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, ConfigDict, validator
+from typing import Annotated, Optional
 from datetime import datetime
-from app.core.limits import MAX_LOGIN_IDENTIFIER_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS
+from app.core.limits import MAX_EMAIL_LINK_TOKEN_CHARS, MAX_LOGIN_IDENTIFIER_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS
 USERNAME_PATTERN = re.compile(r"[A-Za-z0-9_\-㐀-䶿一-鿿]+")
 def validate_username(value: str) -> str:
     if not USERNAME_PATTERN.fullmatch(value):
         raise ValueError('使用者名稱只能包含中文、英文字母、數字、底線和連字號')
     return value
-class UserRegister(BaseModel):
+def _refuse_encoded_word(value: str) -> str:
+    if "=?" in value:
+        raise ValueError('電子郵件不可包含「=?」')
+    return value
+EmailAddress = Annotated[EmailStr, AfterValidator(_refuse_encoded_word)]
+class NewCredentials(BaseModel):
     username: str = Field(..., min_length=3, max_length=50, description="使用者名稱")
-    email: EmailStr = Field(..., description="電子郵件地址")
     password: str = Field(..., min_length=MIN_PASSWORD_CHARS, max_length=MAX_PASSWORD_CHARS, description="密碼")
     @validator('username')
     def username_alphanumeric(cls, v):
         return validate_username(v)
+class RegistrationEmail(BaseModel):
+    email: EmailAddress = Field(..., description="電子郵件地址")
+class RegistrationCompletion(NewCredentials):
+    token: str = Field(..., max_length=MAX_EMAIL_LINK_TOKEN_CHARS, description="信中連結的權杖")
+class EmailConfirmation(BaseModel):
+    token: str = Field(..., max_length=MAX_EMAIL_LINK_TOKEN_CHARS, description="信中連結的權杖")
+class UserRegister(NewCredentials):
+    email: EmailAddress = Field(..., description="電子郵件地址")
     class Config:
         json_schema_extra = {
             "example": {
@@ -61,13 +73,18 @@ class UserProfile(BaseModel):
     is_admin: bool
     created_at: datetime
     last_login: Optional[datetime] = None
+    email_verified: Optional[bool] = None
+class ProfileUpdateResponse(UserProfile):
+    verification_sent: bool
 class UserUpdate(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[EmailAddress] = None
+    current_password: Optional[str] = Field(default=None, max_length=MAX_PASSWORD_CHARS, description="目前的密碼")
     
     class Config:
         json_schema_extra = {
             "example": {
-                "email": "newemail@example.com"
+                "email": "newemail@example.com",
+                "current_password": "SecurePass123"
             }
         }
 class PasswordChange(BaseModel):

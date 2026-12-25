@@ -1,5 +1,4 @@
 import asyncio
-import re
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from app import prompts
 from app.core.limits import (
@@ -14,9 +13,10 @@ from app.core.limits import (
     MAX_SUBAGENT_TITLE_CHARS,
     MAX_SUBAGENT_TURNS,
 )
+from app.core.tool_names import ASK_USER_TOOL_NAME, DELEGATE_TOOL_NAME, UPDATE_PLAN_TOOL_NAME
 from app.rag.research_session import strip_citations, strip_tool_result_blocks
-THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
-DELEGATE_TOOL_NAME = "delegate_research"
+THINK_OPEN = "<think>"
+THINK_CLOSE = "</think>"
 SUBAGENT_TOOL_NAMES = (
     "search_knowledge_base",
     "filter_and_count_records",
@@ -69,7 +69,6 @@ def parse_tasks(arguments: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, str]
             return None, _tasks_error("說明空白或過長")
         parsed.append({"title": title.strip(), "instructions": instructions.strip()})
     return parsed, None
-ASK_USER_TOOL_NAME = "ask_user"
 ASK_USER_TOOL = {
     "type": "function",
     "function": {
@@ -107,13 +106,21 @@ def parse_question(arguments: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]],
             return None, _question_error("選項空白或過長")
         cleaned.append(option.strip())
     return {"question": question.strip(), "options": list(dict.fromkeys(cleaned))}, None
+def without_thinking(content: str) -> str:
+    kept = []
+    position = 0
+    while (opened := content.find(THINK_OPEN, position)) >= 0:
+        kept.append(content[position:opened])
+        closed = content.find(THINK_CLOSE, opened)
+        if closed < 0:
+            return "".join(kept)
+        position = closed + len(THINK_CLOSE)
+    return "".join(kept) + content[position:]
 def turn_note(content: Optional[str]) -> Optional[str]:
-    visible = THINK_BLOCK.sub("", content or "").split("<think>", 1)[0]
-    note = strip_citations(strip_tool_result_blocks(visible)).strip()
+    note = strip_citations(strip_tool_result_blocks(without_thinking(content or ""))).strip()
     if not note:
         return None
     return note if len(note) <= MAX_STEP_NOTE_CHARS else note[:MAX_STEP_NOTE_CHARS - 1] + "…"
-UPDATE_PLAN_TOOL_NAME = "update_plan"
 PLAN_STATUSES = ("pending", "in_progress", "completed")
 UPDATE_PLAN_TOOL = {
     "type": "function",

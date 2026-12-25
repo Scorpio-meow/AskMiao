@@ -1,10 +1,15 @@
 import json
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, quote_plus
 from xml.sax.saxutils import escape
 from app.services.openapi_parser import media_family
+from app.services.openapi_schema import allows_object, object_fields
 QUERY_RESERVED_SAFE = ":/?@!$'()*,;[]"
+COOKIE_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+UNSAFE_COOKIE_TEXT = re.compile(r'[;,"\\\x00-\x1f\x7f]')
+PATH_SEPARATORS = re.compile(r"[/\\]")
 def scalar_text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -17,6 +22,13 @@ def _object_pairs(value: Dict[str, Any]) -> List[Tuple[str, str]]:
     return [(str(k), scalar_text(v)) for k, v in value.items() if v is not None]
 def _enc(text: str) -> str:
     return quote(text, safe="")
+class WrittenObject(dict):
+    def __init__(self, fields: Dict[str, Any], written: Iterable[str]):
+        super().__init__(fields)
+        self.written = set(written)
+    def write(self, name: str, value: Any) -> None:
+        self[name] = value
+        self.written.add(name)
 @dataclass
 class RequestParts:
     path_values: Dict[str, str] = field(default_factory=dict)
@@ -28,12 +40,31 @@ class RequestParts:
     whole_body: Any = None
     has_whole_body: bool = False
     body_specs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+def _data_names(value: Any) -> List[Any]:
+    written = getattr(value, "written", ())
+    return [key for key, item in value.items() if item is not None and key not in written] if isinstance(value, dict) else []
+def reject_undeclared_names(name: str, value: Any, schema: Any) -> None:
+    fields, is_open = object_fields(schema)
+    undeclared = [str(key) for key in _data_names(value) if key not in fields]
+    if undeclared and not (is_open or (is_open is None and not fields)):
+        raise ValueError(f"參數 {name} 有未宣告的欄位 {', '.join(undeclared)}")
+def reject_undeclared_fields(name: str, value: Any, schema: Any, spec: Dict[str, Any]) -> None:
+    if spec.get("content_type"):
+        return
+    keys_become_names = spec.get("style") != "deepObject" and spec.get("explode", True)
+    if keys_become_names and _data_names(value) and not allows_object(schema):
+        raise ValueError(f"參數 {name} 不接受物件")
+    reject_undeclared_names(name, value, schema)
 def serialize_path(name: str, value: Any, style: str, explode: bool) -> str:
     def element(item: Any) -> str:
         text = scalar_text(item)
-        if text in (".", ".."):
-            raise ValueError("路徑參數不可為 . 或 ..")
+        if not PATH_SEPARATORS.sub("", text).strip():
+            raise ValueError(f"路徑參數 {name} 不可為空")
+        if any(segment in (".", "..") for segment in PATH_SEPARATORS.split(text)):
+            raise ValueError(f"路徑參數 {name} 不可含 . 或 .. 路徑段")
         return _enc(text)
+    if value == []:
+        raise ValueError(f"路徑參數 {name} 不可為空")
     if isinstance(value, list):
         items = [element(v) for v in value]
         if style == "label":
@@ -43,7 +74,9 @@ def serialize_path(name: str, value: Any, style: str, explode: bool) -> str:
         else:
             result = ",".join(items)
     elif isinstance(value, dict):
-        pairs = [(_enc(k), element(v)) for k, v in _object_pairs(value)]
+        pairs = [(element(k), element(v)) for k, v in _object_pairs(value)]
+        if not pairs:
+            raise ValueError(f"路徑參數 {name} 不可為空")
         if style == "label":
             result = "." + (".".join(f"{k}={v}" for k, v in pairs) if explode else ",".join(f"{k},{v}" for k, v in pairs))
         elif style == "matrix":
@@ -55,7 +88,7 @@ def serialize_path(name: str, value: Any, style: str, explode: bool) -> str:
         if style == "label":
             result = f".{text}"
         elif style == "matrix":
-            result = f";{name}={text}" if text else f";{name}"
+            result = f";{name}={text}"
         else:
             result = text
     if result in (".", ".."):
@@ -99,9 +132,16 @@ def serialize_header(value: Any, spec: Dict[str, Any]) -> str:
         explode = spec.get("explode", False)
         return ",".join(f"{k}={v}" if explode else f"{k},{v}" for k, v in _object_pairs(value))
     return scalar_text(value)
+def cookie_name(name: str) -> str:
+    if not COOKIE_NAME_PATTERN.fullmatch(name):
+        raise ValueError(f"Cookie 名稱 {name} 含有不允許的字元")
+    return name
 def serialize_cookie(name: str, value: Any, spec: Dict[str, Any]) -> List[str]:
     raw = spec.get("style") == "cookie"
+    name = cookie_name(name)
     def enc(text: str) -> str:
+        if raw and UNSAFE_COOKIE_TEXT.search(text):
+            raise ValueError(f"Cookie {name} 的值含有不允許的字元")
         return text if raw else quote(text, safe="")
     if spec.get("content_type"):
         return [f"{name}={enc(serialize_header(value, spec))}"]
@@ -111,16 +151,19 @@ def serialize_cookie(name: str, value: Any, spec: Dict[str, Any]) -> List[str]:
         return [f"{name}={v}" for v in items] if explode else [f"{name}=" + ",".join(items)]
     if isinstance(value, dict):
         pairs = [(k, enc(v)) for k, v in _object_pairs(value)]
-        return [f"{k}={v}" for k, v in pairs] if explode else [f"{name}=" + ",".join(f"{k},{v}" for k, v in pairs)]
+        return [f"{cookie_name(k)}={v}" for k, v in pairs] if explode else [f"{name}=" + ",".join(f"{enc(k)},{v}" for k, v in pairs)]
     return [f"{name}={enc(scalar_text(value))}"]
-def serialize_querystring(value: Any, spec: Dict[str, Any]) -> str:
+def serialize_querystring(value: Any, spec: Dict[str, Any], schema: Any) -> str:
     content_type = spec.get("content_type") or "application/x-www-form-urlencoded"
     family = media_family(content_type)
     if family == "form":
         if not isinstance(value, dict):
             raise ValueError("整段查詢字串的參數必須是物件")
+        reject_undeclared_names(spec.get("name", "querystring"), value, schema)
         pairs: List[Tuple[str, str]] = []
+        fields, _ = object_fields(schema)
         for k, v in value.items():
+            reject_undeclared_fields(str(k), v, fields.get(k), {})
             pairs.extend(serialize_query(str(k), v, {"style": "form", "explode": True}))
         return "&".join(f"{k}={v}" for k, v in pairs)
     if family == "json":

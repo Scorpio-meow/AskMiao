@@ -1,4 +1,5 @@
 import os
+import socket
 import tempfile
 from pathlib import Path
 from app.core.landlock import landlock_version
@@ -14,9 +15,9 @@ FILES = {
     "a.pptx": {"slides": [{"title": "規定", "bullets": [TEXT]}]},
 }
 PRIVATE = ("/app/keys", "/app/data", "/app/logs", f"/proc/{os.getpid()}")
-def denied(path: str) -> bool:
+def denied(function, *args) -> bool:
     try:
-        run_isolated(os.listdir, LIMITS, path)
+        run_isolated(function, LIMITS, *args)
     except PermissionError:
         return True
     return False
@@ -29,7 +30,9 @@ with tempfile.TemporaryDirectory() as directory:
             raise SystemExit(f"FAILED: {name} is not read")
         if file_preview.build_preview(name, data, LIMITS, True)["type"] == "unsupported":
             raise SystemExit(f"FAILED: {name} has no preview")
-readable = [path for path in PRIVATE if not denied(path)]
+readable = [path for path in PRIVATE if not denied(os.listdir, path)]
 if readable:
     raise SystemExit(f"FAILED: the parser can read {readable} (Landlock version {landlock_version()})")
-print(f"ok: documents are parsed without access to the server's files (Landlock version {landlock_version()})")
+if not all(denied(socket.socket, family, socket.SOCK_DGRAM) for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX)):
+    raise SystemExit("FAILED: the parser can open a socket")
+print(f"ok: documents are parsed without access to the server's files or the network (Landlock version {landlock_version()})")

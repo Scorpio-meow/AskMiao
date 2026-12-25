@@ -152,11 +152,12 @@ def test_bm25_search_reports_a_broken_index_instead_of_returning_nothing(tmp_pat
     store.add_documents({1: chunk})
     store.bm25_searcher.close()
     store.bm25_searcher = None
-    assert [doc for doc, _ in store.search("加班", {1: chunk}, 5)] == [chunk]
+    terms = store.query_terms("加班")
+    assert [doc for doc, _ in store.search(terms, {1: chunk}, 5)] == [chunk]
     store.bm25_searcher.close()
     store.bm25_searcher = None
     def broken(**kwargs):
         raise OSError("index segment missing")
     monkeypatch.setattr(store.bm25_index, "searcher", broken)
     with pytest.raises(OSError):
-        store.search("加班", {1: chunk}, 5)
+        store.search(terms, {1: chunk}, 5)

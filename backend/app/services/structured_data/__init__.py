@@ -10,7 +10,9 @@ from .models import (
     KIND_LABELS,
     KIND_PLAIN,
     ExtractionResult,
+    StructuredDataError,
     StructuredRecord,
+    TextBudget,
     plain_result,
 )
 from .noise import _extract_declared_json, _replace_svg_blocks, clean_noise
@@ -21,7 +23,9 @@ __all__ = [
     "KIND_LABELS",
     "KIND_PLAIN",
     "ExtractionResult",
+    "StructuredDataError",
     "StructuredRecord",
+    "TextBudget",
     "_extract_declared_json",
     "_replace_svg_blocks",
     "clean_noise",

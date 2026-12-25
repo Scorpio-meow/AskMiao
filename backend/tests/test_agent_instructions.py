@@ -82,3 +82,11 @@ async def test_instructions_follow_the_system_prompt_in_both_modes(monkeypatch, 
     system = llm.chat_messages[0][0]["content"]
     base = (prompts.AGENT_SYSTEM_PROMPT if mode == "agent" else prompts.SYSTEM_PROMPT).format(web_rule="")
     assert system == base + block
+def test_instructions_are_not_saved_for_an_account_that_was_just_deleted(api):
+    http, _, Session = api
+    with Session() as db:
+        db.query(User).filter(User.id == 1).delete()
+        db.commit()
+    assert http.put("/api/chat/instructions", json={"content": "留給下一個人"}).status_code == 404
+    with Session() as db:
+        assert db.query(AgentInstruction).count() == 0

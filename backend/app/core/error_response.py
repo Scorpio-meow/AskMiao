@@ -1,9 +1,12 @@
 import logging
 import uuid
 from typing import Any, Dict
+from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from app.core.limits import MAX_REPORTED_VALIDATION_ERRORS, MAX_VALIDATION_MESSAGE_CHARS
 from app.core.request_context import current_request_id
 unhandled_logger = logging.getLogger(__name__)
 GENERIC_ERROR_MESSAGE = "伺服器內部錯誤，請聯絡系統管理員並提供錯誤代碼"
@@ -33,6 +36,15 @@ def build_error_payload(
 ) -> Dict[str, Any]:
     error_id = log_and_get_error_id(logger, context, exc, level)
     return {"detail": format_client_error(error_id), "error_id": error_id, "request_id": current_request_id()}
+async def invalid_request_response(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": [
+        {
+            "type": error["type"],
+            "loc": [part if isinstance(part, int) else str(part)[:MAX_VALIDATION_MESSAGE_CHARS] for part in error["loc"]],
+            "msg": error["msg"][:MAX_VALIDATION_MESSAGE_CHARS],
+        }
+        for error in exc.errors()[:MAX_REPORTED_VALIDATION_ERRORS]
+    ]})
 class UnhandledErrorMiddleware:
     def __init__(self, app: ASGIApp):
         self.app = app

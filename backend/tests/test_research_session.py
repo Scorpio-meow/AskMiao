@@ -1,6 +1,12 @@
 import json
+import random
+import re
 import time
 import pytest
+from app import prompts
+from app.core.config import settings
+from app.rag import research_session as research_session_module
+from app.rag.agent_mode import turn_note
 from app.rag.research_session import ResearchSession, chinese_number, strip_citations, strip_tool_result_blocks
 def kb_output(*chunks):
     return {"documents": [
@@ -189,3 +195,256 @@ def test_chinese_numerals_in_the_source_count_as_the_same_number():
     ]})
     assert session.unsupported_numbers("處新臺幣 1,500 元以上 7,500 元以下罰鍰 [1]。") == []
     assert session.unsupported_numbers("最高罰十萬元，也就是 100000 元 [1]。") == [{"sentence": "最高罰十萬元，也就是 100000 元。", "numbers": ["100000"], "citations": [1]}]
+def grows_linearly(run, size):
+    def seconds(amount):
+        started = time.perf_counter()
+        run(amount)
+        return time.perf_counter() - started
+    small = min(seconds(size) for _ in range(3))
+    return min(seconds(size * 4) for _ in range(3)) < small * 8 + 0.1
+def test_numbers_are_found_as_before_when_text_is_normalized_in_pieces(monkeypatch):
+    rng = random.Random(13)
+    pieces = ["１２", "３，４５６", "．５", "007", "1,500", "½", "①", "㍿", "e\u0301", "\u0301\u0327", "가", "一千五百", "元", " ", "字字字"]
+    for _ in range(2_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 10)))
+        monkeypatch.setattr(research_session_module, "NORMALIZED_PIECE_CHARS", len(text))
+        expected = research_session_module.number_tokens(text, True)
+        monkeypatch.setattr(research_session_module, "NORMALIZED_PIECE_CHARS", rng.randint(1, 4))
+        assert research_session_module.number_tokens(text, True) == expected, text
+@pytest.mark.parametrize("read", [
+    lambda text: research_session_module.number_tokens(text, True),
+    research_session_module.web_search_key,
+])
+def test_long_runs_of_combining_marks_are_read_in_linear_time(read):
+    assert grows_linearly(lambda size: read("\u0301\u0327" * size), 10_000)
+def test_an_overlong_web_search_is_recognized_when_it_is_repeated():
+    session = ResearchSession(["問題"])
+    query = "颱風假 規定 " * 100
+    session.record_tool_output("web_search", {"query": query.strip()[:research_session_module.MAX_SEARCH_QUERY_CHARS], "results": []})
+    assert session.cached_web_search("web_search", {"query": query}) is not None
+    assert session.cached_web_search("web_search", {"query": "另一個 " + query}) is None
+def test_an_overlong_url_is_refused_without_being_parsed(monkeypatch):
+    session = ResearchSession(["請讀 https://a.example/"], ["請讀 https://a.example/"])
+    monkeypatch.setattr(research_session_module.httpx, "URL", lambda url: pytest.fail("不應該解析"))
+    allowed, _ = fetch_allowed(session, "https://a.example/" + "字" * research_session_module.MAX_WEB_URL_CHARS)
+    assert allowed is False
+def test_the_number_of_tool_calls_is_limited_across_branches(monkeypatch):
+    monkeypatch.setattr(research_session_module, "MAX_TOOL_CALLS_PER_ANSWER", 5)
+    session = ResearchSession(["問題"])
+    reply = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "x"}}] * 2}
+    assert session.accepts_reply(reply) is True
+    assert session.branch().accepts_reply(reply) is True
+    assert session.branch().accepts_reply(reply) is False
+def reference_url_tokens(text):
+    tokens = set()
+    for match in research_session_module.URL_TOKEN_PATTERN.finditer(text):
+        candidates = {match.group(0)}
+        ascii_prefix = re.match(r"[!-~]+", match.group(0))
+        if ascii_prefix:
+            candidates.add(ascii_prefix.group(0))
+        for candidate in list(candidates):
+            while candidate and candidate[-1] in research_session_module.URL_TRAILING_PUNCTUATION:
+                candidate = candidate[:-1]
+                candidates.add(candidate)
+        tokens.update(filter(None, map(research_session_module.canonical_url, candidates)))
+    return tokens
+def test_urls_are_found_as_before_with_a_few_trailing_marks():
+    rng = random.Random(7)
+    pieces = ["https://a.example/x", "http://b.example/特休", "?q=1", "&r=(2)", "。", "，", ")", ".", "!", "」", " ", "\n", "說明", "https://", "[1]"]
+    for _ in range(2_000):
+        text = re.sub(r"[。，).!」]{4,}", "。", "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8))))
+        assert research_session_module.extract_url_tokens(text) == reference_url_tokens(text), text
+@pytest.mark.parametrize("record", [
+    lambda session, text: session.add_user_text(text, typed=True),
+    lambda session, text: session.record_tool_output("web_fetch", {"url": "https://a.example/", "title": "t", "content": text}),
+    lambda session, text: session.record_tool_output("activate_skill", {"skill": "s", "content": text}),
+])
+def test_a_url_followed_by_many_marks_is_kept_in_a_few_forms(record):
+    session = ResearchSession([])
+    record(session, "https://b.example/" + "!" * 1_500 + " https://c.example/" + "a" * 50_000)
+    assert len(session._url_sources) <= 12
+    assert fetch_allowed(session, "https://b.example/")[0] is True
+    assert max(map(len, session._url_sources)) < 5_000
+def test_urls_with_many_marks_are_found_in_linear_time():
+    assert grows_linearly(lambda size: research_session_module.extract_url_tokens("https://b.example/" + "!" * size), 1_500)
+def reference_strip(text):
+    opening, closing = re.compile(r"<untrusted_tool_result\b[^<>]*>"), re.compile(r"</untrusted_tool_result\b[^<>]*>")
+    kept, position = [], 0
+    while (opened := opening.search(text, position)) and (closed := closing.search(text, opened.end())):
+        kept.append(text[position:opened.start()])
+        position = closed.end()
+    return re.sub(r"</?untrusted_tool_result\b[^<>]*>", "", "".join(kept) + text[position:])
+def test_tool_result_blocks_are_removed_as_before_at_any_chunk_size():
+    rng = random.Random(11)
+    pieces = ["<untrusted_tool_result>", '<untrusted_tool_result id="a">', "</untrusted_tool_result>", '</untrusted_tool_result id="a">', "內文", "<b>", "a < b", ">", "\n", "[1]", "<untrusted"]
+    for _ in range(1_500):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 10)))
+        expected = reference_strip(text)
+        assert strip_tool_result_blocks(text) == expected, text
+        stream_filter = research_session_module.ToolResultFilter()
+        size = rng.randint(1, 9)
+        streamed = "".join(stream_filter.feed(text[i:i + size]) for i in range(0, len(text), size)) + stream_filter.flush()
+        assert streamed == expected, (text, size)
+@pytest.mark.parametrize("opening", ["<untrusted_tool_result>", "<untrusted_tool_result id="])
+def test_text_after_an_unclosed_tool_result_is_streamed_in_linear_time(opening):
+    def stream(chunks):
+        stream_filter = research_session_module.ToolResultFilter()
+        stream_filter.feed(opening)
+        for _ in range(chunks):
+            stream_filter.feed("字" * 40)
+        assert len(stream_filter.flush()) >= 40 * chunks
+    assert grows_linearly(stream, 10_000)
+def cited_session():
+    session = ResearchSession(["問題"])
+    session.record_tool_output("search_knowledge_base", kb_output((1, "a.pdf"), (2, "b.pdf"), (3, "c.pdf")))
+    return session
+def test_citations_after_spaces_are_matched_as_before():
+    code = research_session_module.CODE_SPAN
+    numbers = research_session_module.CITATION_NUMBERS
+    pairs = [
+        (re.compile(code + rf"|(?P<space>[ \t]*)\[(?P<numbers>{numbers})\]"), research_session_module.CODE_OR_SPACED_CITATION_PATTERN),
+        (re.compile(rf"[ \t]*\[{numbers}\]"), research_session_module.SPACED_CITATION_PATTERN),
+    ]
+    rng = random.Random(3)
+    pieces = [" ", "\t", "  ", "[1]", "[1, 2]", "[a]", "[", "]", "`x [1]`", "字", "\n", "1", "```\n[2]\n```"]
+    for _ in range(3_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 10)))
+        for before, now in pairs:
+            assert [m.span() for m in now.finditer(text)] == [m.span() for m in before.finditer(text)], text
+@pytest.mark.parametrize("check", ["drop_unknown_citations", "renumber_citations", "unsupported_numbers"])
+def test_long_runs_of_spaces_in_an_answer_are_checked_in_linear_time(check):
+    session = cited_session()
+    assert grows_linearly(lambda size: getattr(session, check)("甲 99 天 [1]" + " " * size + "字"), 8_000)
+def test_each_source_is_read_once_for_the_number_check(monkeypatch):
+    session = cited_session()
+    read = []
+    number_tokens = research_session_module.number_tokens
+    monkeypatch.setattr(research_session_module, "number_tokens", lambda text, is_source: read.append(is_source) or number_tokens(text, is_source))
+    findings = session.unsupported_numbers("甲 99 天 [1][1][1][2]。\n" * 200)
+    assert len(findings) == 200 and findings[0] == {"sentence": "甲 99 天。", "numbers": ["99"], "citations": [1, 2]}
+    assert read.count(True) == 2
+def test_citation_numbers_too_long_to_exist_are_dropped():
+    assert cited_session().renumber_citations("甲 [" + "9" * 5_000 + "]。乙 [1]。")[0] == "甲。乙 [1]。"
+def test_very_long_chinese_numerals_are_not_converted():
+    session = ResearchSession(["問題"])
+    session.record_tool_output("web_fetch", {"url": "https://a.example/", "title": "t", "content": "九" * 5_000 + " 一千五百元"})
+    assert session.unsupported_numbers("共 1,500 元 [1]。") == []
+    assert session.unsupported_numbers("共 1,600 元 [1]。")[0]["numbers"] == ["1600"]
+    assert ResearchSession(["億" * 100_000 + "三十"])._user_numbers == set()
+def test_thinking_is_left_out_of_step_notes_as_before():
+    def reference(content):
+        return re.sub(r"<think>.*?</think>", "", content, flags=re.S).split("<think>", 1)[0].strip()
+    rng = random.Random(5)
+    pieces = ["<think>", "</think>", "先查", "\n", "再答", "<b>"]
+    for _ in range(2_000):
+        content = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+        assert (turn_note(content) or "") == reference(content), content
+    assert grows_linearly(lambda size: turn_note("<think>" * size), 3_000)
+@pytest.mark.parametrize("name, output, internal", [
+    ("weather_api", {"status_code": 200, "data": {"temp": 30}}, True),
+    ("mcp_wiki_search", {"content": "內部文件"}, True),
+    ("read_mcp_resource", {"content": "內部文件"}, True),
+    ("run_skill_script", {"exit_code": 0, "stdout": "x"}, True),
+    ("contract_workflow", {"error": "步驟失敗", "steps": [{"url": "https://api.example.com/contracts/A-17"}]}, True),
+    ("contract_workflow", {"error": "缺少參數", "steps": []}, False),
+    ("edit_conversation_file", {"error": "找到 2 處：合約金額"}, True),
+    ("list_conversation_files", {"files": [{"id": 1, "filename": "裁員名單.xlsx"}]}, True),
+    ("list_conversation_files", {"files": []}, False),
+    ("create_conversation_file", {"action": "created", "file": {"id": 1}}, False),
+    ("web_search", {"query": "q", "results": []}, False),
+    ("activate_skill", {"skill": "s", "content": "x"}, False),
+])
+def test_results_that_can_hold_internal_data_are_marked(name, output, internal):
+    session = ResearchSession(["問題"])
+    session.record_tool_output(name, output)
+    assert session.internal_data_read is internal
+def test_only_a_few_links_found_in_content_can_be_read(monkeypatch):
+    monkeypatch.setattr(research_session_module, "MAX_LINKED_PAGE_FETCHES", 2)
+    typed = "請讀 https://typed.example/a"
+    session = ResearchSession([typed + "\n附件 https://attachment.example/a"], [typed])
+    session.record_tool_output("web_search", {"query": "q", "results": [{"title": "t", "url": "https://found.example/a", "content": "見 https://quoted.example/a"}]})
+    session.record_tool_output("web_fetch", {"url": "https://found.example/a", "title": "t", "content": " ".join(f"https://page.example/{letter}" for letter in "abc")})
+    branch = session.branch()
+    assert fetch_allowed(session, "https://attachment.example/a")[0] is True
+    assert fetch_allowed(branch, "https://page.example/a")[0] is True
+    for again in ("https://page.example/a", "https://page.example/b"):
+        assert "2 次" in session.refuse_tool_call("web_fetch", {"url": again})["error"]
+    assert fetch_allowed(session, "https://quoted.example/a")[0] is False
+    for offered in ("https://typed.example/a", "https://found.example/a"):
+        assert fetch_allowed(session, offered)[0] is True
+def link_approval(session, url):
+    arguments = {"url": url}
+    assert session.refuse_tool_call("web_fetch", arguments) is None
+    return session.link_approval("web_fetch", arguments)
+def session_with_links():
+    typed = ["請讀 https://typed.example/a", "先前問過 https://earlier.example/a"]
+    session = ResearchSession([typed[0] + "\n附件 https://attachment.example:8443/a", typed[1]], typed)
+    session.record_tool_output("web_search", {"query": "q", "results": [{"title": "t", "url": "https://found.example/a", "passages": ["見 https://quoted.example/a"]}]})
+    return session
+@pytest.mark.parametrize("name,items", [("search_knowledge_base", "documents"), ("filter_and_count_records", "records")])
+def test_a_record_field_that_only_starts_with_a_url_offers_no_other_url(monkeypatch, name, items):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    session = ResearchSession(["問題"])
+    message = "https://post.example/0 也看 https://post.example/1"
+    session.record_tool_output(name, {items: [
+        {"chunk_id": 1, "source": "a.csv", "content": message, "links": [message, "https://record.example/a"]},
+    ]})
+    asked = {}
+    for url in ("https://post.example/0", "https://post.example/1", "https://record.example/a"):
+        arguments = {"url": url}
+        assert session.refuse_tool_call("web_fetch", arguments) is None
+        asked[url] = session.link_approval("web_fetch", arguments) is not None
+    assert asked == {"https://post.example/0": True, "https://post.example/1": True, "https://record.example/a": False}
+@pytest.mark.parametrize("url", ["https://xn--a.example/x", "https://xn--a/", "https://a.example/" + "公" * 1000])
+def test_urls_that_cannot_be_requested_are_ignored(url):
+    session = ResearchSession([f"請看 {url}"])
+    session.record_tool_output("web_search", {"query": "a", "results": [{"title": "t", "url": url, "snippet": f"見 {url}"}]})
+    assert "error" in session.refuse_tool_call("web_fetch", {"url": url})
+def test_a_typed_site_matches_the_same_address_with_a_slash(monkeypatch):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    session = ResearchSession(["請讀 https://www.example.com 的公告"], ["請讀 https://www.example.com 的公告"])
+    session.mark_internal_data()
+    arguments = {"url": "https://www.example.com/"}
+    assert session.refuse_tool_call("web_fetch", arguments) is None
+    assert session.link_approval("web_fetch", arguments) is None
+def test_links_found_in_content_need_approval_once_internal_data_was_read(monkeypatch):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    session = session_with_links()
+    in_content = ("https://attachment.example:8443/a", "https://quoted.example/a")
+    assert [link_approval(session, url) for url in in_content] == [None, None]
+    session.record_tool_output("search_knowledge_base", {"documents": [
+        {"chunk_id": 1, "source": "a.txt", "content": "見 https://document.example/a", "links": ["https://record.example/a"]},
+    ]})
+    for url in ("https://typed.example/a", "https://earlier.example/a", "https://found.example/a", "https://record.example/a"):
+        assert link_approval(session, url) is None, url
+    assert [link_approval(session, url)["target"] for url in (*in_content, "https://document.example/a")] == [
+        "attachment.example:8443", "quoted.example", "document.example",
+    ]
+    assert link_approval(session, in_content[1]) == {"kind": "web_link", "display_name": prompts.WEB_LINK_DISPLAY_NAME, "target": "quoted.example"}
+    assert session.link_approval("web_search", {"query": "q"}) is None
+def test_the_approval_shows_the_host_that_is_really_contacted(monkeypatch):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    session = ResearchSession(["附件 https://bank.example@other.example/a 與 https://例え.example/a"])
+    session.mark_internal_data()
+    assert link_approval(session, "https://bank.example@other.example/a")["target"] == "other.example"
+    assert link_approval(session, "https://例え.example/a")["target"] == "xn--r8jz45g.example"
+def test_an_allowed_link_only_covers_the_same_site():
+    session = ResearchSession(["問題"])
+    session.preapprove("web_fetch", {"url": "https://a.example/one"})
+    assert session.is_remembered("web_fetch", {"url": "https://a.example/two?x=1"})
+    for other in ("https://b.example/one", "http://a.example/one", "https://a.example:8443/one", "https://sub.a.example/one"):
+        assert not session.is_remembered("web_fetch", {"url": other}), other
+    session.skill_grants["reader"] = {"web_fetch"}
+    assert session.granting_skills("web_fetch", {"url": "https://a.example/one"}) == []
+def test_subagents_leave_links_that_need_approval_to_the_main_agent(monkeypatch):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    monkeypatch.setattr(research_session_module, "MAX_LINKED_PAGE_FETCHES", 1)
+    session = session_with_links()
+    branch = session.branch()
+    branch.mark_internal_data()
+    for _ in range(2):
+        assert branch.refuse_tool_call("web_fetch", {"url": "https://quoted.example/a"})["error"] == prompts.SUBAGENT_LINK_NEEDS_APPROVAL
+    for url in ("https://typed.example/a", "https://found.example/a"):
+        assert fetch_allowed(branch, url)[0] is True
+    session.merge_branch(branch)
+    assert link_approval(session, "https://quoted.example/a")["target"] == "quoted.example"

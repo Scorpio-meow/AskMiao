@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from app import prompts
 from app.api import api_tools, chat as chat_api, mcp
+from app.core.config import settings
 from app.core.jwt_auth import get_current_user_from_token
 from app.models import CustomApiTool
 from app.models.database import SessionLocal, upgrade_schema
@@ -13,7 +14,7 @@ from app.rag import tool_approval
 from app.rag.research_session import ResearchSession
 from app.rag.tool_approval import ToolApprovalBroker, approval_broker, default_requires_approval
 from app.services.external_tool_definitions import external_tool_definition
-from test_agent_guardrails import ScriptedLLM, answer, collect, research, make_agent, tool_call
+from test_agent_guardrails import ScriptedLLM, answer, collect, make_agent, record_web_calls, research, tool_call
 ADMIN_USER = {"user_id": 1, "username": "admin", "email": "admin@example.com", "role": "admin", "is_admin": True}
 def test_default_policy_by_http_method():
     assert not default_requires_approval("GET")
@@ -91,7 +92,7 @@ async def test_approval_decisions_are_written_to_the_security_log(monkeypatch, d
     [(event, kwargs)] = logged
     assert (event, kwargs["user_id"]) == ("TOOL_APPROVAL_RESOLVED", 5)
     assert kwargs["details"] == {
-        "conversation_id": None, "tool": "create_order", "kind": "custom_api", "target": "POST api.example.com",
+        "conversation_id": None, "tool": "create_order", "kind": "custom_api", "target": "POST api.example.com", "item": "建立訂單",
         "outcome": outcome, "remember": False,
     }
     assert "qty" not in str(kwargs)
@@ -101,6 +102,87 @@ async def test_agent_without_an_approver_never_runs_the_tool(monkeypatch):
     events = await collect(research(agent, "幫我下單"))
     assert executed == []
     assert not any(e["event"] == "approval_required" for e in events)
+LINKED_PAGE = "https://quoted.example/a"
+def link_agent(monkeypatch, *replies):
+    monkeypatch.setattr(settings, "BLOCK_WEB_TOOLS_AFTER_KB", False)
+    agent, registry = make_agent(monkeypatch)
+    calls = record_web_calls(monkeypatch, registry)
+    async def found_page(query, max_results=5):
+        return {"query": query, "results": [{"title": "t", "url": "https://found.example/a", "snippet": f"見 {LINKED_PAGE} 與 {LINKED_PAGE}/2"}]}
+    monkeypatch.setattr(registry, "web_search", found_page)
+    llm = ScriptedLLM([*replies, answer("完成")]).install(monkeypatch)
+    return agent, llm, calls
+SEARCH_BOTH = (tool_call("web_search", {"query": "公告"}), tool_call("search_knowledge_base", {"query": "特休"}))
+@pytest.mark.anyio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_a_link_from_page_text_is_opened_only_with_consent_after_internal_data(monkeypatch, approved):
+    agent, llm, calls = link_agent(monkeypatch, *SEARCH_BOTH, tool_call("web_fetch", {"url": LINKED_PAGE, "query": "日期"}))
+    events = await run_with_decision(agent, approved)
+    required = next(e for e in events if e["event"] == "approval_required")["data"]
+    assert (required["kind"], required["target"], required["tool"]) == ("web_link", "quoted.example", "web_fetch")
+    assert required["arguments"] == {"url": LINKED_PAGE, "query": "日期"}
+    assert calls == ([("web_fetch", LINKED_PAGE)] if approved else [])
+    assert (prompts.WEB_LINK_NOT_APPROVED in str(llm.chat_messages[-1])) is not approved
+@pytest.mark.anyio
+async def test_links_are_opened_without_asking_before_internal_data_is_read(monkeypatch):
+    agent, _, calls = link_agent(monkeypatch, SEARCH_BOTH[0], tool_call("web_fetch", {"url": LINKED_PAGE}))
+    events = await run_with_decision(agent, None)
+    assert calls == [("web_fetch", LINKED_PAGE)]
+    assert not any(e["event"] == "approval_required" for e in events)
+@pytest.mark.anyio
+async def test_a_site_allowed_for_the_question_is_not_asked_about_again(monkeypatch):
+    agent, _, calls = link_agent(
+        monkeypatch, *SEARCH_BOTH, tool_call("web_fetch", {"url": LINKED_PAGE}), tool_call("web_fetch", {"url": LINKED_PAGE + "/2"}),
+    )
+    asked = 0
+    async for event in research(agent, "幫我查", approval_user_id=5):
+        if event["event"] == "approval_required":
+            asked += 1
+            assert approval_broker.resolve(event["data"]["approval_id"], 5, True, True)
+    assert (asked, calls) == (1, [("web_fetch", LINKED_PAGE), ("web_fetch", LINKED_PAGE + "/2")])
+@pytest.mark.anyio
+@pytest.mark.parametrize("decision", [False, None])
+async def test_a_refused_site_is_not_asked_about_again(monkeypatch, decision):
+    monkeypatch.setattr(tool_approval, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    agent, llm, calls = link_agent(
+        monkeypatch, *SEARCH_BOTH, tool_call("web_fetch", {"url": LINKED_PAGE}), tool_call("web_fetch", {"url": LINKED_PAGE + "/2"}),
+    )
+    events = await run_with_decision(agent, decision)
+    assert [e["event"] for e in events].count("approval_required") == 1
+    assert calls == []
+    assert str(llm.chat_messages[-1]).count(prompts.WEB_LINK_NOT_APPROVED) == 2
+@pytest.mark.anyio
+async def test_links_outside_the_allowed_domains_fail_without_asking(monkeypatch):
+    agent, _, _ = link_agent(monkeypatch, *SEARCH_BOTH, tool_call("web_fetch", {"url": LINKED_PAGE}))
+    monkeypatch.setattr(settings, "WEB_FETCH_ALLOWED_DOMAINS", "gov.tw")
+    events = await run_with_decision(agent, True)
+    assert not any(e["event"] == "approval_required" for e in events)
+@pytest.mark.anyio
+async def test_links_from_page_text_stay_closed_when_nobody_can_approve(monkeypatch):
+    agent, _, calls = link_agent(monkeypatch, *SEARCH_BOTH, tool_call("web_fetch", {"url": LINKED_PAGE}))
+    events = await collect(research(agent, "幫我查"))
+    assert calls == []
+    assert not any(e["event"] == "approval_required" for e in events)
+@pytest.mark.anyio
+async def test_urls_typed_earlier_are_told_apart_from_earlier_attachments(monkeypatch):
+    history = [
+        {"role": "user", "content": f"附件內容 {LINKED_PAGE}\n問題 https://typed.example/a", "typed": "問題 https://typed.example/a"},
+        {"role": "assistant", "content": "好的 [1]"},
+    ]
+    agent, llm, calls = link_agent(
+        monkeypatch, tool_call("web_fetch", {"url": "https://typed.example/a"}), tool_call("web_fetch", {"url": LINKED_PAGE}),
+    )
+    events = []
+    async for event in research(agent, "再讀一次", approval_user_id=5, conversation_history=history):
+        events.append(event)
+        if event["event"] == "approval_required":
+            assert approval_broker.resolve(event["data"]["approval_id"], 5, False, False)
+    assert calls == [("web_fetch", "https://typed.example/a")]
+    assert [e["data"]["arguments"]["url"] for e in events if e["event"] == "approval_required"] == [LINKED_PAGE]
+    assert llm.chat_messages[0][1:3] == [
+        {"role": "user", "content": history[0]["content"]},
+        {"role": "assistant", "content": "好的 "},
+    ]
 @pytest.mark.anyio
 async def test_disconnect_while_waiting_discards_the_approval(monkeypatch):
     agent, executed = approval_agent(monkeypatch)
@@ -227,15 +309,40 @@ async def test_remembered_approval_covers_the_rest_of_the_question(monkeypatch):
 def test_file_deletion_is_never_remembered():
     session = ResearchSession([])
     session.preapprove("delete_conversation_file", {"file_id": 1})
-    session.preapprove("run_skill_script", {"skill": "report"})
-    assert not session.is_preapproved("delete_conversation_file", {"file_id": 2})
-    assert session.is_preapproved("run_skill_script", {"skill": "report"})
-    assert not session.is_preapproved("run_skill_script", {"skill": "other"})
-@pytest.mark.parametrize("tool", ["read_mcp_resource", "get_mcp_prompt"])
-def test_remembered_mcp_catalog_approval_stays_with_its_server(tool):
+    assert not session.is_remembered("delete_conversation_file", {"file_id": 1})
+def test_a_remembered_skill_script_covers_only_the_script_on_the_card():
     session = ResearchSession([])
-    session.preapprove(tool, {"server": "wiki", "uri": "wiki://a"})
-    assert session.is_preapproved(tool, {"server": "wiki", "uri": "wiki://b"})
-    assert not session.is_preapproved(tool, {"server": "billing", "uri": "billing://a"})
+    session.preapprove("run_skill_script", {"skill": "report", "path": "scripts/a.py"})
+    assert session.is_remembered("run_skill_script", {"skill": "report", "path": "scripts/a.py", "args": ["x"]})
+    assert not session.is_remembered("run_skill_script", {"skill": "report", "path": "scripts/b.py"})
+    assert not session.is_remembered("run_skill_script", {"skill": "other", "path": "scripts/a.py"})
+@pytest.mark.parametrize("tool, field", [("read_mcp_resource", "uri"), ("get_mcp_prompt", "name")])
+def test_a_remembered_mcp_catalog_approval_covers_only_the_item_on_the_card(tool, field):
+    session = ResearchSession([])
+    session.preapprove(tool, {"server": "wiki", field: "a"})
+    assert session.is_remembered(tool, {"server": "wiki", field: "a"})
+    assert not session.is_remembered(tool, {"server": "wiki", field: "b"})
+    assert not session.is_remembered(tool, {"server": "billing", field: "a"})
     session.preapprove("mcp_wiki_search", {"query": "x"})
-    assert session.is_preapproved("mcp_wiki_search", {"query": "y"})
+    assert session.is_remembered("mcp_wiki_search", {"query": "y"})
+@pytest.mark.anyio
+async def test_a_call_that_runs_on_a_remembered_approval_is_logged(monkeypatch):
+    agent, executed = approval_agent(monkeypatch)
+    ScriptedLLM([
+        tool_call("create_order", {"item": "A", "token": "sk-secret"}, "c1"),
+        tool_call("create_order", {"item": "B", "token": "sk-secret"}, "c2"),
+        answer("完成"),
+    ]).install(monkeypatch)
+    logged = []
+    monkeypatch.setattr(agent_module, "log_security_event", lambda event, **details: logged.append((event, details)))
+    async for event in research(agent, "下兩張單", approval_user_id=5, conversation_id=9):
+        if event["event"] == "approval_required":
+            assert approval_broker.resolve(event["data"]["approval_id"], 5, True, True)
+    assert len(executed) == 2
+    assert [event for event, _ in logged] == ["TOOL_APPROVAL_RESOLVED", "TOOL_APPROVAL_SKIPPED"]
+    skipped = logged[1][1]
+    assert skipped["user_id"] == 5
+    assert skipped["details"] == {
+        "conversation_id": 9, "tool": "create_order", "kind": "custom_api", "target": "POST api.example.com", "item": "建立訂單",
+        "waived_by": "remembered",
+    }

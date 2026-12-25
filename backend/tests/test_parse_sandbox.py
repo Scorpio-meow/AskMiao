@@ -3,7 +3,9 @@ import os
 import pickle
 import shutil
 import socket
+import struct
 import subprocess
+import sys
 import time
 import zipfile
 from collections import deque
@@ -11,9 +13,11 @@ from dataclasses import replace
 from PIL import Image
 import pymupdf
 import pytest
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.landlock import landlock_version
 from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, CHAT_ATTACHMENT_EXTRACTION_LIMITS, MIB
+from app.core.seccomp import ALLOW, IO_URING_SETUP, REFUSE, SYSTEMS, X32_CALLS, no_network_program
+from app.core.request_context import begin_request, bind_request_user, end_request
 from app.services import document_processor, file_builders, file_preview, parse_sandbox
 from app.services.conversation_files import ConversationFileError
 from app.services.document_processor import DocumentLimitExceeded, DocumentProcessor, DocumentRejected
@@ -22,6 +26,10 @@ LIMITS = CHAT_ATTACHMENT_EXTRACTION_LIMITS
 @pytest.fixture(autouse=True)
 def isolated_parsing(inline_parsing, monkeypatch):
     monkeypatch.setattr(parse_sandbox, "inline", False)
+    token = begin_request("parse-test")
+    bind_request_user(1)
+    yield
+    end_request(token)
 def saved(tmp_path, name, data):
     path = tmp_path / name
     path.write_bytes(data)
@@ -37,13 +45,25 @@ def large_pdf():
         page.insert_text((50, 72), "seed")
         document.update_stream(page.get_contents()[0], b"BT /helv 1 Tf (" + b"A" * 20_000_000 + b") Tj ET")
         return document.tobytes(deflate=True)
-def test_work_runs_in_another_process_that_is_reused():
+def test_work_runs_in_another_process_that_only_the_same_user_reuses():
     first = run_isolated(os.getpid, LIMITS)
     assert first != os.getpid()
     assert run_isolated(os.getpid, LIMITS) == first
+    bind_request_user(2)
+    second = run_isolated(os.getpid, LIMITS)
+    assert second not in (os.getpid(), first)
+    bind_request_user(1)
+    assert run_isolated(os.getpid, LIMITS) == first
 def test_the_worker_does_not_receive_the_servers_secrets(monkeypatch):
     monkeypatch.setenv("SOME_SERVICE_TOKEN", "server-only-value")
-    assert "SOME_SERVICE_TOKEN" not in parse_sandbox.worker_environment("work")
+    monkeypatch.setenv("EMAIL_ENABLED", "true")
+    smtp_settings = {name: "" for name in Settings.model_fields if name.startswith("SMTP_")}
+    for name in smtp_settings:
+        monkeypatch.setenv(name, "server-only-value")
+    environment = parse_sandbox.worker_environment("work")
+    assert "SOME_SERVICE_TOKEN" not in environment
+    assert "SMTP_PASSWORD" in smtp_settings and environment.items() >= {**smtp_settings, "EMAIL_ENABLED": "false"}.items()
+    assert run_isolated(eval, LIMITS, "__import__('app.core.config').core.config.settings.SMTP_PASSWORD") is None
     for name in ("DATABASE_URL", "TOOL_SECRETS_KEY"):
         assert run_isolated(eval, LIMITS, f"__import__('app.core.config').core.config.settings.{name}") != getattr(settings, name)
     assert run_isolated(eval, LIMITS, "__import__('app.core.config').core.config.settings.UPLOAD_DIR") == settings.UPLOAD_DIR
@@ -131,9 +151,31 @@ def test_the_worker_cannot_reach_the_servers_files_processes_or_network(tmp_path
     for function, *args in attempts:
         with pytest.raises(PermissionError):
             run_isolated(function, LIMITS, *args)
-    if landlock_version() >= 4:
-        with socket.create_server(("127.0.0.1", 0)) as server, pytest.raises(PermissionError):
-            run_isolated(socket.create_connection, LIMITS, server.getsockname())
+@pytest.mark.skipif(sys.platform != "linux", reason="系統呼叫限制只在 Linux 有效")
+@pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6, socket.AF_UNIX] if sys.platform == "linux" else [None])
+def test_the_worker_cannot_open_any_socket(family):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        with pytest.raises(PermissionError):
+            run_isolated(socket.socket, LIMITS, family, kind)
+def answer(program, number, architecture):
+    data = struct.pack("=iI", number, architecture)
+    position = value = 0
+    while True:
+        code, if_true, if_false, operand = struct.unpack_from("=HBBI", program, position * 8)
+        if code == 0x06:
+            return operand
+        if code == 0x20:
+            value = struct.unpack_from("=I", data, operand)[0]
+        position += 1 + (0 if code == 0x20 else if_true if (value == operand if code == 0x15 else value >= operand) else if_false)
+@pytest.mark.parametrize("name", SYSTEMS)
+def test_only_calls_that_open_connections_are_refused(name):
+    architecture, socket_call = SYSTEMS[name]["architecture"], SYSTEMS[name]["socket"]
+    program = no_network_program(architecture, socket_call)
+    refused = {number for number in range(600) if answer(program, number, architecture) == REFUSE}
+    assert refused == {socket_call, IO_URING_SETUP}
+    assert answer(program, 0, architecture) == ALLOW
+    assert answer(program, X32_CALLS + socket_call, architecture) == REFUSE
+    assert answer(program, 0, 0x40000003) == REFUSE
 def test_documents_are_parsed_outside_the_server_process(tmp_path):
     word = file_builders.build_file(".docx", {"content": "# 出差規定\n\n住宿上限 5,500 元"})
     assert DocumentProcessor.extract_document(saved(tmp_path, "a.docx", word), "", ADMIN_UPLOAD_EXTRACTION_LIMITS, None).text == "# 出差規定\n住宿上限 5,500 元"

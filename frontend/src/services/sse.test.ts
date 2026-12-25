@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSseParser, SseMessage } from './sse';
+import { createSseParser, parseSseData, SseMessage } from './sse';
 const collect = (chunks: string[]) => {
   const messages: SseMessage[] = [];
   const parser = createSseParser((message) => messages.push(message));
@@ -49,5 +49,24 @@ describe('createSseParser', () => {
   });
   it('串流在事件中途結束時不派送不完整的事件', () => {
     expect(collect(['event: done\ndata: {"partial"'])).toEqual([]);
+  });
+});
+describe('parseSseData', () => {
+  it('超出安全範圍的整數保留原本的數字', () => {
+    expect(parseSseData('{"id":9007199254740993,"list":[-12345678901234567890, 1]}')).toEqual({
+      id: '9007199254740993',
+      list: ['-12345678901234567890', 1],
+    });
+    expect(parseSseData(`{"id":1${'0'.repeat(400)}}`)).toEqual({ id: `1${'0'.repeat(400)}` });
+  });
+  it('字串與其他數字的解析結果和 JSON.parse 相同', () => {
+    for (const value of [
+      { text: '編號 9007199254740993 與 "9007199254740993" 和 \\' },
+      { '9007199254740993': 9007199254740991, score: 0.12345678901234567, big: 1e22, small: 1.5e-7, zero: 0 },
+      [null, true, '', 1234567890123456],
+    ]) {
+      const data = JSON.stringify(value);
+      expect(parseSseData(data)).toEqual(JSON.parse(data));
+    }
   });
 });

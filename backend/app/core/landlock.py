@@ -17,7 +17,7 @@ ALL_SCOPES = 0b11
 def _handled_file_access(version: int) -> int:
     count = 13 if version < 2 else 14 if version < 3 else 15 if version < 5 else 16
     return (1 << count) - 1
-def _checked(result: int) -> int:
+def checked(result: int) -> int:
     if result < 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
@@ -34,7 +34,7 @@ def restrict_this_process(readable: Iterable[str], writable: Iterable[str]) -> b
     libc = ctypes.CDLL(None, use_errno=True)
     handled = _handled_file_access(version)
     attributes = struct.pack("=QQQ", handled, ALL_TCP if version >= 4 else 0, ALL_SCOPES if version >= 6 else 0)
-    ruleset = _checked(libc.syscall(CREATE_RULESET, attributes, ctypes.c_size_t(len(attributes)), ctypes.c_uint32(0)))
+    ruleset = checked(libc.syscall(CREATE_RULESET, attributes, ctypes.c_size_t(len(attributes)), ctypes.c_uint32(0)))
     try:
         for paths, access in ((readable, READ), (writable, READ_WRITE)):
             for path in paths:
@@ -44,11 +44,11 @@ def restrict_this_process(readable: Iterable[str], writable: Iterable[str]) -> b
                 directory = os.open(path, os.O_PATH | os.O_CLOEXEC)
                 try:
                     rule = struct.pack("=Qi", allowed, directory)
-                    _checked(libc.syscall(ADD_RULE, ruleset, RULE_PATH_BENEATH, rule, ctypes.c_uint32(0)))
+                    checked(libc.syscall(ADD_RULE, ruleset, RULE_PATH_BENEATH, rule, ctypes.c_uint32(0)))
                 finally:
                     os.close(directory)
-        _checked(libc.prctl(PR_SET_NO_NEW_PRIVS, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)))
-        _checked(libc.syscall(RESTRICT_SELF, ruleset, ctypes.c_uint32(0)))
+        checked(libc.prctl(PR_SET_NO_NEW_PRIVS, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)))
+        checked(libc.syscall(RESTRICT_SELF, ruleset, ctypes.c_uint32(0)))
     finally:
         os.close(ruleset)
     return True

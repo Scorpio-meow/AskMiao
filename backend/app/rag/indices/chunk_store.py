@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Callable, Dict, List, Set
+from typing import Callable, Dict, Iterable, List, Set
 from sqlalchemy.orm import Session
 from ..types import Document
 logger = logging.getLogger(__name__)
@@ -36,12 +36,10 @@ class ChunkStore:
         for chunk, chunk_id in zip(chunks, ids):
             chunk.metadata["chunk_id"] = chunk_id
         return ids
-    def existing_document_ids(self, document_ids: List[int]) -> Set[int]:
+    @staticmethod
+    def existing_document_ids(session: Session, document_ids: Iterable[int]) -> Set[int]:
         from app.models import Document as DbDocument
-        if not document_ids:
-            return set()
-        with self.session_factory() as session:
-            rows = session.query(DbDocument.id).filter(DbDocument.id.in_(set(document_ids))).all()
+        rows = session.query(DbDocument.id).filter(DbDocument.id.in_(set(document_ids))).all()
         return {row.id for row in rows}
     def delete_by_document(self, document_id: int) -> None:
         from app.models import RagChunk

@@ -50,7 +50,7 @@
 
 ### 範圍內
 
-本版本庫的程式碼與設定，包括 `backend/`、`frontend/`、`site/` 介紹頁、`backend/docker-compose.yml` 與 `deploy/` 的部署設定（Dockerfile、`docker-compose.yml`、`nginx.conf`、`gen-env.sh`）。
+本版本庫的程式碼與設定，包括 `backend/`、`frontend/`、`site/` 介紹頁、`backend/docker-compose.yml` 與 `deploy/` 的部署設定（Dockerfile、`docker-compose.yml`、`nginx.conf`、`nginx-front-proxy.sh`、`gen-env.sh`）。
 
 ### 不在範圍內
 

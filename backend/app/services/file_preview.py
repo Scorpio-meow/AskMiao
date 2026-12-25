@@ -1,11 +1,12 @@
 import codecs
 import csv
 import io
+import json
 import re
 import threading
 from collections import OrderedDict
 from datetime import date, datetime, time
-from typing import Any, Callable, Dict, Hashable, Iterator, List, Optional
+from typing import Any, Callable, Dict, Hashable, Iterable, Iterator, List, Optional
 import pymupdf
 from docx import Document as WordDocument
 from docx.table import Table
@@ -16,16 +17,20 @@ from pptx.shapes.picture import Picture
 from app.core.limits import (
     CHAT_ATTACHMENT_EXTRACTION_LIMITS,
     FILE_CHECK_ITEMS,
+    FILE_PREVIEW_CELLS,
     FILE_PREVIEW_ITEMS,
     FILE_PREVIEW_PAGE_DPI,
     FILE_PREVIEW_PAGE_MAX_PIXELS,
     FILE_PREVIEW_PDF_CACHE_ENTRIES,
     FILE_PREVIEW_SHEET_COLUMNS,
     FILE_PREVIEW_SHEET_ROWS,
+    FILE_PREVIEW_SHEETS,
     FILE_PREVIEW_TEXT_CHARS,
+    FILE_PREVIEW_TOTAL_CHARS,
     ExtractionLimits,
 )
 from app.services.conversation_files import ConversationFileError, extension_of
+from app.services.document_processor import DocxTableTexts
 from app.services.file_builders import decode_text, run_file_job, with_checked_file
 from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
 HTML_EXTENSIONS = (".html", ".htm")
@@ -106,15 +111,30 @@ def _cell_text(value: Any) -> str:
     if isinstance(value, (datetime, date, time)):
         return value.isoformat(sep=" ") if isinstance(value, datetime) else value.isoformat()
     return str(value)
-def _table_rows(rows: Iterator[List[str]]) -> Dict[str, Any]:
+class _Room:
+    def __init__(self, cells: int, chars: int):
+        self.cells = cells
+        self.chars = chars
+    def take(self, texts: List[str]) -> bool:
+        cells, chars = self.cells - len(texts), self.chars - sum(map(len, texts))
+        if cells < 0 or chars < 0:
+            return False
+        self.cells, self.chars = cells, chars
+        return True
+    def share(self, parts: int) -> "_Room":
+        return _Room(self.cells // parts, self.chars // parts)
+def _full_room() -> _Room:
+    return _Room(FILE_PREVIEW_CELLS, FILE_PREVIEW_TOTAL_CHARS)
+def _table_rows(rows: Iterable[List[str]], room: _Room) -> Dict[str, Any]:
     kept: List[List[str]] = []
     truncated = False
     for row in rows:
-        if len(kept) == FILE_PREVIEW_SHEET_ROWS:
+        shown = row[:FILE_PREVIEW_SHEET_COLUMNS]
+        if len(kept) == FILE_PREVIEW_SHEET_ROWS or not room.take(shown):
             truncated = True
             break
         truncated = truncated or len(row) > FILE_PREVIEW_SHEET_COLUMNS
-        kept.append(row[:FILE_PREVIEW_SHEET_COLUMNS])
+        kept.append(shown)
     return {"rows": kept, "truncated": truncated}
 def _trimmed(rows: List[List[str]]) -> List[List[str]]:
     while rows and not any(rows[-1]):
@@ -154,36 +174,48 @@ def _paragraph_block(paragraph) -> Optional[Dict[str, Any]]:
 def _docx_document(path: str) -> Dict[str, Any]:
     blocks: List[Dict[str, Any]] = []
     truncated = False
+    room = _full_room()
+    table_texts = DocxTableTexts()
     for item in WordDocument(path).iter_inner_content():
         if len(blocks) == FILE_PREVIEW_ITEMS:
             truncated = True
             break
         if isinstance(item, Table):
-            blocks.append({"type": "table", **_table_rows([cell.text for cell in row.cells] for row in item.rows)})
+            blocks.append({"type": "table", **_table_rows(table_texts.rows(item), room)})
             continue
         block = _paragraph_block(item)
-        if block is not None:
-            blocks.append(block)
+        if block is None:
+            continue
+        if not room.take([run["text"] for run in block["runs"]]):
+            truncated = True
+            break
+        blocks.append(block)
     return {"type": "document", "blocks": blocks, "truncated": truncated}
 def _xlsx_sheets(path: str) -> Dict[str, Any]:
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         sheets = []
-        for worksheet in workbook.worksheets:
+        worksheets = workbook.worksheets
+        room = _full_room()
+        for position, worksheet in enumerate(worksheets[:FILE_PREVIEW_SHEETS]):
             rows = worksheet.iter_rows(max_row=FILE_PREVIEW_SHEET_ROWS + 1, max_col=FILE_PREVIEW_SHEET_COLUMNS + 1, values_only=True)
-            sheets.append({"name": worksheet.title, **_table_rows(_trimmed([[_cell_text(value) for value in row] for row in rows]))})
-        return {"type": "sheets", "sheets": sheets}
+            allowed = room.share(min(2, min(len(worksheets), FILE_PREVIEW_SHEETS) - position))
+            sheet = _table_rows(_trimmed([[_cell_text(value) for value in row] for row in rows]), allowed)
+            for row in sheet["rows"]:
+                room.take(row)
+            sheets.append({"name": worksheet.title, **sheet})
+        return {"type": "sheets", "sheets": sheets, "truncated": len(worksheets) > FILE_PREVIEW_SHEETS}
     finally:
         workbook.close()
 def _csv_sheets(filename: str, text: str) -> Dict[str, Any]:
-    return {"type": "sheets", "sheets": [{"name": filename, **_table_rows(csv.reader(io.StringIO(text)))}]}
+    return {"type": "sheets", "sheets": [{"name": filename, **_table_rows(csv.reader(io.StringIO(text)), _full_room())}], "truncated": False}
 def _shapes(shapes) -> Iterator[Any]:
     for shape in shapes:
         if getattr(shape, "shapes", None) is not None:
             yield from _shapes(shape.shapes)
         else:
             yield shape
-def _slide_items(slide, title_id: Optional[int]) -> Dict[str, Any]:
+def _slide_items(slide, title_id: Optional[int], room: _Room) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
     images = 0
     for shape in _shapes(slide.shapes):
@@ -197,21 +229,26 @@ def _slide_items(slide, title_id: Optional[int]) -> Dict[str, Any]:
                 if text:
                     items.append({"type": "text", "level": paragraph.level, "text": text})
         if getattr(shape, "has_table", False) and shape.has_table:
-            items.append({"type": "table", **_table_rows([cell.text for cell in row.cells] for row in shape.table.rows)})
+            items.append({"type": "table", **_table_rows(([cell.text for cell in row.cells] for row in shape.table.rows), room)})
     return {"items": items, "images": images}
 def _pptx_slides(path: str) -> Dict[str, Any]:
     slides: List[Dict[str, Any]] = []
     total = 0
     truncated = False
+    room = _full_room()
     for number, slide in enumerate(Presentation(path).slides, start=1):
         if total >= FILE_PREVIEW_ITEMS:
             truncated = True
             break
         title = slide.shapes.title
-        content = _slide_items(slide, title.shape_id if title is not None else None)
+        title_text = title.text.strip() if title is not None else ""
+        content = _slide_items(slide, title.shape_id if title is not None else None, room)
         total += len(content["items"]) + 1
         notes = slide.notes_slide.notes_text_frame.text.strip() if slide.has_notes_slide else ""
-        slides.append({"number": number, "title": title.text.strip() if title is not None else "", "notes": notes, **content})
+        if not room.take([title_text, notes, *(item["text"] for item in content["items"] if item["type"] == "text")]):
+            truncated = True
+            break
+        slides.append({"number": number, "title": title_text, "notes": notes, **content})
     return {"type": "slides", "slides": slides, "truncated": truncated}
 def _preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: bool) -> Dict[str, Any]:
     extension = extension_of(filename)
@@ -234,6 +271,8 @@ def _preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: b
     if extension in MARKDOWN_EXTENSIONS:
         return {"type": "markdown", **_clip(text)}
     return text_preview(text)
+def preview_json(filename: str, data: bytes, limits: ExtractionLimits, allow_html: bool) -> bytes:
+    return json.dumps(build_preview(filename, data, limits, allow_html), ensure_ascii=False).encode("utf-8")
 def build_preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: bool) -> Dict[str, Any]:
     try:
         return run_file_job(_preview, limits, filename, data, limits, allow_html)

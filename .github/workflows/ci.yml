@@ -42,6 +42,7 @@ jobs:
       BLOCK_WEB_TOOLS_AFTER_KB: "true"
       DOMAIN_PROFILE_PATH: config/domain_profile.json
       ALLOW_REGISTRATION: "false"
+      EMAIL_ENABLED: "false"
       LOGIN_MAX_FAILURES_PER_ACCOUNT: "5"
       LOGIN_MAX_FAILURES_PER_ADDRESS: "20"
       LOGIN_FAILURE_WINDOW_SECONDS: "900"
@@ -162,6 +163,7 @@ jobs:
           WEB_PORT: "8080"
           NETWORK_SUBNET: 172.31.240.0/24
           WEB_CONTAINER_IP: 172.31.240.10
+          FRONT_PROXY_IP: 172.31.240.1
           BACKEND_MEMORY_LIMIT: 6g
         run: |
           bash gen-env.sh
@@ -169,6 +171,13 @@ jobs:
 
       - name: Check the containers
         run: bash .github/scripts/check_containers.sh
+
+      - name: Check the containers without a front proxy
+        env:
+          FRONT_PROXY_IP: ""
+        run: |
+          docker compose --project-directory deploy up --detach --no-build --wait web
+          bash .github/scripts/check_containers.sh
 
       - name: Show container logs
         if: failure()

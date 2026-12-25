@@ -1,9 +1,12 @@
 import os
+import re
 import threading
+import time
 from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from app.rag.dates import date_alternation, date_pattern, forms_for, query_dates
 from app.rag.retrievers import hybrid as hybrid_module
 from app.rag.retrievers.hybrid import HybridRetriever, reciprocal_rank_fusion
 from app.rag.tools import ResearchToolRegistry
@@ -39,6 +42,8 @@ class RankedVectorStore:
 class RankedBM25:
     def __init__(self, bm25_ranking):
         self.bm25_ranking = bm25_ranking
+    def query_terms(self, query):
+        return query
     def search(self, query, chunks, top_k, chunk_ids=None):
         ranking = [doc for doc in self.bm25_ranking if chunk_ids is None or doc.metadata["chunk_id"] in chunk_ids]
         return [(doc, 10.0 / rank) for rank, doc in enumerate(ranking[:top_k], start=1)]
@@ -300,6 +305,35 @@ def test_date_only_matches_are_reranked_and_filtered_instead_of_pinned(monkeypat
     assert not results[0].pinned
 def test_email_in_query_is_not_taken_for_an_account_handle():
     contact = chunk(1, "IT 服務台信箱 helpdesk@example.com")
-    assert hybrid_module.find_exact_matches("可以寄信到 a.b@example.com 嗎", [contact]) == []
+    assert hybrid_module.exact_matcher("可以寄信到 a.b@example.com 嗎")([contact]) == []
     post = chunk(2, "作者: @example_user\n內容: 週末活動心得")
-    assert hybrid_module.find_exact_matches("@example_user 發了什麼", [post]) == [(post, hybrid_module.USER_MATCH_SCORE)]
+    assert hybrid_module.exact_matcher("@example_user 發了什麼")([post]) == [(post, hybrid_module.USER_MATCH_SCORE)]
+def test_a_query_looks_for_a_limited_number_of_dates():
+    days = [(2026, month, day) for month in range(1, 5) for day in range(1, 29)]
+    written = [f"{y}-{m:02d}-{d:02d}" for y, m, d in days]
+    assert query_dates(" ".join(written)) == days[:31]
+    assert query_dates(" ".join(written[:5] * 40)) == days[:5]
+    assert query_dates("民國115年3月5日 2026年3月6日 2026/3/7 2026-03-05") == [(2026, 3, 7), (2026, 3, 5), (2026, 3, 6)]
+def test_date_search_finds_the_same_texts_as_trying_every_form():
+    wanted = [(2026, 3, 5), (2026, 11, 12), (1999, 1, 1), (2025, 3, None)]
+    texts = [
+        prefix + form + suffix
+        for value in wanted + [(2026, 3, 15), (2026, 1, 1), (2025, 30, None)] for form in forms_for([value])
+        for prefix in ("", "公告日期：", "1", "1/", "9-", "/", "v") for suffix in ("", " 公告", "0", "/1", "-2", "日", "年")
+    ] + ["", "2026", "2026-3-05", "２０２６-03-05", "1/2/115/3/5", "115年 3月5日", "金額 2026,3,5"]
+    for values in [wanted, *([value] for value in wanted)]:
+        plain = re.compile(date_alternation(forms_for(values)))
+        found = [getattr(date_pattern(forms_for(values)).search(text), "group", lambda: None)() for text in texts]
+        assert found == [getattr(plain.search(text), "group", lambda: None)() for text in texts]
+        assert any(found) and not all(found)
+def test_text_without_dates_is_not_compared_with_every_date():
+    forms = forms_for([(2026, 1, day) for day in range(1, 32)])
+    text = "特休依年資計算，第 38 條規定滿 1 年給 7 日。" * 800
+    def fastest(pattern):
+        durations = []
+        for _ in range(3):
+            started = time.perf_counter()
+            assert pattern.search(text) is None
+            durations.append(time.perf_counter() - started)
+        return min(durations)
+    assert fastest(date_pattern(forms)) * 3 < fastest(re.compile(date_alternation(forms)))

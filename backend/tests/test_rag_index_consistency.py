@@ -63,7 +63,9 @@ class FakeSession:
     def query(self, model):
         return FakeQuery(self.result)
     def get(self, model, key):
-        return None
+        return next((item for item in self.result if item.id == key), None)
+    def rollback(self):
+        pass
     def add(self, obj):
         pass
     def delete(self, obj):
@@ -128,7 +130,7 @@ def db_chunk_ids(session_factory):
         return {row.id for row in session.query(RagChunk).all()}
 def bm25_sources(rag, query):
     with rag.vector_store.lock:
-        return [doc.metadata["source"] for doc, _ in rag.bm25_store.search(query, rag.vector_store.chunks, rag.top_k)]
+        return [doc.metadata["source"] for doc, _ in rag.bm25_store.search(rag.bm25_store.query_terms(query), rag.vector_store.chunks, rag.top_k)]
 def assert_indices_match_database(rag, session_factory):
     expected = db_chunk_ids(session_factory)
     assert rag.vector_store.ids() == expected
@@ -136,16 +138,12 @@ def assert_indices_match_database(rag, session_factory):
     assert sorted(int(chunk_id) for chunk_id in rag.bm25_store.indexed_ids()) == sorted(expected)
 @pytest.mark.asyncio
 async def test_delete_document_endpoint_removes_chunks_without_reembedding(rag, session_factory, monkeypatch):
-    add_indexed_document(rag, session_factory, 1, "overtime.txt", OVERTIME)
+    add_indexed_document(rag, session_factory, 1, "rag_test_missing_overtime.txt", OVERTIME)
     add_indexed_document(rag, session_factory, 2, "leave.txt", LEAVE)
     monkeypatch.setattr(document_removal, "get_rag_system", lambda: rag)
     encoded_before = rag.vector_store.local_embeddings.encoded_texts
-    await documents_api.delete_document(
-        1,
-        request=None,
-        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt", uploaded_by=None)),
-        current_user={"user_id": 1, "username": "admin"},
-    )
+    with session_factory() as db:
+        await documents_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
     assert rag.vector_store.local_embeddings.encoded_texts == encoded_before
     assert [doc.metadata["document_id"] for doc in rag.documents] == [2]
     assert bm25_sources(rag, "seniority") == ["leave.txt"]
@@ -153,15 +151,11 @@ async def test_delete_document_endpoint_removes_chunks_without_reembedding(rag, 
     assert_indices_match_database(rag, session_factory)
 @pytest.mark.asyncio
 async def test_admin_delete_document_endpoint_also_removes_chunks(rag, session_factory, monkeypatch):
-    add_indexed_document(rag, session_factory, 1, "overtime.txt", OVERTIME)
+    add_indexed_document(rag, session_factory, 1, "rag_test_missing_overtime.txt", OVERTIME)
     add_indexed_document(rag, session_factory, 2, "leave.txt", LEAVE)
     monkeypatch.setattr(document_removal, "get_rag_system", lambda: rag)
-    await admin_api.delete_document(
-        1,
-        request=None,
-        db=FakeSession(SimpleNamespace(id=1, filename="rag_test_missing_overtime.txt", uploaded_by=None)),
-        current_user={"user_id": 1, "username": "admin"},
-    )
+    with session_factory() as db:
+        await admin_api.delete_document(1, request=None, db=db, current_user={"user_id": 1, "username": "admin"})
     assert bm25_sources(rag, "approval") == []
     assert_indices_match_database(rag, session_factory)
 @pytest.mark.asyncio
@@ -322,7 +316,7 @@ def test_target_document_ranked_below_top_k_is_still_found(index_dir, session_fa
     overtime_id = next(cid for cid, doc in rag.vector_store.chunks.items() if doc.metadata["source"] == "overtime1.txt")
     assert "parking.txt" not in {r.document.metadata["source"] for r in rag.smart_search(OVERTIME)}
     assert [r.document.metadata["source"] for r in rag.smart_search(OVERTIME, target_document="parking.txt")] == ["parking.txt"]
-    assert [doc.metadata["source"] for doc, _ in rag.bm25_store.search(OVERTIME, rag.vector_store.chunks, 2, chunk_ids=[parking_id])] == ["parking.txt"]
+    assert [doc.metadata["source"] for doc, _ in rag.bm25_store.search(rag.bm25_store.query_terms(OVERTIME), rag.vector_store.chunks, 2, chunk_ids=[parking_id])] == ["parking.txt"]
     query_embedding = rag.vector_store.embed_query(OVERTIME)
     for use_gpu_search in (False, True):
         monkeypatch.setattr(rag.vector_store, "use_faiss_gpu", use_gpu_search)

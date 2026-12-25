@@ -88,7 +88,7 @@ export default function SkillRow({
               <div className={styles.settingText}>
                 <span className={styles.settingTitle}>技能列出的工具免核准</span>
                 <p className={styles.settingDescription}>
-                  開啟後，AI 在一次提問中載入這個技能，就能直接使用它在 allowed-tools 列出的工具，不再詢問提問者，包括會寫入資料的外部工具。只對信任的技能開啟。
+                  開啟後，AI 在一次提問中載入這個技能，就能直接使用它在 allowed-tools 列出的工具，不再詢問提問者，包括會寫入資料的外部工具；刪除對話檔案，以及讀過內部資料後開啟內文中的網址，仍會詢問。只對信任的技能開啟。
                 </p>
                 <p className={styles.settingDescription}>列出的工具：{skill.allowed_tools}</p>
               </div>

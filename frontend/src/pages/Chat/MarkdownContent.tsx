@@ -1,7 +1,7 @@
-import React, { createContext, memo, useContext, useState } from 'react';
+import React, { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { Components } from 'react-markdown';
-import remarkGfmSafe from './remarkGfmSafe';
-import remarkCitations from './remarkCitations';
+import { parseInBackground } from './markdownBackground';
+import { isQuickToParse, parseMarkdown, type MarkdownNode } from './markdownTree';
 import { SourcePopover } from './SourceBadges';
 import type { SourceDetail } from './types';
 import styles from './MarkdownContent.module.css';
@@ -11,7 +11,7 @@ const POST_TIME_PREFIX_REGEX = /^(上午|下午|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2
 const POST_AUTHOR_PREFIX_REGEX = /^(?:(\d+)[\.:\s]+)?(@?[\w\.-]+)/;
 const POST_LINK_PREFIX_REGEX = /^(連結|來源)[：:]\s*/;
 const POST_CONTENT_PREFIX_REGEX = /^(內容)[：:]\s*/;
-const REMARK_PLUGINS = [remarkGfmSafe, remarkCitations];
+export const MarkdownResizeContext = createContext<() => void>(() => undefined);
 const CitationContext = createContext<SourceDetail[] | undefined>(undefined);
 const isSocialUrl = (href?: string): boolean => {
   if (!href) return false;
@@ -32,6 +32,16 @@ const parseExternalLink = (href?: string): URL | null => {
     return null;
   }
 };
+const showsHost = (text: string, host: string): boolean => {
+  const shown = text.trim().toLowerCase().replace(/^https?:\/\//, '');
+  return shown === host || (shown.startsWith(host) && '/?#'.includes(shown[host.length]));
+};
+const ExternalLinkNotice: React.FC<{ host: string; text: string }> = ({ host, text }) => (
+  <>
+    {!showsHost(text, host) && <bdi dir="ltr" className={styles.linkHost}>（{host}）</bdi>}
+    <span className="sr-only">（在新分頁開啟 {host}）</span>
+  </>
+);
 function parsePipeDelimitedPost(children: React.ReactNode): React.ReactNode | null {
   const childArray = React.Children.toArray(children);
   let fullText = '';
@@ -157,6 +167,7 @@ const MARKDOWN_COMPONENTS: Components = {
       <a
         {...props}
         href={href}
+        dir="ltr"
         target={external ? '_blank' : undefined}
         rel={external ? 'noopener noreferrer' : undefined}
         className={isPill ? styles.postLinkBadge : styles.markdownLink}
@@ -166,26 +177,27 @@ const MARKDOWN_COMPONENTS: Components = {
         {external && !text.includes('↗') && (
           <span className={styles.externalIcon} aria-hidden="true">↗</span>
         )}
-        {external && <span className="sr-only">（在新分頁開啟 {external.host}）</span>}
+        {external && <ExternalLinkNotice host={external.host} text={text} />}
       </a>
     );
   },
   img: ({ node, src, alt }) => {
     const label = `圖片：${alt || src || '（無說明）'}`;
-    const isExternal = typeof src === 'string' && /^https?:\/\//i.test(src);
-    if (!isExternal) return <span>{label}</span>;
+    const external = typeof src === 'string' && /^https?:\/\//i.test(src) ? parseExternalLink(src) : null;
+    if (!external) return <span>{label}</span>;
     return (
       <a
+        dir="ltr"
         href={src}
         target="_blank"
         rel="noopener noreferrer nofollow"
         referrerPolicy="no-referrer"
         className={styles.markdownLink}
-        title={`在新分頁開啟 ${src}`}
+        title={`在新分頁開啟 ${external.href}`}
       >
         {label}
         <span className={styles.externalIcon} aria-hidden="true">↗</span>
-        <span className="sr-only">（在新分頁開啟）</span>
+        <ExternalLinkNotice host={external.host} text={label} />
       </a>
     );
   },
@@ -205,13 +217,63 @@ const MARKDOWN_COMPONENTS: Components = {
     return <li {...props}>{children}</li>;
   },
 };
+const FAILED_NOTE = '這段內容無法以 Markdown 格式顯示，改以純文字顯示。';
+const UNAVAILABLE_NOTE = '顯示格式的程式沒有載入，系統可能剛更新過。請重新整理頁面，這段內容目前先以純文字顯示。';
+export const PlainAnswer: React.FC<{ content: string; note?: string }> = ({ content, note = FAILED_NOTE }) => (
+  <div className={styles.markdownBody}>
+    {note && <p className={styles.plainNote}>{note}</p>}
+    <div className={styles.plainText}>{content}</div>
+  </div>
+);
+interface ParsedMarkdown {
+  content: string;
+  tree: MarkdownNode | null;
+  unavailable?: boolean;
+}
+export const plainNote = (parsed: ParsedMarkdown | null): string => {
+  if (!parsed) return '';
+  return parsed.unavailable ? UNAVAILABLE_NOTE : FAILED_NOTE;
+};
+export const nextStep = (content: string, streaming: boolean, parsed: ParsedMarkdown | null): { shown: ParsedMarkdown | null; parse: boolean } => {
+  const shown = parsed && (parsed.tree !== null || content.startsWith(parsed.content)) ? parsed : null;
+  const settled = shown !== null && (shown.content === content || (streaming && shown.tree === null));
+  return { shown, parse: !settled };
+};
+const useParsedMarkdown = (content: string, streaming: boolean): ParsedMarkdown | null => {
+  const [parsed, setParsed] = useState<ParsedMarkdown | null>(null);
+  const quick = useMemo(() => (isQuickToParse(content) ? { content, tree: parseMarkdown(content) } : null), [content]);
+  const cancel = useRef<(() => void) | null>(null);
+  const onResize = useContext(MarkdownResizeContext);
+  if (quick && parsed?.content !== content) setParsed(quick);
+  const { shown, parse } = nextStep(content, streaming, quick ?? parsed);
+  useEffect(() => {
+    if (!parse || cancel.current) return;
+    cancel.current = parseInBackground(content, (tree, unavailable) => {
+      cancel.current = null;
+      setParsed({ content, tree, unavailable });
+    });
+  }, [content, parse, parsed]);
+  useEffect(() => () => {
+    cancel.current?.();
+    cancel.current = null;
+  }, []);
+  const inBackground = quick === null;
+  useLayoutEffect(() => {
+    if (inBackground && parsed) onResize();
+  }, [inBackground, parsed, onResize]);
+  return shown;
+};
+export const renderTree = (tree: MarkdownNode): React.ReactElement =>
+  ReactMarkdown({ children: '', rehypePlugins: [() => () => tree], components: MARKDOWN_COMPONENTS });
 export const MarkdownContent = memo(function MarkdownContent({ content, citations, streaming = false }: { content: string; citations?: SourceDetail[]; streaming?: boolean }) {
+  const parsed = useParsedMarkdown(content, streaming);
+  const tree = parsed?.tree;
+  const rendered = useMemo(() => tree && renderTree(tree), [tree]);
+  if (!rendered) return <PlainAnswer content={content} note={plainNote(parsed)} />;
   return (
     <div className={`${styles.markdownBody} ${streaming ? styles.streaming : ''}`}>
       <CitationContext.Provider value={citations}>
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
-          {content}
-        </ReactMarkdown>
+        {rendered}
       </CitationContext.Provider>
     </div>
   );

@@ -6,6 +6,16 @@
 
 ## Contents
 
+- [Upgrading from 2026.12.0 to 2026.12.1](#upgrading-from-2026120-to-2026121)
+  - [New required variable (every environment)](#new-required-variable-every-environment)
+  - [New required variable (`deploy/`)](#new-required-variable-deploy)
+  - [Checks before upgrading](#checks-before-upgrading)
+  - [Deployment host](#deployment-host)
+  - [Database](#database)
+  - [Settings to handle after upgrading](#settings-to-handle-after-upgrading)
+  - [Programs that call the API themselves](#programs-that-call-the-api-themselves)
+  - [Changes users will notice](#changes-users-will-notice)
+  - [Rolling back to 2026.12.0](#rolling-back-to-2026120)
 - [Upgrading from 12.0.0 to 2026.12.0](#upgrading-from-1200-to-2026120)
 - [Upgrading from 11.1.0 to 12.0.0](#upgrading-from-1110-to-1200)
 - [Upgrading from 11.0.2 to 11.1.0](#upgrading-from-1102-to-1110)
@@ -59,6 +69,129 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 2026.12.0 to 2026.12.1
+
+For upgrading from 2026.12.0 to 2026.12.1 (2026-12-25); see the [CHANGELOG](../CHANGELOG_en.md#2026121---2026-12-25) for the full list of changes. Every environment needs one more line in `.env`, `EMAIL_ENABLED`; with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP`. The backend updates the database when it starts. Update the frontend and the backend together, and ask users to reload pages that are already open afterwards.
+
+### New required variable (every environment)
+
+`EMAIL_ENABLED` decides whether letters are sent to verify users' email addresses. Without it the backend does not start and reports `Field required`. Add it to `backend/.env` when you run the backend directly, and to `deploy/.env` with `deploy/`.
+
+1. If you do not need email, run this in the directory that contains `.env`; registration then works as before:
+
+   ```bash
+   printf '\nEMAIL_ENABLED=false\n' >> .env
+   ```
+
+2. If you need email, set `EMAIL_ENABLED=true` instead and fill in `PUBLIC_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, and `EMAIL_FROM`, plus `SMTP_USERNAME` and `SMTP_PASSWORD` if the mail server needs a sign-in; see [configuration reference: sending email](configuration_en.md#sending-email). `PUBLIC_URL` is the address users open the site at; with `deploy/` it is the same as `PUBLIC_ORIGIN`. After the upgrade, send a test letter with `scripts/send_test_email.py`. You can also start with `false` and turn it on later.
+
+### New required variable (`deploy/`)
+
+1. Without a reverse proxy in front, add the variable with an empty value, in the `deploy/` directory:
+
+   ```bash
+   printf '\nFRONT_PROXY_IP=\n' >> .env
+   ```
+
+2. With a reverse proxy in front (for example to serve AskMiao over HTTPS), set it to the source address the proxy uses when it connects to the `web` container. What to fill in differs between a proxy on the same host and one on another host; see [deployment guide: serving over HTTPS](deployment_en.md#serving-over-https). When the proxy runs on the same host, also write `WEB_PORT` so that only the host itself can connect, for example `127.0.0.1:8080`.
+3. Check the reverse proxy's settings against the same section: it fills in `X-Forwarded-For` and `X-Forwarded-Proto` itself, and accepts 120 MiB request bodies only on the four upload paths, with request buffering turned off there.
+
+Without this line, `docker compose` refuses to start. Leaving it empty while a reverse proxy is in front still works, but the rate limit, per-address login throttling, and the registration limit are shared by all users; when AskMiao is served over HTTPS, OAuth for MCP cannot be completed either.
+
+### Checks before upgrading
+
+1. Back up the database and files as described in [deployment guide: data and backups](deployment_en.md#data-and-backups).
+2. Count the documents whose indexing has not finished:
+
+   ```bash
+   docker compose exec postgres psql -U postgres chatbot -c "SELECT count(*) FROM documents WHERE is_processed IS NOT TRUE"
+   ```
+
+   If the result is not 0, the chunks of these documents are deleted on the first start and created again in the background, and the documents cannot be found by searches until that is done. If there are many, upgrade outside busy hours or delete the documents you no longer need first. Run the query again after upgrading; the number should drop to 0. If it does not go down, see [troubleshooting](troubleshooting_en.md#backend-startup).
+3. If you want to keep the current container logs, export them first with `docker compose logs > filename`: all four containers are created again, which removes the logs of the old ones.
+
+### Deployment host
+
+- After updating the code, run `docker compose up -d --build` as usual. The logging settings change, so all four containers are created again, including `postgres`; the data is in volumes and is not affected. Answers that are not finished when the backend stops are not saved, so upgrade while no answer is being generated.
+- Document parsing keeps up to 4 idle processes and 1 spare one, which adds about 0.7 GiB to the backend's usual memory use, and `BACKEND_MEMORY_LIMIT` is now estimated as the usual use before the upgrade plus 5 GiB (4 GiB before). Where the limit was set by the earlier estimate, raise the value in `deploy/.env` by 1 GiB before you run the command above; the [deployment guide](deployment_en.md#2-generate-deployenv) lists the cases that need more.
+- Each container keeps only its latest five 10 MB log files. `deploy/docker-compose.yml` now names the `json-file` logging driver, so a driver set in the host's `daemon.json` no longer applies to these four containers; edit `x-logging` if you collect logs centrally.
+- Security records of admin operations now go to `security-admin.log` instead of `security.log`. Adjust any program that reads these files.
+- `GET /health` has a new `security_log` field with the value `ok` or `failing`; the status code and `status` stay the same.
+
+### Database
+
+The backend makes these changes when it starts; no migration needs to be run by hand:
+
+- It adds the `revoked_tokens.revoked_at`, `documents.index_attempts`, and `users.email_verified_at` columns. `email_verified_at` is empty for existing accounts, which means that the email address is unverified; they can sign in and work as before.
+- It creates case-insensitive unique indexes on user names and emails. If existing accounts differ only in case, it skips that index and lists the column and the account ids in the log; on the Admin page, change the user name or the email address (whichever the log names) to a different value and restart, and the index is created.
+- Tools whose `requires_approval` has no value get the default: custom API tools using `GET`, `HEAD`, or `OPTIONS` need no approval, while API tools using other methods and MCP servers do, and start asking the user after the upgrade. Tools and servers that already have a value do not change.
+- It deletes personal API connections whose owner's account no longer exists and logs how many. Only old SQLite databases can contain them.
+
+### Settings to handle after upgrading
+
+1. **OAuth for MCP**: for each server whose client_id was entered by an admin, edit the server and put the authorization server that issued that client_id in 「授權伺服器（發行者）」 (authorization server, issuer), then authorize again. Tokens already issued keep working and are still refreshed until then. Saving the issuer clears the current authorization, so do this when you can authorize again right away. Servers that obtain their client automatically are not affected.
+2. **Arazzo workflows**: import all of them again. Workflows imported before the upgrade ask before they run even if they are set not to require approval, and their credentials are sent only to the host of the first step, so steps on other hosts that need authentication fail. Once a workflow is imported again, its credentials go to the host of the first step that needs authentication, and workflows that can reach a writing method require approval by default.
+3. **Imported API tools**: existing tools run without being imported again, but object parameters in the path, query string, cookies, and forms are now checked against their declaration. When an object has undeclared fields, or the parameter is declared as another type (for example, the older release stored some nullable objects as text), the request is not sent and the result is 「工具參數無效」 (invalid tool parameters); import such a tool again, or add the declaration to `parameters_schema` for a tool you created yourself. The parameter descriptions the model sees are updated only after a new import. Specs that use YAML aliases (`*name`) cannot be imported; expand them into full content first. Custom tools whose names start with `mcp_` or match a built-in tool are no longer offered to the model, and the backend log lists their names: import or create them again, then delete the old ones.
+4. **Entering credentials again**: when importing again or editing gives a tool another scheme, host, or port, the stored credentials are cleared and must be entered again; so must they when editing changes the OAuth2 token URL. When a tool is imported again for the same host without new credentials, all of its stored authentication settings are kept, and a new token URL or scope in the spec is not applied; change them by hand if needed. The note shown after an import lists both kinds of tools separately.
+5. **Skills that skip approval**: when an API tool is added, deleted, or given another method, URL, or workflow, "技能列出的工具免核准" (tools the skill lists skip approval) is switched off for every skill that lists it; an Arazzo workflow always counts as changed the first time it is imported again after the upgrade. The same happens when discovering an MCP server again finds new or changed tools. The note on the page names the skills. An admin turns it on again after checking, so finish the items above first and then look at the skills.
+6. **`SKILL.md` of skills**: the frontmatter may not use YAML aliases (`*name`) and may be at most 16,384 characters long. Skills that break these rules cannot be loaded; rewrite them and upload them again. Updating a skill with changed scripts or resource files switches off "允許執行技能內的腳本" (allow running the skill's scripts), until an admin has checked them and turns it on again.
+7. **MCP tool names**: MCP tools that end up with the same name get an 8-character suffix. If a skill's `allowed-tools` lists the old name, change it. Each server can have at most 128 tools; the rest are skipped, and the note shown after discovery says how many. The tool definitions of all enabled servers together can have at most 120,000 characters, which applies right after the upgrade; tools that do not fit are not offered to the model, and the backend log names some of them. If this happens, turn off servers you do not need.
+
+### Programs that call the API themselves
+
+- Each item of a `422` response has only `type`, `loc`, and `msg`, without `input` and `ctx`, and there are at most 20 items.
+- Without a valid login, `/api/chat/send`, `/api/documents/upload`, `/api/skills/upload`, and `/api/skills/upload-folder` return `401` before reading the body, and the last three likewise return `403` to users who are not admins. Uploads that are too slow get `408`. `/api/chat/send` returns `429` when the attachments of questions still being answered add up to too much.
+- `multipart/form-data` with a `charset` other than utf-8 gets `400`.
+- `POST /api/auth/refresh` returns `503` instead of `401` for an internal server error; only `401` means the user has to sign in again.
+- Sending an old refresh token more than 30 seconds after it was exchanged, or calling `POST /api/auth/logout`, ends the whole session: every token from that login stops working (`401`). Have each program sign in separately instead of sharing tokens.
+- When an edit gives a custom API tool a new scheme, host, port, or OAuth2 token URL, or gives an MCP server's URL a new scheme, host, or port, sending `••••••••` back as a credential (`headers` for MCP servers) gets `400`; send the complete credentials. Stored credentials that are not sent are cleared.
+- After `PUT /api/mcp/servers/{server_id}` changes `transport_type`, `command`, `args`, or `url`, call `POST /api/mcp/servers/{server_id}/discover` before the model can use the server's tools. Discovery sets `requires_approval` back to `true`, so switch approval off after discovery if you need to.
+- `POST /api/api-tools/import` applies the shared credentials (`global_headers`, `global_auth_type`, `global_auth_config`) only to tools with the same scheme, host, and port as `global_base_url`; without `global_base_url`, only when all tools are on one host. Other tools are still imported with `200` and are named in `credentials_not_applied`; put their credentials in each tool's `headers` and `auth_config`. If any tool name starts with `mcp_` or matches a built-in tool, the whole import gets `400`.
+- When filling in `oauth_client` for an MCP server, send `client_issuer` as well; without it, OAuth authorization cannot be started (`400`).
+- `PUT /api/auth/me` needs `current_password` to change the email address; without it, or with a wrong password, it returns `400`. The response has a new `verification_sent` field.
+- User profiles have a new `email_verified` field, and `GET /api/auth/registration` has a new `email_verification` field.
+- With `EMAIL_ENABLED=true`, `POST /api/auth/register` returns `400`; use `POST /api/auth/register/email` and `POST /api/auth/register/complete` instead. `PUT /api/auth/me` only sends a verification letter, and the address changes once it is confirmed with `POST /api/auth/me/email/confirm`.
+- `POST /api/auth/register` allows at most 100 requests per hour from one source address, and changing the email (`PUT /api/auth/me`) at most 20 per hour for one account; more get `429`.
+- The other new limits have status codes too: `429` after too many wrong current passwords (`POST /api/auth/change-password`, `PUT /api/auth/me`), for more than 2 connection tests or model queries at once, and for more than 10 connections following one answer; `400` for more than 20 personal API connections; and `413` from `POST /api/chat/send` when storage is full, now also without attachments.
+- The `arguments` of `step_start`, `step_end`, and `research_trace` are shortened when they exceed 8,000 characters; those of `approval_required` stay complete.
+- Previews of conversation files and knowledge base documents return `429` when the user already has 8 files being processed or waiting, or when the wait for a processing slot exceeds 120 seconds.
+- The `approval_required` event has a new `kind`, `web_link`: opening a URL found in content, with the site's host as `target`. Treat a `kind` you do not know like any other approval.
+- The preview link of a web page file (`/api/chat/files/{file_id}/view`) needs the cookie that was set when the link was obtained, so it works only in the same browser; when the browser connects over HTTPS or to localhost, the link must also be opened in an iframe. Anything else gets `403`.
+
+See the [API reference](api_en.md) for the format of each endpoint.
+
+### Changes users will notice
+
+- **Signing in**: users who are signed in stay signed in. Failed logins now first pause only logins to the same account from the same source address, see [troubleshooting](troubleshooting_en.md#accounts-sign-in-and-rate-limits); a wrong current password when changing the password or the email address counts as well. Signing out, switching accounts, or changing the password in one tab takes the other tabs of the same browser back to the sign-in page, and drafts that were not sent are lost.
+- **Email address**: users can change it on the profile page, with their current password. With `EMAIL_ENABLED=true`, registering and changing the address both need the link in a letter, and existing accounts show 「未驗證」 (unverified) until the user completes verification with 「寄驗證信」 (send verification letter).
+- **Storage**: the limit of 200 MiB per user now covers every question, answer, research trace, attachment, and conversation file. Users close to the limit may have to delete conversations or files before they can ask again.
+- **Answers**: when an account is disabled, its password changes, or access to the API connection is withdrawn, an answer in progress stops within about 3 seconds and is not saved.
+- **Web access**: with `BLOCK_WEB_TOOLS_AFTER_KB=true`, the web tools are no longer used after a custom API, MCP, or a skill script was used, or conversation files were listed or edited, within the same question (searching the knowledge base, reading file contents, and attachments block them as before). URLs that appear only in page or document text can be read at most 20 times per question, and once the question has read the knowledge base, an attachment (those of earlier questions included), or an external tool's result, a confirmation card is shown before such a URL is opened; after a denial, the same site is not asked about again in that question.
+- **Approval**: 「這次提問都允許」 (allow for this question) covers only the same script for skill scripts, and only the same item for MCP resources and prompts. The approval card marks invisible characters.
+- **Files**: one file per user is processed at a time and the others wait; the PDF preview shows 50 pages at a time. Very long answers appear as plain text first and get their formatting once parsed.
+- **Personal API connections**: at most 20 per user. Users who already have more can keep using them but cannot add any. Each user can run at most 2 connection tests or model queries at once.
+- **Admins**: when a Bearer token is entered for an OpenAPI import, tick the hosts it may be sent to. OAuth for MCP first shows the authorization server, and the authorization page opens after you press 「前往授權」 (go to authorization). When discovering an MCP server again finds new or changed items, the server requires approval again; after its transport, command, arguments, or URL is changed, its tool list is emptied and it must be discovered again before use; when the scheme, host, or port of the URL changes, its stored header credentials are cleared and must be entered again.
+- **Knowledge base documents**: files whose extracted text is longer than `MAX_FILE_SIZE_MB` × 1,048,576 characters cannot be uploaded, except data files that are split into records. Such documents already in the knowledge base can still be searched, but rebuilding the index reports them as failed and keeps their existing chunks.
+
+See [configuration reference: resource limits](configuration_en.md#resource-limits) for every limit.
+
+### Rolling back to 2026.12.0
+
+1. Switch back to the 2026.12.0 code and run `docker compose up -d --build` in `deploy/`; roll back the frontend and the backend together, and the four containers are created again once more. `EMAIL_ENABLED`, `PUBLIC_URL`, `SMTP_*`, and `EMAIL_FROM` in `.env` and `FRONT_PROXY_IP` in `deploy/.env` are ignored, and `WEB_PORT` does not need to change back. The older release sends no letters: links already sent cannot be used, and registration no longer verifies email addresses.
+2. The new columns, including `users.email_verified_at`, are ignored, and the approval settings that were filled in and the approval waivers that were switched off stay as they are. The case-insensitive unique indexes stay too: the older release returns `500` when it creates an account that differs from another only in case. Drop the indexes only if you need such accounts:
+
+   ```bash
+   docker compose exec postgres psql -U postgres chatbot -c "DROP INDEX IF EXISTS uq_users_username_lower, uq_users_email_lower"
+   ```
+
+3. If an Arazzo workflow that calls several hosts was imported, or imported again, after the upgrade, delete it before rolling back: the two releases follow different rules for choosing a workflow's credentials, and the older one sends the same credentials to every host in the workflow. If you still need it after rolling back, import it and enter its credentials again, and first make sure that every host may receive them.
+4. Records written to `security-admin.log` in the meantime stay there; the older release writes admin operations to `security.log` again. For accounts with a `REFRESH_TOKEN_REUSED` event in `security.log` whose `session_ended` is `true`, change or reset the password before rolling back: the older release does not recognize tokens that were revoked by session, so they work again until they expire (7 days by default).
+5. If email was turned on, the older release does not update the verification state when an address changes. Before upgrading again later, clear it so that users verify their address again:
+
+   ```bash
+   docker compose exec postgres psql -U postgres chatbot -c "UPDATE users SET email_verified_at = NULL"
+   ```
 
 ## Upgrading from 12.0.0 to 2026.12.0
 

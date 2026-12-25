@@ -179,7 +179,7 @@ def test_document_and_skill_changes_are_audited(client, events, session_factory,
     client.patch("/api/skills/5/toggle")
     assert events[-1] == ("ADMIN_SKILL_SETTINGS_UPDATED", {**events[-1][1], "details": {"skill": "pdf-report", "is_enabled": False}})
 def last_security_entry(log_dir):
-    line = (log_dir / "security.log").read_text(encoding="utf-8").splitlines()[-1]
+    line = (log_dir / "security-admin.log").read_text(encoding="utf-8").splitlines()[-1]
     return json.loads(line.split("] ", 1)[1])
 def test_imported_tool_names_are_logged_in_full(client, isolated_log_dir):
     names = [f"imported_{index}_" + "x" * 50 for index in range(4)]
@@ -199,3 +199,16 @@ def test_audit_field_names_survive_security_log_redaction(client, isolated_log_d
     assert entry["details"] == {
         "tool_id": tool["id"], "tool": tool["name"], "changed": ["is_enabled"], "is_enabled": False, "requires_approval": True,
     }
+def test_testing_an_api_tool_is_audited_without_argument_values(client, events, monkeypatch):
+    execute = AsyncMock(return_value={"status_code": 200, "is_success": True})
+    monkeypatch.setattr(api_tools_api, "execute_api_tool", execute)
+    created = client.post("/api/api-tools", json={
+        "name": "salary_lookup", "display_name": "薪資", "description": "d", "method": "GET", "url": "https://api.example.com/x",
+    }).json()["tool"]
+    arguments = {f"field{i:02d}": "王小明" for i in range(60)}
+    assert client.post(f"/api/api-tools/{created['id']}/test", json={"arguments": arguments}).status_code == 200
+    event, kwargs = events[-1]
+    assert event == "ADMIN_API_TOOL_TESTED"
+    assert kwargs["details"] == {"tool_id": created["id"], "tool": "salary_lookup", "method": "GET", "arguments": sorted(arguments)[:50]}
+    assert "王小明" not in str(kwargs["details"])
+    execute.assert_awaited_once()

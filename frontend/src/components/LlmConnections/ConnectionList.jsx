@@ -1,7 +1,7 @@
 import { Button, Chip } from '../ui';
 import { providerLabel } from '../../hooks/useLlmProviders';
 import styles from './LlmConnections.module.css';
-export default function ConnectionList({ connections, providers, label, describeAccess, onTest, onEdit, onDelete }) {
+export default function ConnectionList({ connections, providers, label, describeAccess, loadingId, onTest, onEdit, onDelete }) {
   return (
     <ul className={styles.list} role="list" aria-label={label}>
       {connections.map((connection) => (
@@ -25,7 +25,7 @@ export default function ConnectionList({ connections, providers, label, describe
                 </Button>
               )}
               {onEdit && (
-                <Button size="sm" variant="secondary" onClick={() => onEdit(connection)}>
+                <Button size="sm" variant="secondary" onClick={() => onEdit(connection)} loading={loadingId === connection.id}>
                   編輯<span className="sr-only">連線 {connection.name}</span>
                 </Button>
               )}

@@ -10,8 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from app.api import auth as auth_api
 from app.core import login_throttle as throttle_module
-from app.core.limits import MAX_CONCURRENT_PASSWORD_HASHES
-from app.core.login_throttle import LoginThrottle
+from app.core.limits import LOGIN_ACCOUNT_TOTAL_MULTIPLIER, MAX_CONCURRENT_PASSWORD_HASHES
+from app.core.login_throttle import FailureTracker, LoginThrottle
 from app.crud import crud_user
 from app.models.database import Base, get_db
 class FakeClock:
@@ -30,16 +30,32 @@ def make_throttle(clock, *, per_account=3, per_address=5, window=60, lockout=300
 def test_account_is_locked_after_threshold_and_unlocks_after_lockout():
     clock = FakeClock()
     throttle = make_throttle(clock)
-    for attempt in range(2):
-        assert not throttle.record_failure("Alice", f"10.0.0.{attempt}")
+    for _ in range(2):
+        assert not throttle.record_failure("alice", "10.0.0.9")
     assert throttle.retry_after("alice", "10.0.0.9") == 0
-    assert throttle.record_failure(" ALICE ", "10.0.0.3")
+    assert throttle.record_failure("alice", "10.0.0.9")
     assert throttle.retry_after("alice", "10.0.0.9") == 300
     clock.now += 299.5
     assert throttle.retry_after("alice", "10.0.0.9") == 1
     clock.now += 1
     assert throttle.retry_after("alice", "10.0.0.9") == 0
     assert throttle.retry_after("bob", "10.0.0.9") == 0
+def test_failures_from_one_address_do_not_lock_the_account_for_other_addresses():
+    throttle = make_throttle(FakeClock())
+    for _ in range(3):
+        throttle.record_failure(7, "10.0.0.1")
+    assert throttle.retry_after(7, "10.0.0.1") == 300
+    assert throttle.retry_after(7, "10.0.0.2") == 0
+def test_failures_from_many_addresses_reach_the_total_of_the_account():
+    throttle = make_throttle(FakeClock())
+    total = 3 * LOGIN_ACCOUNT_TOTAL_MULTIPLIER
+    for attempt in range(total - 1):
+        assert not throttle.record_failure(7, f"10.0.0.{attempt}")
+    throttle.record_success(7, "10.0.0.0")
+    assert throttle.retry_after(7, "192.0.2.1") == 0
+    assert throttle.record_failure(7, "10.0.1.1")
+    assert throttle.retry_after(7, "192.0.2.1") == 300
+    assert throttle.retry_after(8, "192.0.2.1") == 0
 def test_failures_outside_the_window_are_forgotten():
     clock = FakeClock()
     throttle = make_throttle(clock)
@@ -52,24 +68,44 @@ def test_address_is_locked_across_accounts_and_success_only_clears_the_account()
     clock = FakeClock()
     throttle = make_throttle(clock, per_account=10, per_address=3)
     throttle.record_failure("alice", "203.0.113.5")
-    throttle.record_success("alice")
+    throttle.record_success("alice", "203.0.113.5")
     throttle.record_failure("bob", "203.0.113.5")
     assert throttle.record_failure("carol", "203.0.113.5")
     assert throttle.retry_after("dave", "203.0.113.5") == 300
     assert throttle.retry_after("dave", "203.0.113.6") == 0
     assert throttle.retry_after("dave", None) == 0
-def test_tracked_keys_are_bounded(monkeypatch):
+def test_a_full_table_keeps_live_records_and_reuses_expired_ones(monkeypatch):
     monkeypatch.setattr(throttle_module, "MAX_TRACKED_LOGIN_ACCOUNTS", 3)
     clock = FakeClock()
-    throttle = make_throttle(clock, per_account=2)
-    throttle.record_failure("victim", None)
-    for index in range(3):
-        throttle.record_failure(f"other-{index}", None)
-    assert len(throttle._accounts._records) == 3
-    assert "victim" not in throttle._accounts._records
+    throttle = make_throttle(clock, per_account=2, per_address=100)
+    for _ in range(2):
+        throttle.record_failure("locked", "10.0.0.1")
+    throttle.record_failure("counted", "10.0.0.1")
+    for index in range(10):
+        throttle.record_failure(f"other-{index}", "10.0.0.2")
+        throttle.record_failure(100 + index, "10.0.0.2")
+    assert len(throttle._unknown.pairs._records) == len(throttle._known.pairs._records) == 3
+    assert throttle.retry_after("locked", "10.0.0.1") == 300
+    assert throttle.record_failure("counted", "10.0.0.1")
+    clock.now += 301
+    throttle.record_failure("newcomer", "10.0.0.2")
+    assert set(throttle._unknown.pairs._records) == {("newcomer", "10.0.0.2")}
+def test_the_total_of_an_existing_account_is_counted_when_other_records_are_full(monkeypatch):
+    monkeypatch.setattr(throttle_module, "MAX_TRACKED_LOGIN_ACCOUNTS", 3)
+    throttle = make_throttle(FakeClock(), per_address=100)
+    for account in range(100, 110):
+        throttle.record_failure(account, "10.0.0.2")
+    total = 3 * LOGIN_ACCOUNT_TOTAL_MULTIPLIER
+    assert [throttle.record_failure(7, f"10.0.1.{attempt}") for attempt in range(total)] == [False] * (total - 1) + [True]
+    assert throttle.retry_after(7, "192.0.2.1") == 300
+def test_a_late_failure_does_not_shorten_how_long_a_lock_is_kept():
+    tracker = FailureTracker(max_failures=2, window_seconds=60, lockout_seconds=300, max_keys=1)
+    assert [tracker.record_failure("locked", now) for now in (0, 1, 2)] == [False, True, False]
+    assert not tracker.record_failure("newcomer", 63)
+    assert tracker.retry_after("locked", 63) == 238
 @pytest.fixture
-def client(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def client(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'login.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     with Session() as session:
@@ -96,6 +132,72 @@ def test_login_route_returns_429_while_locked_even_with_the_right_password(clien
     assert locked.headers["Retry-After"] == "300"
     clock.now += 300
     assert http.post("/api/auth/login", json={"username": "member", "password": "Secret123"}).status_code == 200
+def test_user_name_and_email_share_one_failure_count(client):
+    http, _ = client
+    for name in ("member", "member@example.com", "member"):
+        assert http.post("/api/auth/login", json={"username": name, "password": "wrong"}).status_code == 401
+    for name in ("member", "member@example.com"):
+        assert http.post("/api/auth/login", json={"username": name, "password": "Secret123"}).status_code == 429
+    elsewhere = TestClient(http.app, client=("192.0.2.7", 1234))
+    assert elsewhere.post("/api/auth/login", json={"username": "member", "password": "Secret123"}).status_code == 200
+@pytest.mark.parametrize("respell", [str.upper, str.title, " {}".format, "{} ".format])
+@pytest.mark.parametrize("domain", ["", "@example.com"])
+def test_other_spellings_of_a_name_do_not_show_whether_it_exists(client, domain, respell):
+    http, _ = client
+    def answers(name):
+        address = TestClient(http.app, client=(f"{name}.example", 1))
+        return [
+            address.post("/api/auth/login", json={"username": typed, "password": "wrong"}).status_code
+            for typed in [name + domain] * 4 + [respell(name + domain)]
+        ]
+    assert answers("member") == answers("nobody") == [401, 401, 401, 429, 401]
+def test_login_does_not_wait_for_the_database_on_the_event_loop(client, monkeypatch):
+    http, _ = client
+    find = auth_api.find_login_account
+    def find_outside_the_event_loop(*args):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return find(*args)
+    monkeypatch.setattr(auth_api, "find_login_account", find_outside_the_event_loop)
+    assert http.post("/api/auth/login", json={"username": "member", "password": "Secret123"}).status_code == 200
+def test_logging_in_to_another_account_does_not_clear_the_count(client):
+    http, _ = client
+    with next(iter(http.app.dependency_overrides[get_db]())) as session:
+        crud_user.create_user(session, "Member", "Member@example.com", "Secret456")
+    for _ in range(2):
+        assert http.post("/api/auth/login", json={"username": "member", "password": "wrong"}).status_code == 401
+    assert http.post("/api/auth/login", json={"username": "Member", "password": "Secret456"}).status_code == 200
+    assert http.post("/api/auth/login", json={"username": "member", "password": "wrong"}).status_code == 401
+    assert http.post("/api/auth/login", json={"username": "member", "password": "Secret123"}).status_code == 429
+def test_wrong_current_passwords_are_limited_like_logins(client):
+    http, clock = client
+    login = http.post("/api/auth/login", json={"username": "member", "password": "Secret123"})
+    headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+    def change(current):
+        return http.post("/api/auth/change-password", headers=headers, json={
+            "current_password": current, "new_password": "Kumquat-Lantern-8", "confirm_password": "Kumquat-Lantern-8",
+        })
+    assert [change("wrong").status_code for _ in range(3)] == [400] * 3
+    limited = change("Secret123")
+    assert (limited.status_code, limited.headers["Retry-After"]) == (429, "300")
+    assert limited.json()["detail"] == "密碼錯誤次數過多，請稍後再試"
+    clock.now += 300
+    assert change("Secret123").status_code == 200
+def test_wrong_passwords_for_a_new_email_are_limited_like_logins(client):
+    http, clock = client
+    login = http.post("/api/auth/login", json={"username": "member", "password": "Secret123"})
+    headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+    def change(**password):
+        return http.put("/api/auth/me", headers=headers, json={"email": "renamed@example.com", **password})
+    missing = change()
+    assert (missing.status_code, missing.json()["detail"]) == (400, "請輸入目前的密碼")
+    wrong = [change(current_password="wrong") for _ in range(3)]
+    assert [(answer.status_code, answer.json()["detail"]) for answer in wrong] == [(400, "目前的密碼錯誤")] * 3
+    assert change(current_password="Secret123").status_code == 429
+    assert http.get("/api/auth/me", headers=headers).json()["email"] == "member@example.com"
+    clock.now += 300
+    changed = change(current_password="Secret123")
+    assert (changed.status_code, changed.json()["email"], changed.json()["verification_sent"]) == (200, "renamed@example.com", False)
 def test_successful_login_resets_the_account_counter(client):
     http, _ = client
     for _ in range(2):
@@ -127,7 +229,7 @@ def test_profile_update_changes_the_email_but_never_the_password(client):
     headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
     updated = http.put("/api/auth/me", headers=headers, json={
         "email": "renamed@example.com",
-        "current_password": "wrong",
+        "current_password": "Secret123",
         "new_password": "Changed456",
     })
     assert updated.status_code == 200

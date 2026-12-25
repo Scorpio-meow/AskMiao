@@ -1,7 +1,8 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse } from 'axios';
-import { isTokenExpired, clearAuth } from '../utils/tokenUtils.ts';
-import { devWarn } from '../utils/secureLogger.ts';
-import { createSseParser } from './sse.ts';
+import { isTokenExpired, clearAuth, isSignedOutPage, storedTokenOwner, tokenOwner } from '../utils/tokenUtils.ts';
+import { currentSession, onSessionReset } from '../utils/sessionReset.ts';
+import { describeRequestError, devWarn } from '../utils/secureLogger.ts';
+import { createSseParser, parseSseData } from './sse.ts';
 export interface ChatAttachment {
   id?: string;
   filename: string;
@@ -52,7 +53,7 @@ export interface PreviewSlide {
 export type FilePreview =
   | { type: 'pages'; page_count: number }
   | { type: 'document'; blocks: PreviewBlock[]; truncated: boolean }
-  | { type: 'sheets'; sheets: PreviewSheet[] }
+  | { type: 'sheets'; sheets: PreviewSheet[]; truncated: boolean }
   | { type: 'slides'; slides: PreviewSlide[]; truncated: boolean }
   | { type: 'markdown' | 'text'; text: string; truncated: boolean; notice?: string }
   | { type: 'html'; text: string; truncated: boolean }
@@ -126,7 +127,7 @@ export interface PendingToolApproval {
   approval_id: string;
   step: number;
   tool: string;
-  kind: 'mcp' | 'skill_script' | 'custom_api' | 'file';
+  kind: 'mcp' | 'skill_script' | 'custom_api' | 'file' | 'web_link';
   tool_display_name: string;
   target: string;
   arguments?: unknown;
@@ -145,6 +146,7 @@ export interface User {
   is_active: boolean;
   is_admin: boolean;
   role: string;
+  email_verified?: boolean | null;
   created_at?: string;
   last_login?: string | null;
 }
@@ -182,51 +184,119 @@ const api: AxiosInstance = axios.create({
   },
   withCredentials: true,
 });
-let refreshPromise: Promise<string> | null = null;
-const refreshAccessToken = (): Promise<string> => {
-  refreshPromise ??= axios
-    .post<{ access_token: string }>(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true })
-    .then((response) => {
-      localStorage.setItem('access_token', response.data.access_token);
-      return response.data.access_token;
-    })
-    .finally(() => {
-      refreshPromise = null;
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    _retry?: boolean;
+    _session?: number;
+  }
+}
+const LOGOUT_TIMEOUT_MS = 10_000;
+const OTHER_TAB_CHECKS = 5;
+const OTHER_TAB_CHECK_INTERVAL_MS = 200;
+export const LOGOUT_UNCONFIRMED_PARAM = 'logout_unconfirmed';
+const LOGOUT_UNCONFIRMED_URL = `/login?${LOGOUT_UNCONFIRMED_PARAM}=1`;
+export class SessionEndedError extends Error {
+  constructor() {
+    super('登入狀態已變更，請重新登入');
+  }
+}
+const revokeSession = async (accessToken: string): Promise<boolean> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      credentials: 'include',
+      keepalive: true,
+      signal: AbortSignal.timeout(LOGOUT_TIMEOUT_MS),
     });
-  return refreshPromise;
+    return response.ok;
+  } catch (error) {
+    console.error('登出請求失敗:', describeRequestError(error));
+    return false;
+  }
+};
+let endedSession: Promise<boolean> | null = null;
+onSessionReset(() => {
+  endedSession = null;
+});
+export const endSession = (): Promise<boolean> => {
+  if (endedSession) return endedSession;
+  const token = localStorage.getItem('access_token');
+  clearAuth();
+  endedSession = token === null ? Promise.resolve(true) : revokeSession(token);
+  return endedSession;
+};
+const isRejected = (error: any): boolean => error?.response?.status === 401;
+const tokenFromOtherTab = async (previous: string): Promise<string | null> => {
+  for (let check = 0; check < OTHER_TAB_CHECKS; check++) {
+    const token = localStorage.getItem('access_token');
+    if (token !== previous) return token !== null && tokenOwner(token) === tokenOwner(previous) ? token : null;
+    await new Promise((resolve) => setTimeout(resolve, OTHER_TAB_CHECK_INTERVAL_MS));
+  }
+  return null;
+};
+const requestAccessToken = async (): Promise<string> => {
+  const session = currentSession();
+  const previous = localStorage.getItem('access_token');
+  const owner = tokenOwner(previous);
+  if (previous === null) throw new SessionEndedError();
+  let token: string;
+  try {
+    const response = await axios.post<{ access_token: string }>(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true });
+    token = response.data.access_token;
+  } catch (error) {
+    const replaced = isRejected(error) ? await tokenFromOtherTab(previous) : null;
+    if (session !== currentSession()) throw new SessionEndedError();
+    if (replaced === null) throw error;
+    return replaced;
+  }
+  if (session !== currentSession() || owner === null || storedTokenOwner() !== owner || tokenOwner(token) !== owner) throw new SessionEndedError();
+  localStorage.setItem('access_token', token);
+  return token;
+};
+let refreshPromise: Promise<string> | null = null;
+onSessionReset(() => {
+  refreshPromise = null;
+});
+const refreshAccessToken = (): Promise<string> => {
+  if (refreshPromise) return refreshPromise;
+  const pending = requestAccessToken().finally(() => {
+    if (refreshPromise === pending) refreshPromise = null;
+  });
+  refreshPromise = pending;
+  return pending;
+};
+const signOut = async (): Promise<void> => {
+  if (endedSession) return;
+  const confirmed = await endSession();
+  if (!isSignedOutPage()) window.location.replace(confirmed ? '/login' : LOGOUT_UNCONFIRMED_URL);
+};
+const refreshOrSignOut = async (): Promise<string> => {
+  const session = currentSession();
+  try {
+    return await refreshAccessToken();
+  } catch (error) {
+    console.warn('[Token] Token 重新整理失敗:', describeRequestError(error));
+    if (session === currentSession() && (isRejected(error) || error instanceof SessionEndedError)) await signOut();
+    throw error;
+  }
 };
 const currentAccessToken = async (): Promise<string | null> => {
   const token = localStorage.getItem('access_token');
   if (!token || !isTokenExpired(token, 300)) return token;
   try {
-    return await refreshAccessToken();
-  } catch (error: any) {
-    devWarn('[Token] 靜默重新整理失敗:', error.response?.status);
-    if (error.response?.status === 401) {
-      clearAuth();
-      return null;
-    }
+    return await refreshOrSignOut();
+  } catch (error) {
+    if (error instanceof SessionEndedError || isRejected(error)) throw error;
     return token;
-  }
-};
-const refreshOrSignOut = async (): Promise<string> => {
-  try {
-    return await refreshAccessToken();
-  } catch (refreshError: any) {
-    console.warn('[Token] Token 重新整理失敗，清除認證資訊:', refreshError.response?.status);
-    clearAuth();
-    const currentPath = window.location.pathname;
-    if (currentPath !== '/login' && currentPath !== '/register') {
-      setTimeout(() => {
-        window.location.href = '/login';
-      }, 100);
-    }
-    throw refreshError;
   }
 };
 api.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
+    if (isAuthPathWithoutRefresh(config.url)) return config;
+    config._session ??= currentSession();
     const token = await currentAccessToken();
+    if (config._session !== currentSession()) throw new SessionEndedError();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -236,18 +306,22 @@ api.interceptors.request.use(
     return Promise.reject(error);
   }
 );
-const AUTH_PATHS_WITHOUT_REFRESH = ['/auth/login', '/auth/register', '/auth/refresh'];
+const AUTH_PATHS_WITHOUT_REFRESH = ['/auth/login', '/auth/register', '/auth/register/email', '/auth/register/complete', '/auth/refresh'];
 const isAuthPathWithoutRefresh = (url?: string): boolean => {
   if (!url) return false;
   const path = url.split('?')[0];
   return AUTH_PATHS_WITHOUT_REFRESH.some((authPath) => path.endsWith(authPath));
 };
+const isFromEndedSession = (config?: InternalAxiosRequestConfig): boolean =>
+  config?._session !== undefined && config._session !== currentSession();
 api.interceptors.response.use(
   (response: AxiosResponse) => {
+    if (isFromEndedSession(response.config)) throw new SessionEndedError();
     return response;
   },
   async (error) => {
     const originalRequest = error.config;
+    if (isFromEndedSession(originalRequest)) throw new SessionEndedError();
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthPathWithoutRefresh(originalRequest.url)) {
       originalRequest._retry = true;
       const accessToken = await refreshOrSignOut();
@@ -290,7 +364,9 @@ const readEventStream = async (
   request: (token: string | null) => Promise<Response>,
   onEvent: (event: StreamEvent) => void
 ): Promise<void> => {
+  const session = currentSession();
   let response = await request(await currentAccessToken());
+  if (session !== currentSession()) throw new SessionEndedError();
   if (response.status === 401) {
     response = await request(await refreshOrSignOut());
   }
@@ -314,7 +390,7 @@ const readEventStream = async (
   const parser = createSseParser(({ event, data }) => {
     let parsedData: unknown;
     try {
-      parsedData = JSON.parse(data);
+      parsedData = parseSseData(data);
     } catch (e) {
       console.warn('Failed to parse SSE data:', data, e);
       return;
@@ -719,11 +795,27 @@ export interface McpServerItem {
   discovered_tools?: any[] | null;
   discovered_resources?: { uri: string; name: string; description?: string | null; mimeType?: string | null }[];
   discovered_prompts?: { name: string; description?: string | null; arguments: { name: string; description?: string | null; required: boolean }[] }[];
-  oauth_client?: { client_id: string; client_secret: string; scope: string } | null;
+  oauth_client?: { client_id: string; client_secret: string; scope: string; client_issuer?: string } | null;
   oauth_authorized?: boolean;
   timeout: number;
   created_at: string;
   updated_at: string;
+}
+export interface McpToolChanges {
+  added: string[];
+  removed: string[];
+  changed: { name?: string; uri?: string; before: Record<string, unknown>; after: Record<string, unknown> }[];
+}
+export interface McpDiscoveryResult {
+  status: string;
+  message: string;
+  tools_count: number;
+  tools: any[];
+  tool_changes: McpToolChanges;
+  resource_changes: McpToolChanges;
+  prompt_changes: McpToolChanges;
+  approval_reset: boolean;
+  server: McpServerItem;
 }
 export const mcpService = {
   async getPresets(): Promise<{ status: string; presets: any[] }> {
@@ -754,10 +846,8 @@ export const mcpService = {
     const response = await api.delete<{ status: string; message: string }>(`/mcp/servers/${serverId}`);
     return response.data;
   },
-  async discoverServer(serverId: number): Promise<{ status: string; message: string; tools_count: number; tools: any[]; server: McpServerItem }> {
-    const response = await api.post<{ status: string; message: string; tools_count: number; tools: any[]; server: McpServerItem }>(
-      `/mcp/servers/${serverId}/discover`
-    );
+  async discoverServer(serverId: number): Promise<McpDiscoveryResult> {
+    const response = await api.post<McpDiscoveryResult>(`/mcp/servers/${serverId}/discover`);
     return response.data;
   },
   async toggleServer(serverId: number): Promise<{ status: string; is_enabled: boolean; message: string }> {
@@ -773,8 +863,8 @@ export const mcpService = {
     );
     return response.data;
   },
-  async startOAuth(serverId: number): Promise<{ status: string; authorization_url: string }> {
-    const response = await api.post<{ status: string; authorization_url: string }>(`/mcp/servers/${serverId}/oauth/start`);
+  async startOAuth(serverId: number): Promise<{ status: string; issuer: string; authorization_url: string }> {
+    const response = await api.post<{ status: string; issuer: string; authorization_url: string }>(`/mcp/servers/${serverId}/oauth/start`);
     return response.data;
   },
   async revokeOAuth(serverId: number): Promise<{ status: string; message: string; server: McpServerItem }> {

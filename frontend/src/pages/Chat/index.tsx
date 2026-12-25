@@ -16,15 +16,10 @@ import ChatInputArea from './ChatInputArea';
 import ConversationFilesPopover from './ConversationFilesPopover';
 import FilePreviewPanel from '../../components/FilePreviewPanel';
 import type { FileCardInfo } from './ConversationFileCard';
-import { canAnswerInPlace, findRetryQuestion } from './chatFormat';
+import { canAnswerInPlace, describeSendError, findRetryQuestion } from './chatFormat';
 import { runViewTransition } from '../../utils/viewTransition';
 import { Snackbar, Alert, Button, ConfirmPopover, Icon } from '../../components/ui';
 import styles from './Chat.module.css';
-const describeSendError = (err: unknown): string => {
-  if (err instanceof TypeError) return '無法連線到伺服器，請檢查網路後再試';
-  if (err instanceof Error && err.message) return err.message;
-  return '請稍後再試';
-};
 const isConflict = (err: unknown): boolean => err instanceof ChatSendError && err.status === HTTP_CONFLICT;
 const isNotFound = (err: unknown): boolean => (err as { response?: { status?: number } })?.response?.status === 404;
 const CHAT_PATH = '/chat';

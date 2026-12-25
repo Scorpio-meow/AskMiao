@@ -7,13 +7,13 @@ from app.core.rag_manager import get_rag_system
 from app.services.document_removal import remove_document
 from app.core.user_context import get_current_user_id
 from app.core.jwt_auth import get_current_admin_user
-from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, MAX_FILENAME_BYTES, MAX_FILES_PER_UPLOAD
+from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, MAX_DOCUMENT_CHUNKS, MAX_FILENAME_BYTES, MAX_FILES_PER_UPLOAD, MAX_STARTUP_INDEX_ATTEMPTS
 from app.core.security_logging import log_security_event
 from app.rag.tools import invalidate_knowledge_base_description
 from app.services.conversation_files import ConversationFileError
-from app.services.document_processor import DocumentProcessor, DocumentRejected
-from app.services.file_builders import extraction_slots
-from app.services.file_preview import build_preview, render_pdf_page, text_preview
+from app.services.document_processor import DocumentLimitExceeded, DocumentProcessor, DocumentRejected
+from app.services.file_builders import ExtractionBusy, extraction_slots
+from app.services.file_preview import preview_json, render_pdf_page, text_preview
 from app.services.pdf_service import pdf_pages
 from app.services.structured_data import ExtractionResult, record_chunks
 from app.services.system_models import page_ocr, system_model_target
@@ -29,6 +29,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 router = APIRouter()
 MAX_FILE_SIZE_MB = settings.MAX_FILE_SIZE_MB
+MAX_DOCUMENT_TEXT_CHARS = MAX_FILE_SIZE_MB * 1024 * 1024
 UPLOAD_DIR = settings.UPLOAD_DIR
 ALLOWED_EXTENSIONS = DocumentProcessor.SUPPORTED_EXTENSIONS
 PDF_EXTENSION = ".pdf"
@@ -77,6 +78,9 @@ def split_faq(text: str):
             answer.append(line)
     flush()
     return pairs
+def ensure_indexable(extraction: ExtractionResult) -> None:
+    if not extraction.records and len(extraction.text or "") > MAX_DOCUMENT_TEXT_CHARS:
+        raise DocumentLimitExceeded(f"文件的文字內容超過 {MAX_DOCUMENT_TEXT_CHARS} 字，請拆成較小的檔案")
 def process_document_for_rag(
     extraction: ExtractionResult, metadata: dict, rag_system
 ) -> Tuple[List[LangChainDocument], int, int]:
@@ -88,6 +92,7 @@ def process_document_for_rag(
         ]
         logger.info(f"檢測到 {len(extraction.records)} 筆結構化記錄，切成 {len(langchain_docs)} 個片段")
         return langchain_docs, 0, len(extraction.records)
+    ensure_indexable(extraction)
     content = extraction.text
     qa_pairs = []
     if not extraction.structured_format:
@@ -95,7 +100,7 @@ def process_document_for_rag(
             qa_pairs = split_faq(content)
         except Exception:
             qa_pairs = []
-    if qa_pairs:
+    if 0 < len(qa_pairs) <= MAX_DOCUMENT_CHUNKS:
         langchain_docs = []
         for i, (q, a) in enumerate(qa_pairs):
             chunk_content = f"Q：{q}\nA：{a}"
@@ -112,7 +117,7 @@ def process_document_for_rag(
         logger.info(f"檢測到 {len(qa_pairs)} 個 Q&A 對，不超過切塊長度者作為完整塊處理")
         return langchain_docs, len(qa_pairs), 0
     pages = pdf_pages(content) if metadata["source"].lower().endswith(PDF_EXTENSION) else []
-    if pages:
+    if 0 < len(pages) <= MAX_DOCUMENT_CHUNKS:
         return [
             LangChainDocument(page_content=body, metadata={**metadata, "page": page})
             for page, body in pages
@@ -140,42 +145,67 @@ async def reextract_or_stored(
         return DocumentProcessor.stored_text_extraction(doc.filename, doc.content)
     doc.content = extraction.text.strip()
     return extraction
-async def index_unprocessed_documents(db: Session) -> None:
-    documents = (
-        db.query(DBDocument)
-        .filter(DBDocument.is_processed.isnot(True), ~DBDocument.id.in_(db.query(RagChunk.document_id)))
-        .all()
-    )
-    if not documents:
-        return
-    rag_system = get_rag_system()
-    ocr = page_ocr(system_model_target(db, "pdf_ocr"))
-    missing_source_files = []
-    for doc in documents:
-        try:
-            extraction = await reextract_or_stored(doc, missing_source_files, ocr)
-            base_metadata = {
-                "source": doc.filename,
-                "document_id": doc.id,
-                "uploaded_by": doc.uploaded_by,
-                "content_type": doc.file_type,
-                "original_filename": doc.filename
-            }
-            langchain_docs, _, _ = await asyncio.to_thread(
-                process_document_for_rag,
-                extraction,
-                base_metadata,
-                rag_system
-            )
-            added_chunks = await asyncio.to_thread(rag_system.add_documents, langchain_docs)
-            doc.is_processed = True
-            db.commit()
-            logger.warning(f"文件 {doc.id} ({doc.filename}) 上傳時未完成索引，已補建 {added_chunks} 個切塊")
-        except Exception:
-            db.rollback()
-            logger.exception(f"補建文件 {doc.id} ({doc.filename}) 的索引失敗")
-    if missing_source_files:
-        logger.warning(f"以下文件的原始檔已遺失，改以資料庫內容補建索引，請重新上傳: {missing_source_files}")
+_rebuild_lock = asyncio.Lock()
+def remove_unfinished_chunks(db: Session) -> List[int]:
+    unfinished = db.query(DBDocument.id).filter(DBDocument.is_processed.isnot(True))
+    removed = db.query(RagChunk).filter(RagChunk.document_id.in_(unfinished)).delete(synchronize_session=False)
+    db.commit()
+    if removed:
+        logger.warning(f"已移除 {removed} 個索引未完成的文件片段，稍後重新建立")
+    return [document_id for document_id, in unfinished.order_by(DBDocument.id)]
+def _set_index_attempts(db: Session, document_id: int, attempts: int) -> bool:
+    db.rollback()
+    updated = db.query(DBDocument).filter(DBDocument.id == document_id).update({"index_attempts": attempts}, synchronize_session=False)
+    db.commit()
+    return bool(updated)
+async def index_unprocessed_documents(db: Session, document_ids: List[int]) -> None:
+    async with _rebuild_lock:
+        rag_system = get_rag_system()
+        ocr = page_ocr(system_model_target(db, "pdf_ocr"))
+        missing_source_files = []
+        for document_id in document_ids:
+            doc = db.get(DBDocument, document_id)
+            if doc is None or doc.is_processed:
+                continue
+            filename = doc.filename
+            attempts = doc.index_attempts or 0
+            if attempts >= MAX_STARTUP_INDEX_ATTEMPTS:
+                logger.error(
+                    f"文件 {document_id} ({filename}) 連續 {attempts} 次補建索引時服務中斷，不再自動重試；"
+                    "可以用「重建索引」再試一次，仍然失敗時請刪除後重新上傳"
+                )
+                continue
+            try:
+                doc.index_attempts = attempts + 1
+                db.commit()
+                extraction = await reextract_or_stored(doc, missing_source_files, ocr)
+                base_metadata = {
+                    "source": filename,
+                    "document_id": document_id,
+                    "uploaded_by": doc.uploaded_by,
+                    "content_type": doc.file_type,
+                    "original_filename": filename
+                }
+                langchain_docs, _, _ = await asyncio.to_thread(
+                    process_document_for_rag,
+                    extraction,
+                    base_metadata,
+                    rag_system
+                )
+                added_chunks = await asyncio.to_thread(rag_system.add_documents, langchain_docs)
+                doc.is_processed = True
+                db.commit()
+                logger.warning(f"文件 {document_id} ({filename}) 上傳時未完成索引，已補建 {added_chunks} 個切塊")
+            except asyncio.CancelledError:
+                _set_index_attempts(db, document_id, attempts)
+                raise
+            except Exception:
+                if _set_index_attempts(db, document_id, 0):
+                    logger.exception(f"補建文件 {document_id} ({filename}) 的索引失敗")
+                else:
+                    logger.info(f"文件 {document_id} ({filename}) 在補建索引時已刪除，略過")
+        if missing_source_files:
+            logger.warning(f"以下文件的原始檔已遺失，改以資料庫內容補建索引，請重新上傳: {missing_source_files}")
 @router.post("/upload")
 async def upload_document(
     request: Request,
@@ -254,6 +284,7 @@ async def upload_document(
                 extraction = await asyncio.to_thread(
                     DocumentProcessor.extract_document, file_path, up.content_type, ADMIN_UPLOAD_EXTRACTION_LIMITS, ocr
                 )
+                ensure_indexable(extraction)
                 content = extraction.text
             except ValueError as ve:
                 if os.path.exists(file_path):
@@ -403,6 +434,10 @@ def _document_source(db: Session, document_id: int) -> Tuple[DBDocument, Optiona
 def _read_file(path: str) -> bytes:
     with open(path, "rb") as handle:
         return handle.read()
+def _stored_preview(filename: str, path: str) -> bytes:
+    return preview_json(filename, _read_file(path), ADMIN_UPLOAD_EXTRACTION_LIMITS, False)
+def _stored_page(path: str, page: int) -> bytes:
+    return render_pdf_page(_read_file(path), page)
 @router.get("/{document_id}/preview")
 async def preview_document(
     document_id: int,
@@ -412,9 +447,12 @@ async def preview_document(
     doc, path = await asyncio.to_thread(_document_source, db, document_id)
     if path is None:
         return {**text_preview(doc.content or ""), "notice": "伺服器上找不到原始檔，以下是擷取出的文字"}
-    async with extraction_slots:
-        data = await asyncio.to_thread(_read_file, path)
-        return await asyncio.to_thread(build_preview, doc.filename, data, ADMIN_UPLOAD_EXTRACTION_LIMITS, False)
+    await asyncio.to_thread(db.close)
+    try:
+        preview = await extraction_slots.run(current_user["user_id"], _stored_preview, doc.filename, path)
+    except ExtractionBusy as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    return Response(content=preview, media_type="application/json")
 @router.get("/{document_id}/pages/{page}")
 async def document_page(
     document_id: int,
@@ -425,12 +463,13 @@ async def document_page(
     doc, path = await asyncio.to_thread(_document_source, db, document_id)
     if path is None:
         raise HTTPException(status_code=404, detail="伺服器上找不到原始檔")
-    async with extraction_slots:
-        data = await asyncio.to_thread(_read_file, path)
-        try:
-            image = await asyncio.to_thread(render_pdf_page, data, page)
-        except ConversationFileError:
-            raise HTTPException(status_code=404, detail="找不到這一頁")
+    await asyncio.to_thread(db.close)
+    try:
+        image = await extraction_slots.run(current_user["user_id"], _stored_page, path, page)
+    except ExtractionBusy as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except ConversationFileError:
+        raise HTTPException(status_code=404, detail="找不到這一頁")
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 def _log_summary_updated(request: Request, current_user: dict, document: DBDocument, regenerated: bool) -> None:
     log_security_event("ADMIN_DOCUMENT_SUMMARY_UPDATED", request=request, user_id=current_user["user_id"], details={
@@ -505,7 +544,6 @@ async def delete_document(
         raise HTTPException(status_code=404, detail="文件不存在")
     await delete_document_and_log(db, document, request, current_user)
     return {"message": "文件刪除成功"}
-_rebuild_lock = asyncio.Lock()
 @router.post("/rebuild-index")
 async def rebuild_index(
     request: Request,
@@ -513,7 +551,7 @@ async def rebuild_index(
     current_user: dict = Depends(get_current_admin_user)
 ):
     if _rebuild_lock.locked():
-        raise HTTPException(status_code=409, detail="索引重建正在進行中，請等待完成後再試")
+        raise HTTPException(status_code=409, detail="索引重建或補建正在進行中，請等待完成後再試")
     async with _rebuild_lock:
         try:
             result = await _rebuild_all_documents(db, current_user)
@@ -550,9 +588,10 @@ async def _rebuild_all_documents(db: Session, current_user: dict):
         total_records = 0
         missing_source_files = []
         failed_documents = []
+        deleted_count = 0
         ocr = page_ocr(system_model_target(db, "pdf_ocr"))
         summary_model = system_model_target(db, "document_summary")
-        for doc in documents_from_db:
+        for doc, document_id, filename in [(doc, doc.id, doc.filename) for doc in documents_from_db]:
             try:
                 extraction = await reextract_or_stored(doc, missing_source_files, ocr)
                 if not (doc.description or "").strip():
@@ -572,19 +611,28 @@ async def _rebuild_all_documents(db: Session, current_user: dict):
                 langchain_docs, qa_count, record_count = await asyncio.to_thread(
                     process_document_for_rag, extraction, base_metadata, rag_system
                 )
+                doc.is_processed = False
+                doc.index_attempts = 0
+                db.commit()
                 await asyncio.to_thread(rag_system.remove_document_by_id, doc.id)
                 chunks_added = await asyncio.to_thread(rag_system.add_documents, langchain_docs)
+                doc.is_processed = True
+                db.commit()
                 total_chunks += chunks_added or 0
                 total_qa_pairs += qa_count
                 total_records += record_count
                 logger.info(
                     f"處理文件 {doc.id} ({doc.filename}): {chunks_added} 個切塊（{qa_count} 個 Q&A 對、{record_count} 筆記錄）"
                 )
-            except Exception as e:
-                logger.exception(f"處理文件 {doc.id} ({doc.filename}) 失敗")
-                failed_documents.append({"document_id": doc.id, "filename": doc.filename})
-                continue
-        doc_count = len(documents_from_db)
+            except Exception:
+                db.rollback()
+                if db.get(DBDocument, document_id) is None:
+                    logger.info(f"文件 {document_id} ({filename}) 在重建索引時已刪除，略過")
+                    deleted_count += 1
+                    continue
+                logger.exception(f"處理文件 {document_id} ({filename}) 失敗")
+                failed_documents.append({"document_id": document_id, "filename": filename})
+        doc_count = len(documents_from_db) - deleted_count
         vector_count = rag_system.index.ntotal
         logger.info(
             f"索引重建完成: {doc_count} 份文件 -> {vector_count} 個向量塊 "

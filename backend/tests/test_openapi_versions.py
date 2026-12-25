@@ -1,7 +1,7 @@
 import json
 import pytest
 from app.core.error_response import SafeClientError
-from app.services import openapi_documents
+from app.services import openapi_documents, openapi_schema
 from app.services.openapi_parser import OpenApiParser
 async def parse(spec, base=None):
     return await OpenApiParser.parse(json.dumps(spec) if isinstance(spec, dict) else spec, base, [])
@@ -260,3 +260,85 @@ async def test_duplicate_tool_names_get_distinct_suffixes():
             "paths": {"/a": {"get": {"operationId": "get-item"}}, "/b": {"get": {"operationId": "get_item"}}}}
     names = [e["name"] for e in (await parse(spec))["endpoints"]]
     assert names == ["get_item", "get_item_2"]
+def one_operation(**fields):
+    return {"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "servers": [{"url": "https://api.example.com"}], "paths": {"/items": {"post": {"operationId": "x", **fields}}}}
+OWNER, SIZE, NULL = {"type": "object", "properties": {"color": {"type": "string"}}}, {"type": "object", "properties": {"size": {"type": "string"}}}, {"type": "null"}
+@pytest.mark.anyio
+@pytest.mark.parametrize("schema, fields, is_open", [
+    ({"anyOf": [NULL, OWNER]}, {"color"}, None),
+    ({"anyOf": [NULL, {**OWNER, "additionalProperties": True}]}, {"color"}, True),
+    ({"anyOf": [OWNER, SIZE, NULL]}, {"color", "size"}, None),
+    ({"anyOf": [OWNER, {"type": "string"}, SIZE]}, {"color", "size"}, None),
+    ({"anyOf": [OWNER, {**SIZE, "additionalProperties": True}]}, {"color", "size"}, True),
+    ({"anyOf": [OWNER, {"type": "object"}]}, {"color"}, True),
+    ({**OWNER, "anyOf": [{"type": "object", "required": ["color"]}, {"type": "object", "required": ["size"]}]}, {"color"}, None),
+    ({**OWNER, "additionalProperties": False, "oneOf": [{**SIZE, "additionalProperties": True}, OWNER]}, {"color", "size"}, False),
+])
+async def test_object_options_keep_their_fields(schema, fields, is_open):
+    result = await parse(one_operation(parameters=[{"name": "q", "in": "query", "schema": schema}]))
+    found = result["endpoints"][0]["parameters_schema"]["properties"]["q"]
+    assert (found["type"], set(found["properties"]), found.get("additionalProperties")) == ("object", fields, is_open)
+@pytest.mark.anyio
+async def test_nullable_values_are_described_without_the_null_option():
+    result = await parse(one_operation(parameters=[{"name": "q", "in": "query", "schema": {"anyOf": [NULL, {"type": "integer", "description": "數量"}]}}]))
+    assert result["endpoints"][0]["parameters_schema"]["properties"]["q"] == {"type": "integer", "description": "數量"}
+@pytest.mark.anyio
+@pytest.mark.parametrize("media, extra, expected", [
+    ("application/x-www-form-urlencoded", {"additionalProperties": True}, {"additional_properties": True}),
+    ("application/x-www-form-urlencoded", {"additionalProperties": False}, None),
+    ("application/x-www-form-urlencoded", {}, None),
+    ("application/xml", {"additionalProperties": True}, {"additional_properties": True, "xml_root": "root"}),
+])
+async def test_flattened_bodies_keep_additional_properties(media, extra, expected):
+    result = await parse(one_operation(requestBody={"content": {media: {"schema": {**OWNER, **extra}}}}))
+    endpoint = result["endpoints"][0]
+    assert set(endpoint["parameters_schema"]["properties"]) == {"color"}
+    assert endpoint["param_styles"].get("$body") == expected
+@pytest.mark.anyio
+@pytest.mark.parametrize("name, siblings, is_open", [
+    ("free", {}, True), ("alias", {}, True), ("noted", {}, True), ("free", {"description": "d"}, True), ("alias", {"example": {"color": "red"}}, True),
+    ("required", {}, None), ("fields", {}, None), ("loop", {}, None), ("missing", {}, None), ("named", {}, None), ("free", {"required": ["color"]}, None),
+])
+async def test_referenced_options_are_open_only_for_free_form_objects(name, siblings, is_open):
+    reference = "#/components/schemas/"
+    schemas = {
+        "free": {"type": "object", "description": "d"}, "alias": {"$ref": f"{reference}free"}, "required": {"type": "object", "required": ["color"]}, "fields": SIZE,
+        "loop": {"$ref": f"{reference}loop"}, "named": {"type": "object", "propertyNames": {"enum": ["size"]}},
+        "noted": {"type": "object", "example": {"color": "red"}, "default": {}, "nullable": True, "x-note": "n", "properties": {}},
+    }
+    spec = one_operation(parameters=[{"name": "q", "in": "query", "schema": {"anyOf": [OWNER, {"$ref": f"{reference}{name}", **siblings}]}}])
+    result = await parse({**spec, "components": {"schemas": schemas}})
+    assert result["endpoints"][0]["parameters_schema"]["properties"]["q"].get("additionalProperties") is is_open
+@pytest.mark.anyio
+@pytest.mark.parametrize("schema, is_open", [
+    ({"type": "object", "patternProperties": {"^x-": {}}, "additionalProperties": False}, True),
+    ({"patternProperties": {"^x-": {}}}, True),
+    ({**OWNER, "if": {}, "then": SIZE}, True),
+    ({"allOf": [OWNER, {"if": {}, "else": SIZE}]}, True),
+    ({**OWNER, "dependentSchemas": {"color": SIZE}}, True),
+    ({**OWNER, "if": SIZE, "then": {"required": ["color"]}}, None),
+    ({**OWNER, "patternProperties": {}, "additionalProperties": False}, False),
+])
+async def test_names_that_cannot_be_listed_leave_the_object_open(schema, is_open):
+    result = await parse(one_operation(parameters=[{"name": "q", "in": "query", "schema": schema}]))
+    found = result["endpoints"][0]["parameters_schema"]["properties"]["q"]
+    assert found["type"] == "object" and found.get("additionalProperties") is is_open
+@pytest.mark.anyio
+async def test_unions_of_references_do_not_use_up_the_reference_limit(monkeypatch):
+    monkeypatch.setattr(openapi_schema, "MAX_OPENAPI_SCHEMA_REFS", 5)
+    owner, size, free, text = ({"$ref": f"#/components/schemas/{name}"} for name in ("owner", "size", "free", "text"))
+    schema = {"type": "object", "properties": {"either": {"anyOf": [owner, size, text]}, "any": {"anyOf": [OWNER, free]}, "last": size}}
+    spec = one_operation(parameters=[{"name": "q", "in": "query", "schema": schema}])
+    result = await parse({**spec, "components": {"schemas": {"owner": OWNER, "size": SIZE, "free": {"type": "object"}, "text": {"type": "string", "enum": ["a"]}}}})
+    fields = result["endpoints"][0]["parameters_schema"]["properties"]["q"]["properties"]
+    assert set(fields["either"]["properties"]) == {"color", "size"} and "additionalProperties" not in fields["either"]
+    assert fields["any"]["additionalProperties"] is True and set(fields["last"]["properties"]) == {"size"}
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit, fields, is_open", [(2, {"color", "size"}, None), (1, {"color"}, True)])
+async def test_unions_with_an_option_over_the_reference_limit_are_open(monkeypatch, limit, fields, is_open):
+    monkeypatch.setattr(openapi_schema, "MAX_OPENAPI_SCHEMA_REFS", limit)
+    schema = {"anyOf": [{"$ref": "#/components/schemas/owner"}, {"$ref": "#/components/schemas/size"}]}
+    spec = one_operation(parameters=[{"name": "q", "in": "query", "schema": schema}])
+    result = await parse({**spec, "components": {"schemas": {"owner": OWNER, "size": SIZE}}})
+    found = result["endpoints"][0]["parameters_schema"]["properties"]["q"]
+    assert set(found["properties"]) == fields and found.get("additionalProperties") is is_open

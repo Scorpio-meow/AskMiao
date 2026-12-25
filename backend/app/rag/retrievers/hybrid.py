@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Iterable, List, Tuple, Dict, Optional, Sequence
+from typing import Callable, Iterable, List, Tuple, Dict, Optional, Sequence
 import hashlib
 import os
 import re
@@ -40,8 +40,7 @@ def overlap_length(head: str, tail: str) -> int:
         if head.endswith(tail[:size]):
             return size
     return 0
-def matches_target_document(doc: Document, target_document: str) -> bool:
-    target = target_document.strip().lower()
+def matches_target_document(doc: Document, target: str) -> bool:
     return (
         target in (doc.metadata.get("source", "")).lower()
         or target in (doc.metadata.get("original_filename", "")).lower()
@@ -55,30 +54,32 @@ def reciprocal_rank_fusion(
             entry = fused.setdefault(doc.metadata["chunk_id"], [doc, 0.0])
             entry[1] += 1.0 / (rrf_k + rank)
     return sorted(((doc, score) for doc, score in fused.values()), key=lambda x: x[1], reverse=True)
-def find_exact_matches(query: str, documents: Iterable[Document]) -> List[Tuple[Document, float]]:
+def exact_matcher(query: str) -> Callable[[Iterable[Document]], List[Tuple[Document, float]]]:
     url_match = re.search(r'https?://[^\s"\'<>]+', query)
     id_match = re.search(r'/post/([A-Za-z0-9_-]+)', query)
     user_match = USER_HANDLE_PATTERN.search(query)
     query_date_values = query_dates(query)
-    target_url = url_match.group(0).rstrip('/>"\'') if url_match else None
+    target_url = url_match.group(0).rstrip('/>"\'').lower() if url_match else None
     target_id = id_match.group(1) if id_match else None
-    target_user = user_match.group(0) if user_match else None
-    if not (target_url or target_id or target_user or query_date_values):
-        return []
+    target_user = user_match.group(0).lower() if user_match else None
     dates = date_pattern(forms_for(query_date_values)) if query_date_values else None
-    matches: List[Tuple[Document, float]] = []
-    for doc in documents:
-        c = doc.page_content
-        c_lower = c.lower()
-        if target_url and target_url.lower() in c_lower:
-            matches.append((doc, URL_MATCH_SCORE))
-        elif target_id and target_id in c:
-            matches.append((doc, POST_ID_MATCH_SCORE))
-        elif dates is not None and dates.search(c):
-            matches.append((doc, DATE_MATCH_SCORE))
-        elif target_user and target_user.lower() in c_lower:
-            matches.append((doc, USER_MATCH_SCORE))
-    return matches
+    def find(documents: Iterable[Document]) -> List[Tuple[Document, float]]:
+        matches: List[Tuple[Document, float]] = []
+        if not (target_url or target_id or target_user or dates):
+            return matches
+        for doc in documents:
+            c = doc.page_content
+            c_lower = c.lower()
+            if target_url and target_url in c_lower:
+                matches.append((doc, URL_MATCH_SCORE))
+            elif target_id and target_id in c:
+                matches.append((doc, POST_ID_MATCH_SCORE))
+            elif dates is not None and dates.search(c):
+                matches.append((doc, DATE_MATCH_SCORE))
+            elif target_user and target_user in c_lower:
+                matches.append((doc, USER_MATCH_SCORE))
+        return matches
+    return find
 def disable_openvino_telemetry() -> None:
     from openvino_telemetry.utils.opt_in_checker import ConsentCheckResult, OptInChecker
     checker = OptInChecker()
@@ -224,10 +225,10 @@ class HybridRetriever:
             logits.extend(np.asarray(output, dtype=float).reshape(-1).tolist())
         return logits
     def hybrid_search(
-        self, query: str, query_embedding: np.ndarray, chunk_ids: Optional[List[int]] = None
+        self, bm25_terms: List, query_embedding: np.ndarray, chunk_ids: Optional[List[int]] = None
     ) -> List[Tuple[Document, float]]:
         vector_results = self.vector_store.search(query_embedding, self.top_k, chunk_ids=chunk_ids)
-        bm25_results = self.bm25_store.search(query, self.vector_store.chunks, self.top_k, chunk_ids=chunk_ids)
+        bm25_results = self.bm25_store.search(bm25_terms, self.vector_store.chunks, self.top_k, chunk_ids=chunk_ids)
         fused = reciprocal_rank_fusion([vector_results, bm25_results], self.rrf_k)
         return fused[: self.rerank_top_k]
     def _relevance(self, query: str, documents: List[Document]) -> List[float]:
@@ -243,20 +244,22 @@ class HybridRetriever:
         return scores.tolist()
     def rank(self, query: str, target_document: Optional[str] = None) -> List[RetrievedChunk]:
         query_embedding = self.vector_store.embed_query(query)
+        find_exact_matches = exact_matcher(query)
+        bm25_terms = self.bm25_store.query_terms(query)
+        target = target_document.strip().lower() if target_document else None
         with self.vector_store.lock:
             chunk_ids = None
-            if target_document:
+            if target is not None:
                 chunk_ids = [
                     chunk_id for chunk_id, doc in self.vector_store.chunks.items()
-                    if matches_target_document(doc, target_document)
+                    if matches_target_document(doc, target)
                 ]
             exact = find_exact_matches(
-                query,
                 self.vector_store.chunks.values() if chunk_ids is None
                 else (self.vector_store.chunks[chunk_id] for chunk_id in chunk_ids)
             )
             exact = sorted(exact, key=lambda item: item[1], reverse=True)[: self.rerank_top_k]
-            fused = self.hybrid_search(query, query_embedding, chunk_ids)
+            fused = self.hybrid_search(bm25_terms, query_embedding, chunk_ids)
             exact_ids = {doc.metadata["chunk_id"] for doc, _ in exact}
             fused = [(doc, score) for doc, score in fused if doc.metadata["chunk_id"] not in exact_ids]
             max_fused = max((score for _, score in fused), default=0.0)
