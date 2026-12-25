@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **2026.12.1**（從 2026.12.0 升級見 [升級指南](upgrading.md#從-2026120-升級到-2026121)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 本文件逐一說明後端 `backend/.env` 與前端 `frontend/.env` 的每個設定、預設值與實際作用，適用於 **2026.12.2**（從 2026.12.1 升級見 [升級指南](upgrading.md#從-2026121-升級到-2026122)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -105,7 +105,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（2026.12.1） |
+| 供應商 | 預先帶入的模型（2026.12.2） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`、`claude-fable-5-2`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-opus-5`、`claude-sonnet-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
@@ -158,7 +158,7 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 
 - 需要 vLLM 0.23.0 以上。0.18.0 之前不接受 `none`（連線測試會失敗），0.21.0 之前不接受 `minimal`、`xhigh`、`max`，選到時回傳 `400`；0.21、0.22 雖然都接受，但 `none` 不會關閉思考。
 - 思考程度直接以 `reasoning_effort` 送出（`none` 至 `max`），由 vLLM 依模型的對話範本套用，例如 Qwen3 選 `none` 時關閉思考。
-- 輸出 token 上限選填，設定時以 `max_completion_tokens` 送出，思考內容也計入；留空時由 vLLM 依模型的上下文長度決定。有設定時，後端從 `{API 位址}/models` 讀取模型的上下文長度（`max_model_len`，每 5 分鐘重新讀取）；上限大於或等於上下文長度時不送出，改由 vLLM 依剩餘長度決定，避免 vLLM 回傳 `400`；讀不到上下文長度時照設定值送出。vLLM 0.23 會把這個上限從上下文長度預留給輸出，提示詞加上上限超過上下文長度時同樣回傳 `400`；帶著上限的請求收到 `400` 時，後端拿掉上限再送一次。
+- 輸出 token 上限選填，設定時以 `max_completion_tokens` 送出，思考內容也計入；留空時由 vLLM 依模型的上下文長度決定。vLLM 伺服器的 generation config 有設定 `max_new_tokens` 時，每次輸出都以它為上限，連線設定更大的值也沒有作用；要產生長檔案（例如完整的網頁）時，請在模型伺服器調高。連線有設定上限時，後端從 `{API 位址}/models` 讀取模型的上下文長度（`max_model_len`，每 5 分鐘重新讀取）；上限大於或等於上下文長度時不送出，改由 vLLM 依剩餘長度決定，避免 vLLM 回傳 `400`；讀不到上下文長度時照設定值送出。vLLM 0.23 會把這個上限從上下文長度預留給輸出，提示詞加上上限超過上下文長度時同樣回傳 `400`；帶著上限的請求收到 `400` 時，後端拿掉上限再送一次。
 - vLLM 以 `--api-key` 啟動時，在連線填入同一把金鑰；沒有設定時金鑰留空。
 - 模型名稱與 `vllm serve` 載入的模型（或 `--served-model-name`）相同，可以按「從 API 取得模型」讀取 `/v1/models`。
 - vLLM 通常架在內部網路，請由管理員設為共用連線；一般帳號的個人連線只能連到公開位址。
@@ -559,7 +559,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_QUESTION_ANSWER_CHARS` | 2,000 字元 | 使用者回答的長度上限 |
 | `MAX_STEP_NOTE_CHARS` | 300 字元 | 研究步驟進度說明的長度上限，超過的部分截斷 |
 | `MAX_STEP_ARGUMENT_CHARS`、`MAX_STEP_ARGUMENTS` | 8,000 字元、50 個 | 研究步驟紀錄中工具參數的合計長度，超過時只列出前 50 個參數並縮短各自的內容；核准卡片與工具收到的仍是完整參數 |
-| `FILE_CHECK_ITEMS` | 20 | 建檔結構檢查最多列出幾個標題、工作表或投影片標題 |
+| `FILE_CHECK_ITEMS` | 20 | 建檔結構檢查最多列出幾個標題、工作表或投影片標題，以及網頁檔最多列出幾個外部網站 |
 | `MAX_AGENT_INSTRUCTIONS_CHARS` | 4,000 字元 | 組織指示與個人指示各自的長度上限 |
 | `MAX_SUBAGENT_TASKS` | 3 | `delegate_research` 一次最多幾個子任務，也就是同時執行的子代理數 |
 | `MAX_SUBAGENT_TURNS` | 8 | 每個子代理最多呼叫模型幾輪，用完時請它依現有資料回報 |

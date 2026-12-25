@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **2026.12.1**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **2026.12.2**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. The subsystems have their own documents: [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); the trade-offs behind the design are recorded in the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -168,6 +168,7 @@ AskMiao/
 │   │   │   ├── conversation_files.py   # Conversation file storage and quotas
 │   │   │   ├── file_builders.py        # Creates and edits Word, Excel, PowerPoint, PDF, and other files
 │   │   │   ├── file_preview.py         # File previews and structure checks
+│   │   │   ├── web_page_check.py       # Finds what the preview blocks in web page files
 │   │   │   ├── openapi_*.py, jsonpath.py, arazzo.py  # OpenAPI, Overlay, and Arazzo parsing
 │   │   │   ├── spec_budget.py, linear_regex.py  # Work budget while parsing specs, linear-time regex matching
 │   │   │   ├── api_tool_request.py     # Parameter serialization for custom API tools
@@ -495,7 +496,7 @@ The value in brackets is the request ID. `AccessLogMiddleware` (pure ASGI, insid
 | Access | `app.access` | `INFO`; `WARNING` for `5xx` or an exception | One line per `/api` request when it ends: `method`, `path`, `query_keys` (parameter names only), `status`, `duration_ms` (streamed responses count until the last byte), `bytes`, `ip`, `user` (the account id from the token or a successful login, `-` when anonymous), `error` (exception class) |
 | Model calls | `app.core.llm_client` | `INFO` for start, completion, and cancellation; `WARNING` for failures | Start: `mode` (`chat`/`stream`), `provider`, `model`, `host`, `messages`, `prompt_chars`, `images`, `tools`, `reasoning`, `timeout_s`. Completion: `duration_ms`, `output_chars`, `tool_calls`, `stop_reason`, and the usage the provider returned: `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens` (Claude reports `cache_read_tokens` and `cache_creation_tokens`, plus `served_model` when the server switched models; Ollama adds `load_ms`, `prompt_eval_ms`, `eval_ms`, and `total_ms`). Streams add `first_chunk_ms` and `chunks`. Failure: `error` (exception class), `detail`, `timeout_s` |
 | Tool calls | `app.rag.tools` | `INFO` on success; `WARNING` when the result has an `error` or the tool raises | `tool`, `kind` (`builtin`, `skill_script`, `mcp`, `api`), `user` (the asking account's id), `status` (`ok`, `error`, `exception`, `cancelled`), `duration_ms`, `arg_keys` (parameter names only), `result_chars`, `error` |
-| Tool calls that did not run | `app.rag.agent` | `INFO` | Calls the research loop blocked or skipped: `tool`, `status` (`refused` when a research rule refused it, `not_approved` when the user declined or the approval timed out, `approval_unavailable` when no user could approve), `duration_ms` (including time spent waiting for approval) |
+| Tool calls that did not run | `app.rag.agent` | `INFO` | Calls the research loop blocked or skipped: `tool`, `status` (`refused` when a research rule refused it or the model's output limit cut off its arguments, `not_approved` when the user declined or the approval timed out, `approval_unavailable` when no user could approve), `duration_ms` (including time spent waiting for approval) |
 | Rate limiting | `app.core.security` | `WARNING` | Two lines per client IP and window: when it is first blocked (`ip`, `path`, `limit`, `period_s`) and when the window ends (`blocked` and the count per path, up to `MAX_RATE_LIMIT_LOGGED_PATHS` paths) |
 
 The exception class of a model timeout shows where the call got stuck: `ConnectTimeout` means the server could not be reached, `PoolTimeout` that no connection pool slot freed up, and `ReadTimeout` that the request was sent but nothing arrived for `timeout_s` seconds in a row (when a final answer is regenerated, whether `first_chunk_ms` has a value tells a reply that never started from one that stalled). On success, Ollama's `load_ms`, `prompt_eval_ms`, and `eval_ms` are the time spent loading the model, reading the prompt, and generating the answer.

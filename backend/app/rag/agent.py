@@ -62,6 +62,16 @@ class ModelCallFailed(Exception):
         super().__init__(detail.format(error_id=error_id))
         self.error_id = error_id
         self.steps_ran = steps_ran
+def cut_off_tool_call(calls: List[Dict[str, Any]], stats: Dict[str, Any], endpoint: LlmEndpoint) -> Optional[Dict[str, Any]]:
+    if not hit_output_limit(stats) or endpoint.provider == "ollama":
+        return None
+    function = calls[-1].get("function", {})
+    if isinstance(function.get("arguments"), str):
+        try:
+            json.loads(function["arguments"])
+        except ValueError:
+            function["arguments"] = "{}"
+    return calls[-1]
 def parse_arguments(raw_args: Any) -> Dict[str, Any]:
     if isinstance(raw_args, str):
         try:
@@ -234,7 +244,10 @@ class ResearchAgent:
         ]
         for turns_used in range(1, MAX_SUBAGENT_TURNS + 1):
             clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
-            reply = await chat_completion(messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort)
+            stats: Dict[str, Any] = {}
+            reply = await chat_completion(
+                messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort, on_stats=stats.update
+            )
             calls = reply.get("tool_calls")
             if not calls:
                 content = await asyncio.to_thread(session.drop_unknown_citations, strip_tool_result_blocks(reply.get("content") or ""))
@@ -243,6 +256,7 @@ class ResearchAgent:
                 messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             messages.append(reply)
+            cut_off_call = cut_off_tool_call(calls, stats, endpoint)
             note = turn_note(reply.get("content"))
             for call in calls:
                 await asyncio.sleep(0)
@@ -254,7 +268,7 @@ class ResearchAgent:
                 note = None
                 await events.put({"event": "step_start", "data": {"step": step, "tool": name, "arguments": shown_args, **labelled}})
                 started = time.time()
-                output = session.refuse_tool_call(name, args)
+                output = {"error": prompts.TOOL_CALL_CUT_OFF} if call is cut_off_call else session.refuse_tool_call(name, args)
                 if output is None and name not in SUBAGENT_TOOL_NAMES:
                     output = {"error": prompts.SUBAGENT_TOOL_UNAVAILABLE}
                 if output is None:
@@ -495,6 +509,7 @@ class ResearchAgent:
                 messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             messages.append(assistant_msg)
+            cut_off_call = cut_off_tool_call(tool_calls, turn_stats, endpoint)
             note = turn_note(assistant_msg.get("content"))
             for tc in tool_calls:
                 await asyncio.sleep(0)
@@ -502,7 +517,7 @@ class ResearchAgent:
                 fn_name = fn.get("name", "")
                 args = with_original_options(parse_arguments(fn.get("arguments", {})), option_values.get(fn_name, {}))
                 if agent_mode and fn_name == UPDATE_PLAN_TOOL_NAME:
-                    new_plan, plan_error = parse_plan(args)
+                    new_plan, plan_error = (None, prompts.TOOL_CALL_CUT_OFF) if tc is cut_off_call else parse_plan(args)
                     if new_plan is None:
                         plan_output: Dict[str, Any] = {"error": plan_error}
                     else:
@@ -533,7 +548,7 @@ class ResearchAgent:
                     }
                 }
                 tool_start = time.time()
-                tool_output = session.refuse_tool_call(fn_name, args)
+                tool_output = {"error": prompts.TOOL_CALL_CUT_OFF} if tc is cut_off_call else session.refuse_tool_call(fn_name, args)
                 skipped_status = "refused" if tool_output is not None else None
                 user_answer: Optional[str] = None
                 if tool_output is None and agent_mode and fn_name == ASK_USER_TOOL_NAME:

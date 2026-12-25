@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [2026.12.2](#2026122---2026-12-25) | 2026-12-25 | Web pages made by the research assistant display and work in the preview, and anything the preview blocks is fixed before the model reports; the preview lists the outside sites it did not load from; long files are no longer rewritten over and over because of a missing filename or a cut-off reply |
 | [2026.12.1](#2026121---2026-12-25) | 2026-12-25 | Hardening based on the full security audit: untrusted content has processing limits everywhere, parsing processes cannot use the network and are not shared between users, and opening a URL found in content needs approval once internal data has been read; an optional email service verifies addresses on registration and on changes; `.env` must gain `EMAIL_ENABLED`, and with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` |
 | [2026.12.0](#2026120---2026-12-23) | 2026-12-23 | Web page previews no longer run scripts by default, and tools listed by a skill need approval by default; attachments, web pages, and tool descriptions are less able to pass for the system, and document parsing, logs, and container permissions are tightened further; versions are now year.month.number |
 | [12.0.0](#1200---2026-12-22) | 2026-12-22 | Documents are parsed in separate processes that are killed past a time or memory limit; deployments that use `deploy/` must add `BACKEND_MEMORY_LIMIT` to `deploy/.env` |
@@ -75,6 +76,17 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [2026.12.2] - 2026-12-25
+
+### Changed
+
+- **Web pages made by the research assistant display and work in the preview**: the tool description now asks for all styles and scripts in one file, without a CDN unless the user asks for one, and without `alert`, `confirm`, `prompt`, or a form's `submit` event; prototypes with several roles show them side by side, interface text defaults to Traditional Chinese, and the main flow is walked through before saving. When a page still uses something the preview blocks, or is blank because `<style>` was not closed, `check.problem` in the tool result lists each one and tells the model to fix it before reporting; what a page uploaded by the user already had is left alone.
+- **The web page preview names the sites it did not load from**: when a page loads styles, images, scripts, or data from other sites, the preview lists them above the page instead of only showing an unstyled page. The preview JSON of web page files has a new `outside_hosts` field.
+
+### Fixed
+
+- **Long files are no longer rewritten over and over because of a small model slip**: when the model creates a web page without a filename, the file is named after the page title; a tool call whose arguments are incomplete because the reply reached the output token limit is no longer run, and the model is told to write a shorter version first and add the rest in steps (Claude and models on the Responses API still report an error).
 
 ## [2026.12.1] - 2026-12-25
 

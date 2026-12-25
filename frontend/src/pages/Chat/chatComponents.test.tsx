@@ -570,7 +570,7 @@ describe('file preview', () => {
     expect(buttonNamed(renderPreview({ type: 'pages', page_count: 50 }), '顯示更多頁')).toBeUndefined();
   });
   it('shows a web page with preview and source tabs, a desktop layout switch and a reload button', () => {
-    const page: FilePreview = { type: 'html', text: '<h1>首頁</h1>', truncated: false };
+    const page: FilePreview = { type: 'html', text: '<h1>首頁</h1>', truncated: false, outside_hosts: [] };
     const html = renderToStaticMarkup(<PreviewContent preview={page} source={{ ...previewSource, viewUrl: async () => '/view' }} />);
     expect(buttons(html).filter((button) => button.attrs.includes('role="tab"')).map((button) => button.text)).toEqual(['預覽', '原始碼']);
     expect(buttons(html).find((button) => button.attrs.includes('aria-label="電腦版面"'))?.attrs).toContain('aria-pressed="false"');
@@ -580,11 +580,17 @@ describe('file preview', () => {
   });
   it('offers to run scripts only when the web page has some', () => {
     const runButton = (text: string, truncated = false) =>
-      buttons(renderPreview({ type: 'html', text, truncated })).some((button) => button.text === '執行腳本');
+      buttons(renderPreview({ type: 'html', text, truncated, outside_hosts: [] })).some((button) => button.text === '執行腳本');
     expect(runButton('<h1>首頁</h1><p>JavaScript 教學</p>')).toBe(false);
     expect(runButton('<script>draw()</script>')).toBe(true);
     expect(runButton('<button onclick="next()">下一頁</button>')).toBe(true);
     expect(runButton('<h1>首頁</h1>', true)).toBe(true);
+  });
+  it('names the sites a web page cannot load from in the preview', () => {
+    const shown = (outside_hosts: string[]) => textOf(renderPreview({ type: 'html', text: '<h1>首頁</h1>', truncated: false, outside_hosts }));
+    expect(shown([])).not.toContain('其他網站');
+    expect(shown(['cdn.tailwindcss.com', 'fonts.googleapis.com'])).toContain('要從 cdn.tailwindcss.com、fonts.googleapis.com 載入');
+    expect(shown(['a.example', 'b.example', 'c.example', 'd.example'])).toContain('要從 a.example、b.example、c.example 等網站載入');
   });
   it('scales the desktop layout down to the panel width and leaves wide panels alone', () => {
     expect(desktopFrame(640, 400)).toEqual({ width: '1280px', height: '800px', transform: 'scale(0.5)' });

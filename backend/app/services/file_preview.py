@@ -33,6 +33,7 @@ from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocxTableTexts
 from app.services.file_builders import decode_text, run_file_job, with_checked_file
 from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
+from app.services.web_page_check import blocked_in_preview
 HTML_EXTENSIONS = (".html", ".htm")
 LINK_TAG = re.compile(r"<link(?=[\s/>])", re.IGNORECASE)
 FRAME_TAG = re.compile(r"<(/?)(i?frame)(?=[\s/>])", re.IGNORECASE)
@@ -264,7 +265,8 @@ def _preview(filename: str, data: bytes, limits: ExtractionLimits, allow_html: b
     if extension == ".pptx":
         return with_checked_file(data, extension, limits, _pptx_slides)
     if allow_html and extension in HTML_EXTENSIONS:
-        return {"type": "html", **_clip(data.decode("utf-8-sig", errors="replace"))}
+        hosts = blocked_in_preview(_page_text(data)).get("outside_hosts", [])
+        return {"type": "html", "outside_hosts": hosts, **_clip(data.decode("utf-8-sig", errors="replace"))}
     text = _decoded(data)
     if extension == ".csv":
         return _csv_sheets(filename, text)
@@ -278,7 +280,15 @@ def build_preview(filename: str, data: bytes, limits: ExtractionLimits, allow_ht
         return run_file_job(_preview, limits, filename, data, limits, allow_html)
     except ConversationFileError as e:
         return {"type": "unsupported", "reason": str(e)}
+def _web_page_check(data: bytes) -> Dict[str, Any]:
+    page = _page_text(data)
+    return {"characters": len(page), "lines": page.count("\n") + 1, "blocked": blocked_in_preview(page)}
 def structure_check(filename: str, data: bytes, limits: ExtractionLimits) -> Dict[str, Any]:
+    if extension_of(filename) in HTML_EXTENSIONS:
+        try:
+            return run_file_job(_web_page_check, limits, data)
+        except ConversationFileError as e:
+            return {"problem": str(e)}
     preview = build_preview(filename, data, limits, False)
     kind = preview["type"]
     if kind == "pages":

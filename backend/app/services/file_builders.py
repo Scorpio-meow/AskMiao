@@ -8,6 +8,7 @@ import tempfile
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from functools import cache, partial
+from html import unescape
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 import pymupdf
 from docx import Document as WordDocument
@@ -45,6 +46,8 @@ from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocumentProcessor, DocumentRejected, spend_text
 from app.services.parse_sandbox import run_isolated
 from app.services.structured_data import TextBudget
+WEB_PAGE_START = re.compile(r"\s{0,100}(?:<!doctype html|<html)\b", re.IGNORECASE)
+WEB_PAGE_TITLE = re.compile(r"<title>([^<]{1,100})</title", re.IGNORECASE)
 CREATABLE_EXTENSIONS = (".md", ".txt", ".csv", ".json", ".html", ".docx", ".xlsx", ".pptx", ".pdf")
 TEXT_EXTENSIONS = (".md", ".txt", ".csv", ".json", ".html", ".htm", ".css", ".js", ".ts", ".py")
 TEXT_ENCODINGS = ("utf-8-sig", "big5", "gbk", "gb2312")
@@ -350,6 +353,12 @@ def _build_pptx(slides: List[Dict[str, Any]]) -> bytes:
     buffer = io.BytesIO()
     presentation.save(buffer)
     return buffer.getvalue()
+def web_page_filename(content: Any) -> Optional[str]:
+    if not isinstance(content, str) or not WEB_PAGE_START.match(content) or "</html>" not in content[-200:].lower():
+        return None
+    title = WEB_PAGE_TITLE.search(content, 0, 20_000)
+    name = re.sub(r'[\s\x00-\x1f<>:"/\\|?*]+', " ", unescape(title[1])).strip(" .") if title else ""
+    return f"{name or '網頁'}.html"
 def build_file(extension: str, payload: Dict[str, Any], replaced_text: str = "") -> bytes:
     original, used, raw = OriginalText(replaced_text), Counter(), Counter()
     def noted(text: str) -> str:

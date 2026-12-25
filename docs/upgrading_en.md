@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 2026.12.1 to 2026.12.2](#upgrading-from-2026121-to-2026122)
 - [Upgrading from 2026.12.0 to 2026.12.1](#upgrading-from-2026120-to-2026121)
   - [New required variable (every environment)](#new-required-variable-every-environment)
   - [New required variable (`deploy/`)](#new-required-variable-deploy)
@@ -69,6 +70,16 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 2026.12.1 to 2026.12.2
+
+For upgrading from 2026.12.1 to 2026.12.2 (2026-12-25); see the [CHANGELOG](../CHANGELOG_en.md#2026122---2026-12-25) for the full list of changes. This release improves the web page files that the research assistant makes and the web page preview: neither `.env` nor `deploy/.env` needs changes, and the database does not change; with `deploy/`, rebuild the images as usual. Update the frontend and the backend together, and ask users to reload pages they already have open.
+
+- Web page files made before the upgrade do not change; the preview lists the sites it did not load from. To have one display properly in the preview, ask the research assistant to make it again or to edit it.
+- Programs that call the file preview endpoint themselves: the JSON of web page files has a new `outside_hosts` field, which can be ignored.
+- When vLLM serves the model, the output limit of the model server can cut off very long web pages; raise `max_new_tokens` on the model server, see [Connecting vLLM](configuration_en.md#connecting-vllm).
+
+To roll back to 2026.12.1, switch back to the older code.
 
 ## Upgrading from 2026.12.0 to 2026.12.1
 

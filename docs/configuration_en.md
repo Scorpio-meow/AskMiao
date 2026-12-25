@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **2026.12.1** (to upgrade from 2026.12.0, see the [upgrade guide](upgrading_en.md#upgrading-from-2026120-to-2026121)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> Every setting in the backend `backend/.env` and the frontend `frontend/.env`, with its default and what it actually does, as of **2026.12.2** (to upgrade from 2026.12.1, see the [upgrade guide](upgrading_en.md#upgrading-from-2026121-to-2026122)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -105,7 +105,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (2026.12.1) |
+| Provider | Prefilled models (2026.12.2) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`, `claude-fable-5-2`, `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
@@ -158,7 +158,7 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 
 - vLLM 0.23.0 or later is required. Before 0.18.0, `none` is rejected (so the connection test fails), and before 0.21.0, `minimal`, `xhigh`, and `max` are rejected with `400`; 0.21 and 0.22 accept every level, but `none` does not turn thinking off.
 - The reasoning level is sent as `reasoning_effort` (`none` through `max`), and vLLM applies it through the model's chat template; with Qwen3, for example, `none` turns thinking off.
-- The output token limit is optional; when set it is sent as `max_completion_tokens` and thinking counts toward it, and when empty vLLM decides from the model's context length. When it is set, the backend reads the model's context length (`max_model_len`) from `{API address}/models` and reads it again every 5 minutes; a limit at or above the context length is not sent, so vLLM uses whatever length remains instead of returning `400`. If the context length cannot be read, the limit is sent as set. vLLM 0.23 reserves the limit out of the context length for output and also returns `400` when the prompt plus the limit exceeds the context length; when a request carrying the limit gets `400`, the backend sends it once more without the limit.
+- The output token limit is optional; when set it is sent as `max_completion_tokens` and thinking counts toward it, and when empty vLLM decides from the model's context length. When the vLLM server's generation config sets `max_new_tokens`, it caps every reply and a larger value on the connection has no effect; to produce long files such as complete web pages, raise it on the model server. When the connection sets a limit, the backend reads the model's context length (`max_model_len`) from `{API address}/models` and reads it again every 5 minutes; a limit at or above the context length is not sent, so vLLM uses whatever length remains instead of returning `400`. If the context length cannot be read, the limit is sent as set. vLLM 0.23 reserves the limit out of the context length for output and also returns `400` when the prompt plus the limit exceeds the context length; when a request carrying the limit gets `400`, the backend sends it once more without the limit.
 - When vLLM is started with `--api-key`, enter the same key in the connection; otherwise leave the key empty.
 - Model names match the model `vllm serve` loaded (or its `--served-model-name`), and "Get models from the API" reads them from `/v1/models`.
 - vLLM usually runs on the internal network, so an admin should set it up as a shared connection; members' personal connections can only reach public addresses.
@@ -559,7 +559,7 @@ The limits below protect a single backend process and the operator's paid usage.
 | `MAX_QUESTION_ANSWER_CHARS` | 2,000 characters | Length of the user's answer |
 | `MAX_STEP_NOTE_CHARS` | 300 characters | Length of a research step's progress note; longer notes are cut |
 | `MAX_STEP_ARGUMENT_CHARS`, `MAX_STEP_ARGUMENTS` | 8,000 characters, 50 | Combined length of the tool arguments in a research step's record; beyond it only the first 50 arguments are listed, each shortened. The approval card and the tool still get the full arguments |
-| `FILE_CHECK_ITEMS` | 20 | Headings, sheets, or slide titles listed in a file structure check |
+| `FILE_CHECK_ITEMS` | 20 | Headings, sheets, or slide titles listed in a file structure check, and outside sites listed for a web page file |
 | `MAX_AGENT_INSTRUCTIONS_CHARS` | 4,000 characters | Length of the organization instructions and of each account's personal instructions |
 | `MAX_SUBAGENT_TASKS` | 3 | Tasks per `delegate_research` call, which is also the number of subagents running at once |
 | `MAX_SUBAGENT_TURNS` | 8 | Model calls per subagent before it is asked to report what it has |

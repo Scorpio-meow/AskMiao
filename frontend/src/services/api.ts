@@ -56,7 +56,7 @@ export type FilePreview =
   | { type: 'sheets'; sheets: PreviewSheet[]; truncated: boolean }
   | { type: 'slides'; slides: PreviewSlide[]; truncated: boolean }
   | { type: 'markdown' | 'text'; text: string; truncated: boolean; notice?: string }
-  | { type: 'html'; text: string; truncated: boolean }
+  | { type: 'html'; text: string; truncated: boolean; outside_hosts: string[] }
   | { type: 'unsupported'; reason: string };
 export interface PreviewSource {
   filename: string;

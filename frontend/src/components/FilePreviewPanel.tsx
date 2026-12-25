@@ -205,6 +205,8 @@ const PagesView: React.FC<{ source: PreviewSource; pageCount: number }> = ({ sou
 };
 type HtmlPreviewData = Extract<FilePreview, { type: 'html' }>;
 const SCRIPT_PATTERN = /<script|\son\w+\s*=|javascript:/i;
+const SHOWN_HOSTS = 3;
+const hostList = (hosts: string[]) => hosts.slice(0, SHOWN_HOSTS).join('、') + (hosts.length > SHOWN_HOSTS ? ' 等網站' : ' ');
 export const desktopFrame = (width: number, height: number): React.CSSProperties | undefined => {
   if (width <= 0 || width >= DESKTOP_PAGE_WIDTH) return undefined;
   const scale = width / DESKTOP_PAGE_WIDTH;
@@ -282,6 +284,11 @@ const HtmlView: React.FC<{ preview: HtmlPreviewData; source: PreviewSource }> = 
         <div className={styles.frameNotice} role="note">
           <span>沒有執行網頁裡的腳本，所以按鈕和圖表可能沒有反應。腳本能把網頁內容傳到外部，信任這個網頁再執行。</span>
           <Button size="sm" variant="outline" onClick={allowScripts}>執行腳本</Button>
+        </div>
+      )}
+      {mode === 'page' && preview.outside_hosts.length > 0 && (
+        <div className={styles.frameNotice} role="note">
+          <span>這個網頁要從 {hostList(preview.outside_hosts)}載入樣式、圖片、程式或資料。預覽不會載入其他網站的內容，所以畫面可能不完整；信任這個網頁的話，請下載後用瀏覽器開啟。</span>
         </div>
       )}
       {mode === 'page' && loads > 1 && (

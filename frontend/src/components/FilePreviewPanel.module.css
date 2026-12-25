@@ -427,6 +427,10 @@
   font-size: var(--font-size-sm);
 }
 
+.frameNotice > span {
+  overflow-wrap: anywhere;
+}
+
 .frameNotice button {
   flex: none;
 }

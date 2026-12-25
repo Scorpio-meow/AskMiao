@@ -10,7 +10,7 @@ AskMiao answers with hybrid retrieval (FAISS + BM25 + Cross-Encoder) and agentic
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.1-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-2026.12.2-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -428,7 +428,7 @@ Common problems such as the backend failing to start, sign-in being paused, the 
 
 ## Versioning
 
-- **Current version**: 2026.12.1 (2026-12-25); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 2026.12.2 (2026-12-25); see the [changelog](CHANGELOG_en.md).
 - **Policy**: year.month.number, so `2026.12.0` is the first release of December 2026. The month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible: incompatible changes, such as new required settings or changes to API permissions or the index format, are stated at the top of that release's changelog entry and in the [upgrade guide](docs/upgrading_en.md). Releases up to 12.0.0 used [Semantic Versioning](https://semver.org/).
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` (used by the OpenAPI document and the MCP handshake) and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

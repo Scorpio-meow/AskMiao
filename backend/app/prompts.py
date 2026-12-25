@@ -297,10 +297,14 @@ CREATE_FILE = (
     "內容要完整，不要留「以下省略」「此處為示範」這類占位文字。依副檔名填內容："
     ".md、.txt、.json 用 content；.docx、.pdf 用 Markdown 的 content（支援標題、清單、表格、粗體、斜體）；"
     ".xlsx 用 sheets，.csv 用 sheets 的第一張；.pptx 用 slides；"
-    ".html 用 content 寫完整的 HTML 文件，CSS 與 JavaScript 寫在同一個檔案裡，圖片用 data: 網址或內嵌 SVG，"
-    "因為預覽時網頁不能連線，也不能載入外部的圖片、字型或程式庫；"
+    ".html 用 content 寫完整的 HTML 文件。預覽時網頁不能連線，所以 CSS 與 JavaScript 全部寫在同一個檔案裡，"
+    "除非使用者指定，不要從 CDN 載入 Tailwind、Bootstrap、Chart.js、Google Fonts 等任何樣式、字型或程式庫，樣式自己寫在 <style> 裡，圖片用 data: 網址或內嵌 SVG；"
     "有多個頁面時也做在同一個檔案裡，用頁內錨點或 JavaScript 切換，不要連到其他檔案，預覽打不開；"
-    "不要用 localStorage、sessionStorage 或 Cookie，預覽時讀寫會出錯。"
+    "不要用 localStorage、sessionStorage 或 Cookie，預覽時讀寫會出錯；不要用 alert、confirm、prompt，預覽不會顯示，訊息與確認寫在頁面上；"
+    "表單的 submit 事件在預覽中不會觸發，用 type=\"button\" 的按鈕與 click 事件；"
+    "原型有多個角色時不要用分頁切換，用 CSS grid 把各角色並排成欄（窄螢幕才改成單欄），一邊操作，其他欄立刻跟著變；"
+    "使用者沒有指定語言時，介面文字與狀態都用繁體中文；用一致的主色、留白、圓角、陰影與字級層次。"
+    "存檔前把主要流程從頭走一遍：每個按鈕呼叫的函式都有定義，同一個函式只定義一次，做完每一步畫面都會更新。"
 )
 CREATE_FILE_NAME = "含副檔名的檔名，例如 `會議紀錄.docx`；副檔名只能是 {extensions}"
 FILE_CONTENT = ".md、.txt、.json、.html 的文字內容，或 .docx、.pdf 的 Markdown"
@@ -319,6 +323,23 @@ FILE_CREATED = "已建立 #{file_id}「{filename}」，使用者可以在對話�
 FILE_UPDATED = "已把 #{source_id} 的修改另存成 #{file_id}「{filename}」，原檔不變。"
 FILE_DELETED = "已刪除 #{file_id}「{filename}」。"
 FILE_TOOLS_UNAVAILABLE = "這次提問沒有對話可以存放檔案，無法使用檔案工具"
+TOOL_CALL_CUT_OFF = (
+    "這次輸出到達模型的輸出上限（思考也算在內），這個工具呼叫的參數不完整，所以沒有執行。"
+    "要寫很長的內容時，先用精簡但完整的內容建立檔案，再用 edit_conversation_file 的 edits 分次補上。"
+)
+WEB_PAGE_BLOCKED = {
+    "unclosed_tags": "<{items}> 沒有正確結束，後面的內容不會顯示：補上結束標籤。",
+    "outside_hosts": "從 {items} 載入內容，預覽不會連到其他網站，使用者會看到沒有樣式、缺圖或沒有反應的畫面："
+    "CSS 與 JavaScript 自己寫進檔案，圖片改用 data: 網址或內嵌 SVG，連線取得的資料改用示範資料；一般的超連結可以保留。",
+    "browser_dialogs": "用了 {items}，預覽不會顯示這種對話框：訊息與確認改寫在頁面上。",
+    "browser_storage": "用了 {items}，預覽時讀寫會出錯，沒有用 try/catch 包住時後面的程式不會執行：資料改放在變數裡。",
+    "form_submit": "用了表單的 {items} 事件，預覽不會觸發，按下送出沒有反應：改用 type=\"button\" 的按鈕與 click 事件。",
+}
+WEB_PAGE_PROBLEM = (
+    "這個網頁有些部分在預覽中不能正常使用。{problems}"
+    "使用者上傳的網頁原本就有的，或使用者指定要用的，保留原樣，在回報中說明預覽看不到、要下載後用瀏覽器開啟；"
+    "其餘的先用 edit_conversation_file 修好，核對新的 check 沒有這些問題，再回報使用者。"
+)
 FILE_NOT_CHECKED = "檔案已經存好，但目前處理檔案的人較多，沒有檢查內容"
 FILE_QUOTA_EXCEEDED = "使用者的附件與檔案空間已滿，無法再存檔；請告訴使用者先刪除不需要的對話或檔案"
 DOCUMENT_SUMMARY = """這段摘要會列在知識庫目錄中，讓研究助理判斷問題該查哪份文件，也會顯示給管理員看。請根據上面附件的檔名與內文摘錄，用繁體中文寫兩三句，說明文件類型（例如產品規格書、型錄、LINE 工作群組對話紀錄、社群貼文資料集、技術手冊）、核心主題，以及涵蓋的主要章節或討論重點。

@@ -190,6 +190,24 @@ def test_file_tools_create_read_edit_and_delete(session_factory):
     assert deleted["action"] == "deleted"
     assert [f["filename"] for f in run_tool("list_conversation_files", {})["files"]] == ["旅費.docx"]
     assert run_tool("list_conversation_files", {}, conversation_id=None) == {"error": file_tools.prompts.FILE_TOOLS_UNAVAILABLE}
+@pytest.mark.parametrize("content, filename", [
+    ("<!DOCTYPE html><title>發行/驗證 DEMO</title><p>x</p></html>", "發行 驗證 DEMO.html"),
+    ("\n<html><title> </title><p>x</p></html>", "網頁.html"),
+    ("<!doctype html><p>x</p></HTML>\n", "網頁.html"),
+    ("<html><title>研發 R&amp;D &lt;草稿&gt;</title></html>", "研發 R&D 草稿.html"),
+    ("<html><title>???</title></html>", "網頁.html"),
+])
+def test_a_complete_web_page_without_a_filename_is_named_after_its_title(session_factory, content, filename):
+    assert run_tool("create_conversation_file", {"content": content})["file"]["filename"] == filename
+def test_other_content_still_needs_a_filename(session_factory):
+    for arguments in ({"content": "# 會議紀錄"}, {"content": "<p>x</p>"}, {"content": "<!doctype html><title>x</title><table><tr><td>第一"}, {"sheets": []}, {"filename": 5, "content": "<html>"}):
+        assert "filename" in run_tool("create_conversation_file", arguments)["error"]
+def test_the_model_is_told_what_a_web_page_cannot_load_in_the_preview(session_factory):
+    created = run_tool("create_conversation_file", {"filename": "原型.html", "content": '<script src="https://cdn.tailwindcss.com"></script><p>x</p>'})
+    assert created["action"] == "created" and "blocked" not in created["check"]
+    assert "cdn.tailwindcss.com" in created["check"]["problem"] and "edit_conversation_file" in created["check"]["problem"]
+    fixed = run_tool("edit_conversation_file", {"file_id": created["file"]["id"], "content": "<style>p{color:teal}</style><p>x</p>"})
+    assert fixed["check"] == {"characters": 36, "lines": 1}
 def test_reading_pages_through_long_files(session_factory, monkeypatch):
     monkeypatch.setattr(file_builders, "FILE_READ_PAGE_CHARS", 4)
     created = add(session_factory, "長.txt", "一二三四五六七八九".encode())

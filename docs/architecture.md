@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> 本文件說明 AskMiao **2026.12.1** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
+> 本文件說明 AskMiao **2026.12.2** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構，以及部署與維運。各子系統另有專文：[文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)；設計背後的取捨記錄在 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -168,6 +168,7 @@ AskMiao/
 │   │   │   ├── conversation_files.py   # 對話檔案的儲存與配額
 │   │   │   ├── file_builders.py        # 建立與修改 Word、Excel、PowerPoint、PDF 等檔案
 │   │   │   ├── file_preview.py         # 檔案預覽與結構檢查
+│   │   │   ├── web_page_check.py       # 找出網頁檔中預覽擋下的功能
 │   │   │   ├── openapi_*.py、jsonpath.py、arazzo.py  # OpenAPI、Overlay、Arazzo 解析
 │   │   │   ├── spec_budget.py、linear_regex.py  # 解析規格時的工作量上限、線性時間的正規表示式比對
 │   │   │   ├── api_tool_request.py     # 自訂 API 工具的參數序列化
@@ -495,7 +496,7 @@ erDiagram
 | 存取紀錄 | `app.access` | `INFO`；`5xx` 或例外為 `WARNING` | 每個 `/api` 請求結束時一行：`method`、`path`、`query_keys`（只有參數名稱）、`status`、`duration_ms`（串流回應算到最後一個位元組）、`bytes`、`ip`、`user`（權杖對應或剛登入的帳號 id，匿名為 `-`）、`error`（例外類別） |
 | 模型呼叫 | `app.core.llm_client` | 開始、完成、中止為 `INFO`，失敗為 `WARNING` | 開始：`mode`（`chat`／`stream`）、`provider`、`model`、`host`、`messages`、`prompt_chars`、`images`、`tools`、`reasoning`、`timeout_s`。完成：`duration_ms`、`output_chars`、`tool_calls`、`stop_reason`，以及供應商有回傳的用量 `input_tokens`、`output_tokens`、`cached_tokens`、`reasoning_tokens`（Claude 為 `cache_read_tokens`、`cache_creation_tokens`，伺服器端改用其他模型時另記 `served_model`；Ollama 另記 `load_ms`、`prompt_eval_ms`、`eval_ms`、`total_ms`）。串流另記 `first_chunk_ms`、`chunks`。失敗：`error`（例外類別）、`detail`、`timeout_s` |
 | 工具呼叫 | `app.rag.tools` | 成功為 `INFO`，結果含 `error` 或拋出例外為 `WARNING` | `tool`、`kind`（`builtin`、`skill_script`、`mcp`、`api`）、`user`（發問的帳號 id）、`status`（`ok`、`error`、`exception`、`cancelled`）、`duration_ms`、`arg_keys`（只有參數名稱）、`result_chars`、`error` |
-| 未執行的工具呼叫 | `app.rag.agent` | `INFO` | 研究迴圈擋下或沒有執行的呼叫：`tool`、`status`（`refused` 為研究規則拒絕、`not_approved` 為使用者未核准或逾時、`approval_unavailable` 為沒有可核准的使用者）、`duration_ms`（含等待核准的時間） |
+| 未執行的工具呼叫 | `app.rag.agent` | `INFO` | 研究迴圈擋下或沒有執行的呼叫：`tool`、`status`（`refused` 為研究規則拒絕，或參數被模型的輸出上限截斷、`not_approved` 為使用者未核准或逾時、`approval_unavailable` 為沒有可核准的使用者）、`duration_ms`（含等待核准的時間） |
 | 速率限制 | `app.core.security` | `WARNING` | 每個來源 IP 在一個視窗內兩行：第一次被擋時（`ip`、`path`、`limit`、`period_s`）與視窗結束時（`blocked`、各路徑次數，最多 `MAX_RATE_LIMIT_LOGGED_PATHS` 條） |
 
 模型逾時的例外類別可以看出卡在哪一段：`ConnectTimeout` 是連不上，`PoolTimeout` 是等不到連線池名額，`ReadTimeout` 是請求已送出，但連續 `timeout_s` 秒沒收到任何資料（重新生成最終答案時，看 `first_chunk_ms` 是否已有值，可分辨是遲遲沒開始還是中途停住）。Ollama 成功時的 `load_ms`、`prompt_eval_ms`、`eval_ms` 分別是載入模型、讀入提示與產生回答的時間。

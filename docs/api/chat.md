@@ -393,7 +393,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 | `sheets` | `.xlsx`、`.csv` | `sheets`：`{name, rows, truncated}`，儲存格一律轉成文字（公式顯示計算結果；沒有快取結果時為空白）；`truncated`（工作表超過 100 張時為 `true`，其餘不列出） |
 | `slides` | `.pptx` | `slides`：`{number, title, items, notes, images}`，`items` 為 `{type: "text", level, text}` 或表格；`images` 是這一頁的圖片數，預覽不含圖片；`truncated` |
 | `markdown`、`text` | `.md`、文字檔與其他可以解碼成文字的檔案 | `text`、`truncated` |
-| `html` | `.html`、`.htm` | `text`（原始碼，以 UTF-8 解讀，無法解讀的位元組顯示為 `�`）、`truncated`；網頁畫面以 [`POST /api/chat/files/{file_id}/view-token`](#post-apichatfilesfile_idview-token) 取得隔離預覽的網址 |
+| `html` | `.html`、`.htm` | `text`（原始碼，以 UTF-8 解讀，無法解讀的位元組顯示為 `�`）、`truncated`、`outside_hosts`（網頁要從哪些網站載入樣式、圖片、程式或資料，最多 20 個；從原始碼找出，用程式組出來的網址可能不會列出；預覽不會載入這些內容）；網頁畫面以 [`POST /api/chat/files/{file_id}/view-token`](#post-apichatfilesfile_idview-token) 取得隔離預覽的網址 |
 | `unsupported` | 其他二進位檔、損毀或有密碼的檔案 | `reason` |
 
 文字最多 200,000 字元，表格最多 500 列、50 欄，文件與簡報最多 5,000 個區塊；文件、試算表與簡報另有整份檔案的合計上限：100,000 個儲存格（文字片段也計入）與 5,000,000 字元，試算表的每張工作表最多使用剩餘額度的一半，最後一張可以用完。超過時對應的 `truncated` 為 `true`。Office 檔案的解壓與 XML 預算與聊天附件相同。

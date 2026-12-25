@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 from datetime import datetime
 import pymupdf
 import pytest
@@ -20,6 +21,7 @@ from app.models import Document as DbDocument
 from app.models.database import Base, get_db
 from app.services import conversation_files as files
 from app.services import file_builders, file_preview
+from app.services.web_page_check import blocked_in_preview
 from test_conversation_files import add, session_factory
 MARKDOWN = "# 出差規定\n\n住宿上限每晚 **5,500 元**。\n\n- 出發前申請\n\n| 項目 | 上限 |\n|---|---|\n| 住宿 | 5,500 元 |"
 def preview(filename, data, allow_html=True):
@@ -41,8 +43,8 @@ def test_large_tables_are_cut_and_marked(monkeypatch):
 def test_text_markdown_html_and_binary_files():
     assert preview("a.md", MARKDOWN.encode())["type"] == "markdown"
     assert preview("LICENSE", b"MIT License") == {"type": "text", "text": "MIT License", "truncated": False}
-    assert preview("a.html", b"<h1>x</h1>") == {"type": "html", "text": "<h1>x</h1>", "truncated": False}
-    assert preview("a.html", b"caf\xe9 <b>x</b>") == {"type": "html", "text": "caf� <b>x</b>", "truncated": False}
+    assert preview("a.html", b"<h1>x</h1>") == {"type": "html", "outside_hosts": [], "text": "<h1>x</h1>", "truncated": False}
+    assert preview("a.html", b"caf\xe9 <b>x</b>") == {"type": "html", "outside_hosts": [], "text": "caf� <b>x</b>", "truncated": False}
     assert preview("a.html", b"<h1>x</h1>", allow_html=False)["text"] == "<h1>x</h1>"
     assert preview("a.bin", bytes(range(256)))["type"] == "unsupported"
     assert preview("a.pdf", b"not a pdf") == {"type": "unsupported", "reason": "PDF 檔案損毀，無法預覽"}
@@ -192,6 +194,56 @@ def test_upload_limit_comes_from_settings_and_is_admin_only(monkeypatch):
 def test_assistant_can_create_web_pages():
     assert ".html" in file_builders.CREATABLE_EXTENSIONS
     assert file_builders.build_file(".html", {"content": "<p>hi</p>"}) == b"<p>hi</p>"
+@pytest.mark.parametrize("page, hosts", [
+    ('<script src="https://cdn.tailwindcss.com"></script><link rel="stylesheet" href="https://fonts.googleapis.com/css2">', ["cdn.tailwindcss.com", "fonts.googleapis.com"]),
+    ("<style>@import url('//a.example/x'); b{background:url(https://b.example/y.png)}</style><img alt='a>b' src='HTTPS://C.example/z'>", ["a.example", "b.example", "c.example"]),
+    ("<script>s.src = 'https://unpkg.com/x'; fetch(`https://api.example/v1`); const items = [{img: 'https://my_cdn.example/a.png'}]</script>", ["unpkg.com", "api.example", "my_cdn.example"]),
+    ('<script type="importmap">{"imports": {"react": "https://esm.sh/react"}}</script>', ["esm.sh"]),
+    ("<div style=\"background:url('https://a.example/x.png')\"></div><img srcset='/a.png 1x, https://b.example/b.png 2x'>", ["a.example", "b.example"]),
+    ('<a href="https://github.com/mrdoob/three.js">連結</a><link rel="canonical" href="https://b.example"><svg xmlns="http://www.w3.org/2000/svg"></svg><p>src=https://c.example</p>', []),
+    ('<!-- <script src="https://cdn.example/x.js"></script> --><pre>&lt;script src="https://unpkg.com/react.js"&gt;</pre>', []),
+    ('<script src="app.js"></script><img src="data:image/png;base64,AA//BB"><script>/* fetch("https://d.example") */ const u = new URL("https://e.example/maps") // from "https://f.example"\n</script>', []),
+    ('<script src="https://www.gov.example@a.example/x.js"></script><img src="https://user:pw@b.example/x.png"><img src="https://c.example/npm/@babel/x.js">', ["a.example", "b.example", "c.example"]),
+    ('<audio src="data:audio/mp3;base64,//uQxAAAAA"></audio><img srcset="data:image/png;base64,//uQxAAAAA 1x">', []),
+    ("<script>const p = [{image: 'https://a.example/photo-1?w=4'}]; i.src = p.image || 'https://b.example/6'; i.setAttribute('src', 'https://c.example/2')</script>", ["a.example", "b.example", "c.example"]),
+    ("<script>const API = 'https://a.example/v1', x = 1; fetch(`${API}/orders`); const HOME = 'https://home.example'; q.open('GET', 'https://b.example/d'); new WebSocket('wss://c.example/'); $.ajax({url: 'https://d.example/x'})</script>", ["b.example", "c.example", "d.example", "a.example"]),
+    ("<script>const l = [{url: 'https://github.example/three.js'}]; e.innerHTML = `<a href=\"https://github.example/next.js\">x</a>`; const t = 'https://tile.example/{z}/{x}/{y}.png'</script>", []),
+    ("<script>const l = document.createElement('link'); l.href = 'https://a.example/x.css'</script>", ["a.example"]),
+])
+def test_web_page_previews_name_the_sites_they_do_not_load_from(page, hosts):
+    assert preview("a.html", page.encode())["outside_hosts"] == hosts
+    assert preview("a.html", page.encode("utf-16"))["outside_hosts"] == hosts
+@pytest.mark.parametrize("page, blocked", [
+    ("<style>a{}</script><body><p>x</p><script>go()</script>", {"unclosed_tags": ["style"]}),
+    ("<style>a{}</styles><body><p>x</p><style>b{}</style>", {"unclosed_tags": ["style"]}),
+    ("<style>a{}</style><script>draw()<p>x</p>", {"unclosed_tags": ["script"]}),
+    ("<title>x</title><STYLE>a{}</Style ><script>let a = '<style>'</script><!-- <script> --><svg><title /></svg>", {}),
+    ("<button onclick=\"if (confirm(&quot;刪除?&quot;)) { go() }\">刪除</button><script>window.alert(1)</script>", {"browser_dialogs": ["alert", "confirm"]}),
+    ("<script>function confirm(m) { show(m) } confirm('x'); ui.prompt(); class A { alert(m) { show(m) } } // alert(1)\n</script><p>用 alert() 顯示</p>", {}),
+    ("<script>try { localStorage.a = 1 } catch {} // sessionStorage.b\n document.cookie</script>", {"browser_storage": ["document.cookie", "localStorage"]}),
+    ("<p>本網站用 localStorage.theme 儲存偏好</p><script type='application/ld+json'>{\"a\": \"localStorage.x\"}</script>", {}),
+    ("<style>/* <div> 分成三欄，<body> 撐滿 */ a{}</style><p>x</p>", {}),
+    ("<title>訂單<style>a{}</style><body><p>x</p>", {"unclosed_tags": ["title"]}),
+    ("<body><!-- 頁首 <h1>x</h1>", {"unclosed_tags": ["!--"]}),
+    ("<script>const alert = document.createElement('div'); i.alert = 1; function f() { window.prompt('x') }; confirm('y')</script>", {"browser_dialogs": ["confirm", "prompt"]}),
+    ("<script>class D { confirm(m, ok = () => {}) { show(m) } } this.#alert('a')</script><script>const { prompt } = dialogs(); prompt('x')</script>", {}),
+    ("<script>const quiz = ['alert()', \"localStorage.setItem('k')\"]; const m = t.replace(/`([^`]+)`/g, 'x')\n// alert() localStorage.a\n</script>", {}),
+    ("<script>e.innerHTML = '<button onclick=\"alert(1)\">x</button>'; const s = window.localStorage; s.getItem('a')</script>", {"browser_dialogs": ["alert"], "browser_storage": ["localStorage"]}),
+    ("<form onsubmit='return false'></form><form onsubmit='event.preventDefault(); return false;'></form><script>f.addEventListener('submit', e => e.preventDefault())</script>", {}),
+    ("<a title='&#" + "9" * 5000 + ";'>x</a>", {}),
+    ("<form onsubmit='add(event)'><button>送出</button></form>", {"form_submit": ["submit"]}),
+    ("<form><button type=button onclick='add()'>送出</button></form><script>f.addEventListener('submit', add)</script>", {"form_submit": ["submit"]}),
+])
+def test_what_the_preview_blocks_is_found_in_code_and_not_in_text(page, blocked):
+    assert blocked_in_preview(page) == blocked
+def test_checking_a_web_page_takes_linear_time():
+    parts = ("<img ", "<a \"'>", "<title>", "<!--", "<script>", "<style></style>", "src = ", "url(", "/*", "from  ", "\\'", "`", '"//a', '"//' + "." * 753, "alert(", "aaaa", '<a ">"', "(/[", "confirm((", "image:", "fetch(", "$.ajax(", "const a='//a", "//a@", "function ", "= ")
+    started = time.perf_counter()
+    for part in parts:
+        repeated = part * (400_000 // len(part))
+        for page in (repeated, "<img " + repeated, f"<script>{repeated}</script>", f"<script>'{repeated}", f"<style>{repeated}</style>"):
+            blocked_in_preview(page)
+    assert time.perf_counter() - started < 40
 def test_created_files_report_their_structure_for_checking():
     check = lambda filename, data: file_preview.structure_check(filename, data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)
     assert check("a.docx", file_builders.build_file(".docx", {"content": MARKDOWN})) == {"headings": ["出差規定"], "paragraphs": 2, "tables": 1}
@@ -202,6 +254,8 @@ def test_created_files_report_their_structure_for_checking():
     assert check("a.pdf", file_builders.build_file(".pdf", {"content": MARKDOWN})) == {"pages": 1}
     assert check("a.md", "第一行\n第二行".encode()) == {"characters": 7, "lines": 2}
     assert check("a.docx", b"not a docx")["problem"]
+    assert check("a.html", "<p>可以\n預覽</p>".encode()) == {"characters": 12, "lines": 2, "blocked": {}}
+    assert check("a.html", "<script src='//x.example/a'></script>".encode())["blocked"] == {"outside_hosts": ["x.example"]}
 def test_a_web_page_link_works_only_in_the_browser_and_frame_it_was_made_for(client, session_factory, monkeypatch):
     http, _ = client
     monkeypatch.setattr(settings, "COOKIE_SECURE", False)

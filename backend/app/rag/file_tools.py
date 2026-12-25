@@ -135,13 +135,21 @@ def _save(user_id: int, conversation_id: int, filename: str, data: bytes, parent
         ))
 async def _check(user_id: int, filename: str, data: bytes) -> Dict[str, Any]:
     try:
-        return await file_builders.extraction_slots.run(user_id, structure_check, filename, data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)
+        check = await file_builders.extraction_slots.run(user_id, structure_check, filename, data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)
     except file_builders.ExtractionBusy:
         return {"problem": prompts.FILE_NOT_CHECKED}
+    blocked = check.pop("blocked", None)
+    if blocked:
+        problems = "".join(prompts.WEB_PAGE_BLOCKED[name].format(items="、".join(items)) for name, items in blocked.items())
+        check["problem"] = prompts.WEB_PAGE_PROBLEM.format(problems=problems)
+    return check
 async def _create(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    if not isinstance(arguments.get("filename"), str):
+    filename = arguments.get("filename")
+    if filename is None:
+        filename = file_builders.web_page_filename(arguments.get("content"))
+    if not isinstance(filename, str):
         raise files.ConversationFileError("filename 必須是含副檔名的檔名")
-    filename = files.clean_filename(as_in_file(arguments["filename"]))
+    filename = files.clean_filename(as_in_file(filename))
     data = await file_builders.extraction_slots.run(
         user_id, file_builders.run_file_job, file_builders.build_file, CHAT_ATTACHMENT_EXTRACTION_LIMITS, files.extension_of(filename), arguments
     )

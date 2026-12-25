@@ -49,8 +49,9 @@ async def collect(events):
     return [event async for event in events]
 TEST_ENDPOINT = LlmEndpoint("ollama", "http://127.0.0.1:9", None, None, False)
 TEST_MODEL = "test-model"
+VLLM_ENDPOINT = LlmEndpoint("vllm", "http://127.0.0.1:9", None, None, False)
 def research(agent, query, **kwargs):
-    return agent.stream_research(query, endpoint=TEST_ENDPOINT, model_name=TEST_MODEL, **{"allow_web": True, **kwargs})
+    return agent.stream_research(query, model_name=TEST_MODEL, **{"endpoint": TEST_ENDPOINT, "allow_web": True, **kwargs})
 def tool_call(name, arguments, call_id="call_1"):
     return {"role": "assistant", "content": "", "tool_calls": [{"id": call_id, "function": {"name": name, "arguments": arguments}}]}
 def answer(text):
@@ -227,6 +228,53 @@ async def test_only_the_final_answer_stop_reason_sets_the_flag(monkeypatch, tool
     monkeypatch.setattr(agent_module, "stream_completion", stream)
     events = await collect(research(agent, "特休怎麼算"))
     assert (events[-1]["data"]["answer"], events[-1]["data"]["truncated"]) == ("依年資計算", truncated)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason, statuses", [("length", ["success", "error"]), ("tool_calls", ["success", "success"])])
+async def test_a_tool_call_cut_by_the_output_limit_is_not_run(monkeypatch, stop_reason, statuses):
+    agent, registry = make_agent(monkeypatch)
+    calls = record_web_calls(monkeypatch, registry)
+    first, second = tool_call("web_search", {"query": "甲"}), tool_call("web_search", {"query": "乙"}, "call_2")
+    first["tool_calls"] += second["tool_calls"]
+    replies, sent = [(stop_reason, first), ("stop", answer("查完了"))], []
+    async def chat(messages, *, on_stats, **kwargs):
+        sent.append(list(messages))
+        stop, reply = replies.pop(0)
+        on_stats({"stop_reason": stop})
+        return reply
+    monkeypatch.setattr(agent_module, "chat_completion", chat)
+    events = await collect(research(agent, "查甲和乙", endpoint=VLLM_ENDPOINT))
+    assert [status for _, status in step_statuses(events)] == statuses
+    assert len(calls) == statuses.count("success")
+    assert ("輸出上限" in sent[1][-1]["content"]) is (stop_reason == "length")
+@pytest.mark.asyncio
+async def test_plans_and_subagent_calls_cut_by_the_output_limit_are_not_run(monkeypatch):
+    agent = subagent_agent(monkeypatch)
+    executed = []
+    async def execute(name, arguments, **kwargs):
+        executed.append(name)
+        return {"documents": []}
+    monkeypatch.setattr(agent.tools, "execute_tool", execute)
+    cut = [tool_call("update_plan", {"items": PLAN}), tool_call("search_knowledge_base", '{"query": "國')]
+    replies = [cut[0], delegate("國內"), cut[1], answer("查完"), answer("完成")]
+    async def chat(messages, *, on_stats, **kwargs):
+        reply = replies.pop(0)
+        on_stats({"stop_reason": "length" if any(reply is item for item in cut) else "stop"})
+        return reply
+    monkeypatch.setattr(agent_module, "chat_completion", chat)
+    events = await collect(research(agent, "查國內", mode="agent", approval_user_id=7, endpoint=VLLM_ENDPOINT))
+    assert not replies and executed == []
+    assert not any(event["event"] == "plan" and event["data"]["items"] for event in events)
+    assert cut[1]["tool_calls"][0]["function"]["arguments"] == "{}"
+@pytest.mark.parametrize("provider, arguments, sent_back", [
+    ("vllm", '{"content": "<p>x', "{}"),
+    ("vllm", '{"content": "x"}', '{"content": "x"}'),
+    ("ollama", {"query": "甲"}, None),
+])
+def test_only_a_call_that_can_be_incomplete_counts_as_cut_off(provider, arguments, sent_back):
+    calls = tool_call("web_search", arguments)["tool_calls"]
+    cut = agent_module.cut_off_tool_call(calls, {"stop_reason": "length"}, SimpleNamespace(provider=provider))
+    assert (cut and cut["function"]["arguments"]) == sent_back
+    assert agent_module.cut_off_tool_call(calls, {"stop_reason": "stop"}, SimpleNamespace(provider=provider)) is None
 @pytest.mark.asyncio
 async def test_stopping_during_a_model_call_leaves_no_pending_task(monkeypatch, caplog):
     agent, _ = make_agent(monkeypatch)
