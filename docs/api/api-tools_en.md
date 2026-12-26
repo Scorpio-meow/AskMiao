@@ -4,20 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [Tool object](#tool-object)
-- [POST /api/api-tools/parse-spec](#post-apiapi-toolsparse-spec)
-- [POST /api/api-tools/import](#post-apiapi-toolsimport)
-- [GET /api/api-tools](#get-apiapi-tools)
-- [POST /api/api-tools](#post-apiapi-tools)
-- [GET /api/api-tools/{tool_id}](#get-apiapi-toolstool_id)
-- [PUT /api/api-tools/{tool_id}](#put-apiapi-toolstool_id)
-- [PATCH /api/api-tools/{tool_id}/toggle](#patch-apiapi-toolstool_idtoggle)
-- [DELETE /api/api-tools/{tool_id}](#delete-apiapi-toolstool_id)
-- [POST /api/api-tools/{tool_id}/test](#post-apiapi-toolstool_idtest)
-- [Arazzo workflow tools](#arazzo-workflow-tools)
-
 Register external HTTP APIs as tools the agent can call. Enabled tools are loaded whenever tool definitions are assembled, so changes need no restart.
 
 > Every endpoint, including reads, requires **admin** access: tools are shared by every user's agent and call external APIs with the configured credentials. Credentials are stored encrypted and shown as `••••••••` in responses. See [ADR-0004](../adr/0004-tool-admin-permissions-and-subprocess-isolation_en.md).

@@ -2,16 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> AskMiao **2026.12.3** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構、部署與維運。子系統的細節見 [文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)，設計取捨見 [架構決策紀錄（ADR）](adr/README.md)。
-
-## 目錄
-
-- [系統總覽](#系統總覽)
-- [專案結構](#專案結構)
-- [啟動流程](#啟動流程)
-- [資料模型](#資料模型)
-- [前端架構](#前端架構)
-- [部署與維運](#部署與維運)
+> AskMiao 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構、部署與維運。子系統的細節見 [文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)，設計取捨見 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 系統總覽
 

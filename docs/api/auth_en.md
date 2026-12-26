@@ -4,22 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [Token model](#token-model)
-- [POST /api/auth/register](#post-apiauthregister)
-- [POST /api/auth/register/email](#post-apiauthregisteremail)
-- [POST /api/auth/register/complete](#post-apiauthregistercomplete)
-- [POST /api/auth/login](#post-apiauthlogin)
-- [POST /api/auth/refresh](#post-apiauthrefresh)
-- [GET /api/auth/me](#get-apiauthme)
-- [PUT /api/auth/me](#put-apiauthme)
-- [POST /api/auth/me/email/confirm](#post-apiauthmeemailconfirm)
-- [POST /api/auth/change-password](#post-apiauthchange-password)
-- [POST /api/auth/logout](#post-apiauthlogout)
-- [POST /api/auth/validate-token](#post-apiauthvalidate-token)
-- [GET /api/auth/registration](#get-apiauthregistration)
-
 ## Token model
 
 | Token | Where it lives | Lifetime | Purpose |

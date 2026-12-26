@@ -65,6 +65,21 @@ class ReleaseTrackTest(unittest.TestCase):
         for height, level in zip(heights, [0, 0, 1, 2, 2, 3]):
             self.assertAlmostEqual(height, 82 - level * 20, delta=0.01)
 
+    def test_takes_notes_from_item_titles_across_categories(self):
+        changelog = (
+            "## [Unreleased]\n\n"
+            "## [2.0.0] - 2026-12-02\n\n> [!IMPORTANT]\n> 先備份。\n\n### Added\n\n- **甲**：說明 **粗體**。\n- **乙**：說明。\n- **丙**：說明。\n\n### Fixed\n\n- **丁**：說明。\n  - **子項**：說明。\n\n"
+            "## [1.0.0] - 2026-12-01\n\n### 安全性 (Security)\n\n- **戊**：說明。\n- 沒有標題的項目。\n"
+        )
+        self.assertEqual(stamp_site.releases(changelog), [
+            {"version": "1.0.0", "date": "2026-12-01", "note": "安全性：戊。", "items": 2},
+            {"version": "2.0.0", "date": "2026-12-02", "note": "新增：甲；乙。修正：丁。", "items": 4},
+        ])
+
+    def test_fails_when_a_release_has_no_item_titles(self):
+        with self.assertRaises(SystemExit):
+            stamp_site.releases("## [2.0.0] - 2026-12-02\n\n### Added\n\n- **甲**：說明。\n\n## [1.0.0] - 2026-12-01\n\n### Added\n\n- 沒有標題。\n")
+
 
 if __name__ == "__main__":
     unittest.main()

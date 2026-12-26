@@ -35,34 +35,7 @@ It searches your documents and the web, and cites sources you can open and check
 > [!TIP]
 > Upgrading from an older release? Read the [upgrade guide](docs/upgrading_en.md) first. To deploy on a host for a team, see the [deployment guide](docs/deployment_en.md).
 
-## Contents
-
-- [Highlights](#highlights)
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Architecture](#architecture)
-- [Quick Start](#quick-start)
-- [Configuration](#configuration)
-- [Troubleshooting](#troubleshooting)
-- [Documentation](#documentation)
-- [Versioning](#versioning)
-- [Contributing](#contributing)
-- [License](#license)
-
 ---
-
-## Highlights
-
-| | Capability | What it means |
-|---|---|---|
-| 1 | **Traceable answers** | Evidence is cited as `[n]`; only passages and pages actually cited are listed, one click from the original text |
-| 2 | **Honest "nothing found"** | Chunks that are not relevant enough are dropped; when none pass, the agent says so |
-| 3 | **Autonomous research** | The agent decides when to search the knowledge base, count records, search the web, or read a page, and shows each step live |
-| 4 | **Hybrid retrieval** | Vector search and BM25 both run, are fused with RRF, and are reranked by a Cross-Encoder |
-| 5 | **Ten LLM providers** | Ollama, vLLM, OpenAI, Microsoft Foundry, Anthropic Claude, Google Gemini, Cloudflare Workers AI, OpenRouter, Perplexity, and Groq, all with tool calling and streaming |
-| 6 | **External tools and MCP** | Import an OpenAPI spec or connect MCP servers (with OAuth); admins manage them, and calls with side effects need the user's approval |
-| 7 | **Agent Skills** | Upload a skill folder, a zip, or a `SKILL.md`; the model loads it when a question calls for it |
-| 8 | **Security** | Login failure throttling, per-hop SSRF checks, encrypted tool credentials, a trust boundary for tool output, and resource limits |
 
 ## Features
 
@@ -91,6 +64,7 @@ Design details: [Research Agent & Tools](docs/agent_en.md).
 
 - Knowledge base chunks are keyed by chunk_id and web pages by URL; each gets a number when it first appears, and the model cites it as `[n]`.
 - Source badges list only what the answer cites, in order of first citation, such as "[2] 員工手冊.pdf（段落 3）"; no citations means no badges.
+- Chunks that are not relevant enough are dropped first; when none pass, the agent says that the knowledge base has nothing on it.
 - Tool results are wrapped in an `<untrusted_tool_result>` marker whose id changes per question, and the model is told to treat them as data and not to follow instructions hidden in documents or web pages.
 
 ### Hybrid retrieval engine
@@ -118,6 +92,7 @@ Design details: [Document Processing & Retrieval](docs/retrieval_en.md).
 
 ### Multi-provider LLM
 
+- **Ten providers**: Ollama, vLLM, OpenAI, Microsoft Foundry, Anthropic Claude, Google Gemini, Cloudflare Workers AI, OpenRouter, Perplexity, and Groq, all with tool calling and streaming. Other services with an OpenAI-compatible API work too.
 - **Connections**: each account sets up its own API connections in its profile, and admins can create shared ones and choose who may use them; `.env` configures no provider. See [API connections](docs/configuration_en.md#api-connections).
 - **Reasoning effort**: six levels, `None`, `Low`, `Medium`, `High`, `X-High`, and `Max`. Each is mapped to what the provider supports, and unsupported levels are disabled in the UI.
 - **System models**: an admin picks one model for document summaries and one for OCR of scanned PDFs; see [system models](docs/configuration_en.md#system-models).
@@ -400,16 +375,6 @@ docker compose up -d
 
 `deploy/` sets up four containers, PostgreSQL, the backend, nginx, and SearXNG, for running AskMiao on one host for a team; see the **[deployment guide](docs/deployment_en.md)**.
 
-## Configuration
-
-Backend settings live in `backend/.env`; the template provides recommended values, and only `TOOL_SECRETS_KEY` must be generated. 28 settings have no default, and the backend refuses to start if any is missing; see [required settings](docs/configuration_en.md#required-settings).
-
-Every setting's default and effect is in the **[configuration reference](docs/configuration_en.md)**.
-
-## Troubleshooting
-
-If the backend fails to start, sign-in is paused, the frontend cannot reach the backend, every question finds nothing, or tools always ask for approval, see **[Troubleshooting](docs/troubleshooting_en.md)**. For a Docker Compose deployment, see the [deployment guide](docs/deployment_en.md).
-
 ## Documentation
 
 | Document | Contents |
@@ -427,12 +392,6 @@ If the backend fails to start, sign-in is paused, the frontend cannot reach the 
 | [llms_en.txt](llms_en.txt) | File map, system constraints, and verification steps for AI agents |
 | [Changelog](CHANGELOG_en.md) | What changed in each release |
 | [Website](https://scorpio-meow.github.io/AskMiao/) | Interactive demos of citations, the retrieval threshold, approval, and outbound protection |
-
-## Versioning
-
-- **Current version**: 2026.12.3 (2026-12-27); see the [changelog](CHANGELOG_en.md).
-- **Policy**: year.month.number, so `2026.12.0` is the first release of December 2026; the month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible: incompatible changes are stated at the top of that release's changelog entry and in the [upgrade guide](docs/upgrading_en.md). Releases up to 12.0.0 used [Semantic Versioning](https://semver.org/).
-- **Where the version lives**: `__version__` in `backend/app/__init__.py` and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 
 ## Contributing
 

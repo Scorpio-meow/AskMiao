@@ -4,30 +4,6 @@
 
 > 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
 
-## 目錄
-
-- [POST /api/chat/send](#post-apichatsend)
-- [GET /api/chat/generations](#get-apichatgenerations)
-- [GET /api/chat/conversations/{conversation_id}/generation](#get-apichatconversationsconversation_idgeneration)
-- [POST /api/chat/conversations/{conversation_id}/generation/stop](#post-apichatconversationsconversation_idgenerationstop)
-- [GET /api/chat/models](#get-apichatmodels)
-- [GET /api/chat/tools](#get-apichattools)
-- [GET /api/chat/conversations](#get-apichatconversations)
-- [POST /api/chat/conversations](#post-apichatconversations)
-- [GET /api/chat/conversations/{conversation_id}](#get-apichatconversationsconversation_id)
-- [GET /api/chat/conversations/{conversation_id}/messages](#get-apichatconversationsconversation_idmessages)
-- [DELETE /api/chat/conversations/{conversation_id}](#delete-apichatconversationsconversation_id)
-- [POST /api/chat/approvals/{approval_id}](#post-apichatapprovalsapproval_id)
-- [GET /api/chat/conversations/{conversation_id}/files](#get-apichatconversationsconversation_idfiles)
-- [GET /api/chat/files/{file_id}](#get-apichatfilesfile_id)
-- [DELETE /api/chat/files/{file_id}](#delete-apichatfilesfile_id)
-- [GET /api/chat/files/{file_id}/preview](#get-apichatfilesfile_idpreview)
-- [GET /api/chat/files/{file_id}/pages/{page}](#get-apichatfilesfile_idpagespage)
-- [POST /api/chat/files/{file_id}/view-token](#post-apichatfilesfile_idview-token)
-- [GET /api/chat/files/{file_id}/view](#get-apichatfilesfile_idview)
-- [POST /api/chat/questions/{question_id}](#post-apichatquestionsquestion_id)
-- [GET、PUT /api/chat/instructions](#getput-apichatinstructions)
-
 ## POST /api/chat/send
 
 送出訊息並啟動 `ResearchAgent`。回應為 **Server-Sent Events** 串流（`Content-Type: text/event-stream`，附 `Cache-Control: no-store` 與 `X-Accel-Buffering: no`）。

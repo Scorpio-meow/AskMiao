@@ -4,19 +4,6 @@
 
 > How documents are extracted, chunked and indexed, and how hybrid retrieval, reranking and the relevance threshold work. For the whole system, see [Architecture](architecture_en.md).
 
-## Contents
-
-- [Document extraction and chunking](#document-extraction-and-chunking)
-  - [Text extraction](#text-extraction)
-  - [Structured data](#structured-data)
-  - [AI summaries](#ai-summaries)
-  - [Chunking strategy](#chunking-strategy)
-- [Chunk storage and index consistency](#chunk-storage-and-index-consistency)
-  - [Write order](#write-order)
-  - [Reconciliation at startup](#reconciliation-at-startup)
-  - [Three ways to rebuild](#three-ways-to-rebuild)
-- [Hybrid retrieval and reranking](#hybrid-retrieval-and-reranking)
-
 ## Document extraction and chunking
 
 ```mermaid

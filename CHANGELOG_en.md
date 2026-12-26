@@ -4,77 +4,7 @@
 
 All notable changes to AskMiao are documented in this file. The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions are year.month.number: `2026.12.0` is the first release of December 2026, the month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible; changes to handle before upgrading are stated at the top of each release. Releases up to 12.0.0 followed [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-| Version | Release date | Highlights |
-|---|---|---|
-| [2026.12.3](#2026123---2026-12-27) | 2026-12-27 | API connections can use Cloudflare Workers AI, OpenRouter, Perplexity, and Groq directly; connections to compatible APIs can leave out the reasoning effort; tool calls from some models no longer break the answer |
-| [2026.12.2](#2026122---2026-12-25) | 2026-12-25 | Web pages made by the research assistant display and work in the preview, and anything the preview blocks is fixed before the model reports; the preview lists the outside sites it did not load from; long files are no longer rewritten over and over because of a missing filename or a cut-off reply |
-| [2026.12.1](#2026121---2026-12-25) | 2026-12-25 | Hardening based on the full security audit: untrusted content has processing limits everywhere, parsing processes cannot use the network and are not shared between users, and opening a URL found in content needs approval once internal data has been read; an optional email service verifies addresses on registration and on changes; `.env` must gain `EMAIL_ENABLED`, and with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` |
-| [2026.12.0](#2026120---2026-12-23) | 2026-12-23 | Web page previews no longer run scripts by default, and tools listed by a skill need approval by default; attachments, web pages, and tool descriptions are less able to pass for the system, and document parsing, logs, and container permissions are tightened further; versions are now year.month.number |
-| [12.0.0](#1200---2026-12-22) | 2026-12-22 | Documents are parsed in separate processes that are killed past a time or memory limit; deployments that use `deploy/` must add `BACKEND_MEMORY_LIMIT` to `deploy/.env` |
-| [11.1.0](#1110---2026-12-21) | 2026-12-21 | The security log covers knowledge-base, API tool and MCP changes; passwords reject common ones instead of requiring upper- and lowercase letters and a digit; the token revocation list is stored in the database and survives restarts |
-| [11.0.2](#1102---2026-12-16) | 2026-12-16 | Attachments can be added to a chat when AskMiao is opened over HTTP; the intro video is replaced by an 88-second cut with its own watch page, chapters and transcript |
-| [11.0.1](#1101---2026-12-05) | 2026-12-05 | Reading a web page no longer yields only breadcrumbs or contact details, and HTML comments no longer leave 「-->」 behind; a PDF that cannot be read and HTTP errors from the site are each explained |
-| [11.0.0](#1100---2026-12-05) | 2026-12-05 | Answers keep being generated on the server through a reload, a closed tab, or a dropped connection; closing the connection no longer stops an answer, which now takes a dedicated API; a dropped model connection no longer saves an error sentence as the answer; every conversation has its own URL, status markers, and draft |
-| [10.0.1](#1001---2026-12-05) | 2026-12-05 | The top navigation bar no longer shifts sideways when switching pages, and the current-page marker no longer grows taller while it slides |
-| [10.0.0](#1000---2026-12-04) | 2026-12-04 | A no-data floor reports clear misses as no data; agent mode stops searching when nothing turns up; citation numbers start at [1]; six retrieval settings are required; every package is updated, and Claude connections use API version 2026-10-21 |
-| [9.1.1](#911---2026-12-02) | 2026-12-02 | OCR and document summary calls get an overall deadline, so they no longer hang for minutes or store repeated text; the rebuild-index confirmation sits next to its button, and a long wait no longer shows as a failure |
-| [9.1.0](#910---2026-12-02) | 2026-12-02 | Search text carries the file name and section path, and PDF citations show the page; scanned PDFs with a text stamp are OCR'd; slash and ROC-year dates match, and the counting tool no longer double-counts |
-| [9.0.1](#901---2026-12-01) | 2026-12-01 | Built-in tool parameters on the AI Tools page now come from the backend and match the real limits; a failed tool list load shows an error with retry |
-| [9.0.0](#900---2026-11-30) | 2026-11-30 | Web search uses a self-hosted SearXNG, and search results come with relevant passages from the first pages; `web_fetch` can return only the relevant passages; CI and release workflows on GitHub Actions |
-| [8.14.3](#8143---2026-11-30) | 2026-11-30 | No more occasional illegal-instruction crashes on CPUs that expose only AVX; OpenVINO reranking pads each batch to its longest pair, and OpenVINO usage reporting is turned off |
-| [8.14.2](#8142---2026-11-14) | 2026-11-14 | dnspython upgraded to 2.9.2, fixing malicious zone files that could use a lot of memory and CPU |
-| [8.14.1](#8141---2026-11-14) | 2026-11-14 | opentelemetry-api upgraded to 1.45.2, fixing `traceparent` header parsing that could be used for denial of service |
-| [8.14.0](#8140---2026-11-14) | 2026-11-14 | Frontend redesign: one design and motion system across every page, and the chat mode switch moves into the input box; an Enter that some Chinese input methods send right after choosing a character no longer sends the message |
-| [8.13.0](#8130---2026-11-13) | 2026-11-13 | Answer-level evaluation; research mode searches the knowledge base at most 6 times per question, so questions with no answer no longer take minutes; knowledge-base results carry the neighbouring text, so the model can read articles and tables that chunking cut apart |
-| [8.12.2](#8122---2026-11-11) | 2026-11-11 | The research assistant always searches the knowledge base before answering, instead of relying only on AI document outlines and summaries or on attached images |
-| [8.12.1](#8121---2026-11-11) | 2026-11-11 | The conversation column widens with the window on wide screens (48rem to 72rem); the input box and the no-model notice match its width |
-| [8.12.0](#8120---2026-11-10) | 2026-11-10 | Web page previews fill the panel and gain a desktop layout, a source tab, and reload; when a link cannot open, one click returns to the page |
-| [8.11.0](#8110---2026-11-10) | 2026-11-10 | The `[n]` marks in the answer text can be clicked to open the same preview card as the source list |
-| [8.10.0](#8100---2026-11-10) | 2026-11-10 | A 「上網」 (web) switch beside the input box lets users decide per question whether the assistant may go online; with it on, a knowledge-base miss is followed by a web search |
-| [8.9.1](#891---2026-11-10) | 2026-11-10 | Model calls are read as streams, so long answers and long tool calls no longer time out; a failed model call or an empty answer is reported to the user; `/skill-name` is no longer affected by the skill catalog length limit |
-| [8.9.0](#890---2026-11-09) | 2026-11-09 | Organization and personal long-term instructions; approvals can cover the rest of a question; agent mode can hand sub-tasks to parallel subagents |
-| [8.8.0](#880---2026-11-09) | 2026-11-09 | Agent mode can ask the user and wait for the answer; the research trace shows a progress note for each step; file create and edit results carry a structure check |
-| [8.7.0](#870---2026-11-09) | 2026-11-09 | Agent mode: the chat page switches between research and agent mode; agent mode lists a plan, works through it, and reads its files back, with the plan shown as a checklist; at most 30 model calls, and old tool results are cleared once they exceed a budget |
-| [8.6.0](#860---2026-11-09) | 2026-11-09 | Model output limits looked up automatically: Claude connections to Anthropic may leave the output token limit empty, and a vLLM output token limit above the model's context length no longer stops research |
-| [8.5.1](#851---2026-11-09) | 2026-11-09 | `deploy/gen-env.sh` adds the missing line break to `deploy/.env`, so the backend of a new deployment starts |
-| [8.5.0](#850---2026-11-09) | 2026-11-09 | File preview: conversation files and knowledge base documents can be previewed without downloading (PDF pages as images; Word, Excel, and PowerPoint as web pages); the research assistant can build web pages that are previewed in an isolated iframe; cited web pages first show a preview card |
-| [8.4.0](#840---2026-11-08) | 2026-11-08 | Conversation files: the research assistant creates, reads, edits (as new versions), and deletes Word, Excel, PowerPoint, PDF, and other files in a conversation, with user approval before any deletion; document attachments are stored as conversation files and can be downloaded again; the research assistant knows the current date and time |
-| [8.3.0](#830---2026-11-08) | 2026-11-08 | vLLM provider, prompts sent to the model collected in `prompts.py` and rewritten after an audit, tool descriptions matched to the code, fixed tool list order |
-| [8.2.2](#822---2026-11-07) | 2026-11-07 | How document upload rejection reasons are returned; no user-visible change |
-| [8.2.1](#821---2026-11-07) | 2026-11-07 | Claude output token limit error messages point to the API connection; documentation checked against the code and reorganized, with a new deployment guide and troubleshooting page |
-| [8.2.0](#820---2026-11-07) | 2026-11-07 | Agent Skills uploaded straight from a folder, several skills at once; skill uploads reject paths with a colon; installing skills no longer blocks other requests |
-| [8.1.0](#810---2026-11-03) | 2026-11-03 | MCP 2026-07-28 (stateless requests, `server/discover`, standard and `x-mcp-header` headers) with legacy servers still supported, MCP OAuth hardened to the new authorization specification (`iss` checks, required PKCE, Client ID Metadata Documents, step-up authorization), and binary content in MCP tool results kept from the model |
-| [8.0.2](#802---2026-11-02) | 2026-11-02 | How tests strip HTML tags; no user-visible change |
-| [8.0.1](#801---2026-11-02) | 2026-11-02 | pypdf upgraded to 6.21.4, fixing infinite loops and heavy memory use from malicious PDFs |
-| [8.0.0](#800---2026-11-02) | 2026-11-02 | Admin-chosen system models replace the provider settings in `.env`, OpenAPI 3.2 with Arazzo workflows and Overlay, Han unigram and bigram BM25 fields with a chunk-level retrieval benchmark, OpenVINO reranking sized to the actual candidates, request IDs and detailed logs, redesigned AI tools and chat pages, web search and web reading fixes |
-| [7.0.0](#700---2026-10-31) | 2026-10-31 | Per-account API connections and admin-granted shared connections, user management, token revocation on deactivation, per-hop redirect checks for tools and the web allowlist, Docker Compose deployment for a VM, FAQ and PDF extraction fixes, and index rebuilds that no longer empty the knowledge base |
-| [6.0.0](#600---2026-10-26) | 2026-10-26 | Agent Skills, MCP Streamable HTTP and OAuth, re-parsed structured data, the Responses API, Microsoft Foundry (including Claude), reasoning effort mapped across five providers, and Ollama and Gemini integration fixes |
-| [5.0.0](#500---2026-10-10) | 2026-10-10 | Second security audit fixes: login failure throttling, token revocation on password change, optional self-registration, encrypted tool credentials, PyJWT in place of python-jose, hash-pinned dependencies, a non-superuser PostgreSQL account |
-| [4.0.0](#400---2026-09-27) | 2026-09-27 | Security audit fixes: tokens bound to database accounts, user approval for tool calls, IP-pinned outbound connections, resource limits |
-| [3.0.0](#300---2026-09-25) | 2026-09-25 | chunk_id index, RRF with a relevance threshold, answer citations, tool trust boundary and admin-only tool management, frontend UI/UX overhaul |
-| [2.2.1](#221---2026-09-19) | 2026-09-19 | Error responses use error codes |
-| [2.2.0](#220---2026-09-01) | 2026-09-01 | Centralized SSRF protection |
-| [2.1.0](#210---2026-08-27) | 2026-08-27 | Custom API tools, OpenAPI import, and MCP integration |
-| [2.0.1](#201---2026-08-26) | 2026-08-26 | Multimodal chat and AI document summaries |
-| [2.0.0](#200---2026-08-24) | 2026-08-24 | Agentic RAG autonomous research |
-| [1.0.0](#100---2026-08-01) | 2026-08-01 | Hybrid RAG and security foundations |
-
-> [!TIP]
-> When upgrading, follow each release's steps in the [upgrade guide](docs/upgrading_en.md) in order. The releases that need manual work, and what it is:
->
-> - [2026.12.0 → 2026.12.1](docs/upgrading_en.md#upgrading-from-2026120-to-2026121): every environment needs `EMAIL_ENABLED` in `.env` (`false` if you do not need email), or the backend does not start; with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` (empty when no reverse proxy is in front); MCP servers whose OAuth client an admin entered need their issuer filled in, and Arazzo workflows must be imported again; programs that call the API themselves need several changes.
-> - [12.0.0 → 2026.12.0](docs/upgrading_en.md#upgrading-from-1200-to-2026120): `.env` and `deploy/.env` need no changes; programs that call `POST /api/chat/files/{file_id}/view-token` themselves must send `run_scripts`; tools listed in a skill's `allowed-tools` no longer skip approval on their own, so an admin has to turn that back on for skills you trust.
-> - [11.1.0 → 12.0.0](docs/upgrading_en.md#upgrading-from-1110-to-1200): with `deploy/`, `deploy/.env` must gain `BACKEND_MEMORY_LIMIT` (the memory limit of the backend container), or `docker compose` refuses to start.
-> - [10.0.1 → 11.0.0](docs/upgrading_en.md#upgrading-from-1001-to-1100): `.env` and the database need no changes; clients that call `POST /api/chat/send` themselves must change: closing the connection no longer stops the answer (call the stop API instead), streams gain the `stopped` terminal event, a dropped model connection with no answer text sends `error`, and a message sent while the conversation is generating gets `409`.
-> - [9.1.1 → 10.0.0](docs/upgrading_en.md#upgrading-from-911-to-1000): `.env` gains 7 required settings (the no-data floor `RERANK_BEST_RELEVANCE_THRESHOLD` and 6 retrieval settings), and the backend does not start without them; deployments that left out `CHUNK_SIZE` and `CHUNK_OVERLAP` need one index rebuild after adding the template values.
-> - [8.14.3 → 9.0.0](docs/upgrading_en.md#upgrading-from-8143-to-900): with `ENABLE_WEB_SEARCH=true`, `.env` must set `WEB_SEARCH_ENDPOINT`; with `deploy/`, `deploy/.env` also needs `SEARXNG_SECRET`; `OLLAMA_API_KEY` and the other web settings are removed.
-> - [7.0.0 → 8.0.0](docs/upgrading_en.md#upgrading-from-700-to-800): `.env` gains the required `LOG_DIR`; the provider settings are removed from `.env`, and document summaries and OCR of scanned PDFs use the shared connections chosen under "Admin → System models" (both are "not set" after upgrading); `GET /api/tags` is replaced by `GET /api/chat/models`.
-> - [6.0.0 → 7.0.0](docs/upgrading-legacy_en.md#upgrading-from-600-to-700): chat uses each account's API connections, so every account (admins included) needs a personal connection or a shared connection opened to it; `POST /api/chat/send` must include `connection_id` and `model_name`; `PUT /api/auth/me` no longer changes passwords.
-> - [5.0.0 → 6.0.0](docs/upgrading-legacy_en.md#upgrading-from-500-to-600): `.env` gains the required `SKILLS_DIR`, the domain profile gains two required fields, and the Azure OpenAI settings are renamed to Microsoft Foundry.
-> - [4.0.0 → 5.0.0](docs/upgrading-legacy_en.md#upgrading-from-400-to-500): `.env` gains 10 required settings (including `TOOL_SECRETS_KEY`, which each deployment generates), the compose PostgreSQL is accessed through a non-superuser account, and the backend packages are reinstalled from the new `requirements.txt`.
-> - Earlier releases: [3.0.0 → 4.0.0](docs/upgrading-legacy_en.md#upgrading-from-300-to-400) (RSA keys become mandatory, compose needs `POSTGRES_PASSWORD`) and [2.x → 3.0.0](docs/upgrading-legacy_en.md#upgrading-from-2x-to-300).
-
----
+Before upgrading, see the [upgrade guide](docs/upgrading_en.md); when upgrading across several releases, follow each release's steps in order.
 
 ## [Unreleased]
 
@@ -1427,7 +1357,7 @@ This release turns "where did this answer come from" into a verifiable chain: ch
 
 ### Added
 
-- Contextual Hybrid RAG retrieval pipeline (FAISS + Whoosh BM25 + Cross-Encoder Reranker).
-- RSA-2048 JWT authentication with token revocation blacklist.
-- Sensitive data two-layer redaction (`security_logging.py`).
-- Document upload, chunking, embedding, and background reindexing tasks.
+- **Hybrid RAG retrieval**: FAISS + Whoosh BM25 + Cross-Encoder Reranker.
+- **Authentication**: RSA-2048 JWT with a token revocation blacklist.
+- **Sensitive data redaction in logs**: two layers in `security_logging.py` (recursive object handling and regular expression masks).
+- **Document management**: upload, chunking, embedding, and background reindexing tasks.

@@ -4,23 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [Server object](#server-object)
-- [GET /api/mcp/presets](#get-apimcppresets)
-- [GET /api/mcp/servers](#get-apimcpservers)
-- [POST /api/mcp/servers](#post-apimcpservers)
-- [GET /api/mcp/servers/{server_id}](#get-apimcpserversserver_id)
-- [PUT /api/mcp/servers/{server_id}](#put-apimcpserversserver_id)
-- [DELETE /api/mcp/servers/{server_id}](#delete-apimcpserversserver_id)
-- [POST /api/mcp/servers/{server_id}/discover](#post-apimcpserversserver_iddiscover)
-- [PATCH /api/mcp/servers/{server_id}/toggle](#patch-apimcpserversserver_idtoggle)
-- [POST /api/mcp/servers/{server_id}/tools/{tool_name}/test](#post-apimcpserversserver_idtoolstool_nametest)
-- [POST /api/mcp/servers/{server_id}/oauth/start](#post-apimcpserversserver_idoauthstart)
-- [GET /api/mcp/oauth/callback](#get-apimcpoauthcallback)
-- [DELETE /api/mcp/servers/{server_id}/oauth](#delete-apimcpserversserver_idoauth)
-- [GET /api/mcp/oauth/client-metadata.json](#get-apimcpoauthclient-metadatajson)
-
 Manage Model Context Protocol servers. The client speaks MCP `2026-07-28` first:
 
 - **Request `_meta`**: every JSON-RPC request carries `io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientInfo` (`AskMiao-MCP-Client` with the backend version), and `io.modelcontextprotocol/clientCapabilities` (an empty object; elicitation, sampling, and roots are not supported).

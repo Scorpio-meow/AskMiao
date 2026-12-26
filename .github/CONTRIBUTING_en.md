@@ -4,18 +4,6 @@
 
 Thank you for helping improve AskMiao! Please read the [Code of Conduct](CODE_OF_CONDUCT_en.md) before taking part.
 
-## Contents
-
-- [Reporting problems and suggesting changes](#reporting-problems-and-suggesting-changes)
-- [Development environment](#development-environment)
-- [Before you start](#before-you-start)
-- [Branches and commit messages](#branches-and-commit-messages)
-- [Tests and checks](#tests-and-checks)
-- [Dependencies](#dependencies)
-- [Documentation and the intro site](#documentation-and-the-intro-site)
-- [Opening a pull request](#opening-a-pull-request)
-- [License](#license)
-
 ## Reporting problems and suggesting changes
 
 | Type | Where |

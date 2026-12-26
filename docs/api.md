@@ -2,17 +2,9 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> AskMiao 後端 **2026.12.3** 的 REST 與 SSE 串流端點，依 `backend/app/api/` 的實際路由撰寫。
+> AskMiao 後端的 REST 與 SSE 串流端點，依 `backend/app/api/` 的實際路由撰寫。
 >
 > 設定 `ENABLE_API_DOCS=true` 時，後端另外提供互動式文件 `http://localhost:8001/docs`（Swagger UI）與 `http://localhost:8001/redoc`，以及 OpenAPI 規格 `/openapi.json`。這三個路徑不需要登入，而且列出所有端點與參數，對外服務時請保持 `ENABLE_API_DOCS=false`（範本值），此時三者都回傳 `404`。
-
-## 目錄
-
-- [端點文件](#端點文件)
-- [通用約定](#通用約定)
-- [健康檢查](#健康檢查)
-- [錯誤處理](#錯誤處理)
-- [已知限制](#已知限制)
 
 ## 端點文件
 

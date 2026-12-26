@@ -4,22 +4,6 @@
 
 > How the research loop, built-in tools, prompts, tool call approval, conversation files, the LLM layer, custom API tools and MCP work. For the whole system, see [Architecture](architecture_en.md).
 
-## Contents
-
-- [Agentic RAG research loop](#agentic-rag-research-loop)
-  - [Tools](#tools)
-  - [Prompts and tool descriptions](#prompts-and-tool-descriptions)
-  - [System prompt rules](#system-prompt-rules)
-  - [Agent mode](#agent-mode)
-  - [Long-term instructions](#long-term-instructions)
-  - [ResearchSession: per-question state](#researchsession-per-question-state)
-  - [Streaming and persistence](#streaming-and-persistence)
-  - [Tool call approval](#tool-call-approval)
-  - [Conversation files](#conversation-files)
-  - [File and web page preview](#file-and-web-page-preview)
-- [LLM layer](#llm-layer)
-- [External tools and MCP](#external-tools-and-mcp)
-
 ## Agentic RAG research loop
 
 ```mermaid

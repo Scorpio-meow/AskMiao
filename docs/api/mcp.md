@@ -4,23 +4,6 @@
 
 > 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
 
-## 目錄
-
-- [伺服器物件](#伺服器物件)
-- [GET /api/mcp/presets](#get-apimcppresets)
-- [GET /api/mcp/servers](#get-apimcpservers)
-- [POST /api/mcp/servers](#post-apimcpservers)
-- [GET /api/mcp/servers/{server_id}](#get-apimcpserversserver_id)
-- [PUT /api/mcp/servers/{server_id}](#put-apimcpserversserver_id)
-- [DELETE /api/mcp/servers/{server_id}](#delete-apimcpserversserver_id)
-- [POST /api/mcp/servers/{server_id}/discover](#post-apimcpserversserver_iddiscover)
-- [PATCH /api/mcp/servers/{server_id}/toggle](#patch-apimcpserversserver_idtoggle)
-- [POST /api/mcp/servers/{server_id}/tools/{tool_name}/test](#post-apimcpserversserver_idtoolstool_nametest)
-- [POST /api/mcp/servers/{server_id}/oauth/start](#post-apimcpserversserver_idoauthstart)
-- [GET /api/mcp/oauth/callback](#get-apimcpoauthcallback)
-- [DELETE /api/mcp/servers/{server_id}/oauth](#delete-apimcpserversserver_idoauth)
-- [GET /api/mcp/oauth/client-metadata.json](#get-apimcpoauthclient-metadatajson)
-
 管理 Model Context Protocol 伺服器。用戶端以 MCP `2026-07-28` 為主：
 
 - **請求的 `_meta`**：每個 JSON-RPC 請求都帶 `io.modelcontextprotocol/protocolVersion`、`io.modelcontextprotocol/clientInfo`（`AskMiao-MCP-Client` 與後端版本號）與 `io.modelcontextprotocol/clientCapabilities`（空物件，不支援 elicitation、sampling、roots）。

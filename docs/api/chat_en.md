@@ -4,30 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [POST /api/chat/send](#post-apichatsend)
-- [GET /api/chat/generations](#get-apichatgenerations)
-- [GET /api/chat/conversations/{conversation_id}/generation](#get-apichatconversationsconversation_idgeneration)
-- [POST /api/chat/conversations/{conversation_id}/generation/stop](#post-apichatconversationsconversation_idgenerationstop)
-- [GET /api/chat/models](#get-apichatmodels)
-- [GET /api/chat/tools](#get-apichattools)
-- [GET /api/chat/conversations](#get-apichatconversations)
-- [POST /api/chat/conversations](#post-apichatconversations)
-- [GET /api/chat/conversations/{conversation_id}](#get-apichatconversationsconversation_id)
-- [GET /api/chat/conversations/{conversation_id}/messages](#get-apichatconversationsconversation_idmessages)
-- [DELETE /api/chat/conversations/{conversation_id}](#delete-apichatconversationsconversation_id)
-- [POST /api/chat/approvals/{approval_id}](#post-apichatapprovalsapproval_id)
-- [GET /api/chat/conversations/{conversation_id}/files](#get-apichatconversationsconversation_idfiles)
-- [GET /api/chat/files/{file_id}](#get-apichatfilesfile_id)
-- [DELETE /api/chat/files/{file_id}](#delete-apichatfilesfile_id)
-- [GET /api/chat/files/{file_id}/preview](#get-apichatfilesfile_idpreview)
-- [GET /api/chat/files/{file_id}/pages/{page}](#get-apichatfilesfile_idpagespage)
-- [POST /api/chat/files/{file_id}/view-token](#post-apichatfilesfile_idview-token)
-- [GET /api/chat/files/{file_id}/view](#get-apichatfilesfile_idview)
-- [POST /api/chat/questions/{question_id}](#post-apichatquestionsquestion_id)
-- [GET, PUT /api/chat/instructions](#get-put-apichatinstructions)
-
 ## POST /api/chat/send
 
 Send a message and start the `ResearchAgent`. The response is a **Server-Sent Events** stream (`Content-Type: text/event-stream`, with `Cache-Control: no-store` and `X-Accel-Buffering: no`).

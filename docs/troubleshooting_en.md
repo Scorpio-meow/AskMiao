@@ -4,11 +4,6 @@
 
 > Common error messages during installation, startup, and everyday use, and how to fix them. For Docker Compose deployments see also the [deployment guide](deployment_en.md); for issues after an upgrade see the troubleshooting part of each release in the [upgrade guide](upgrading_en.md).
 
-- [Backend startup](#backend-startup)
-- [Accounts, sign-in, and rate limits](#accounts-sign-in-and-rate-limits)
-- [Frontend](#frontend)
-- [Retrieval and tools](#retrieval-and-tools)
-
 ## Backend startup
 
 <details><summary><b>The backend fails to start with <code>Field required</code></b></summary>

@@ -4,18 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [Skill object](#skill-object)
-- [GET /api/skills/enabled](#get-apiskillsenabled)
-- [GET /api/skills](#get-apiskills)
-- [GET /api/skills/{skill_id}](#get-apiskillsskill_id)
-- [POST /api/skills/upload](#post-apiskillsupload)
-- [POST /api/skills/upload-folder](#post-apiskillsupload-folder)
-- [PATCH /api/skills/{skill_id}/toggle](#patch-apiskillsskill_idtoggle)
-- [DELETE /api/skills/{skill_id}](#delete-apiskillsskill_id)
-- [PATCH /api/skills/{skill_id}/settings](#patch-apiskillsskill_idsettings)
-
 Manages skills in the [Agent Skills](https://agentskills.io/specification) format. Skill files live in `SKILLS_DIR/<name>/`; the `agent_skills` table only keeps the parsed metadata and the enabled flag. Every endpoint except [`GET /api/skills/enabled`](#get-apiskillsenabled) (sign-in only) requires **admin** permission.
 
 **Progressive disclosure**: when at least one enabled skill has its files present, [`GET /api/chat/tools`](chat_en.md#get-apichattools) gains two built-in tools, neither of which requires approval:

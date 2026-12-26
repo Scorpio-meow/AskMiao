@@ -2,16 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **2026.12.3**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. For the subsystems, see [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); for the trade-offs, see the [architecture decision records (ADR)](adr/README_en.md).
-
-## Contents
-
-- [System overview](#system-overview)
-- [Project structure](#project-structure)
-- [Startup](#startup)
-- [Data model](#data-model)
-- [Frontend architecture](#frontend-architecture)
-- [Deployment and operations](#deployment-and-operations)
+> The overall architecture of AskMiao: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. For the subsystems, see [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); for the trade-offs, see the [architecture decision records (ADR)](adr/README_en.md).
 
 ## System overview
 

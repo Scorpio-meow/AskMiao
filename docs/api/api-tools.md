@@ -4,20 +4,6 @@
 
 > 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
 
-## 目錄
-
-- [工具物件](#工具物件)
-- [POST /api/api-tools/parse-spec](#post-apiapi-toolsparse-spec)
-- [POST /api/api-tools/import](#post-apiapi-toolsimport)
-- [GET /api/api-tools](#get-apiapi-tools)
-- [POST /api/api-tools](#post-apiapi-tools)
-- [GET /api/api-tools/{tool_id}](#get-apiapi-toolstool_id)
-- [PUT /api/api-tools/{tool_id}](#put-apiapi-toolstool_id)
-- [PATCH /api/api-tools/{tool_id}/toggle](#patch-apiapi-toolstool_idtoggle)
-- [DELETE /api/api-tools/{tool_id}](#delete-apiapi-toolstool_id)
-- [POST /api/api-tools/{tool_id}/test](#post-apiapi-toolstool_idtest)
-- [Arazzo 工作流程工具](#arazzo-工作流程工具)
-
 把外部 HTTP API 註冊成 Agent 可呼叫的工具。啟用中的工具會在每次組裝工具定義時載入，變更後不需重啟。
 
 > 所有端點（含查詢）都需要**管理員**權限：工具由所有使用者的 Agent 共用，並以設定中的憑證呼叫外部 API。憑證加密存放，回應中以 `••••••••` 遮蔽。詳見 [ADR-0004](../adr/0004-tool-admin-permissions-and-subprocess-isolation.md)。

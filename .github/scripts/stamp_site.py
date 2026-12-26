@@ -22,8 +22,11 @@ BM25_SOURCE = ROOT / "backend" / "app" / "rag" / "indices" / "bm25_store.py"
 TOKENIZER_SOURCE = ROOT / "backend" / "app" / "rag" / "tokenizers.py"
 RAG_SETTINGS_SLOT = '<script type="application/json" data-rag-settings></script>'
 RELEASE_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})$", re.M)
-RELEASE_ROW = re.compile(r"^\| \[(\d+\.\d+\.\d+)\]\(#[^)]*\) \| (\d{4}-\d{2}-\d{2}) \| (.+) \|$", re.M)
 TOP_LEVEL_ITEM = re.compile(r"^- ", re.M)
+CATEGORY_HEADING = re.compile(r"^### .*\b(Added|Changed|Deprecated|Removed|Fixed|Security)\b.*$", re.M)
+CATEGORY_LABELS = {"Added": "新增", "Changed": "變更", "Deprecated": "棄用", "Removed": "移除", "Fixed": "修正", "Security": "安全性"}
+ITEM_TITLE = re.compile(r"^- \*\*(.+?)\*\*", re.M)
+NOTE_TITLES = 3
 TRACK_LINES_SLOT = '<svg class="startrack__lines" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true"></svg>'
 TRACK_STARS_SLOT = '<fieldset class="startrack__stars"><legend class="sr-only">選一個版本，看它的重點</legend></fieldset>'
 TRACK_LIST_SLOT = '<ol class="startrack__list" reversed data-startrack-list></ol>'
@@ -213,19 +216,24 @@ def stamp_watch_page(base, home):
     return len(clips)
 
 
+def release_note(section):
+    parts = CATEGORY_HEADING.split(section)
+    groups = [(CATEGORY_LABELS[name], ITEM_TITLE.findall(body)) for name, body in zip(parts[1::2], parts[2::2])]
+    ranked = sorted((rank, group) for group, (_, titles) in enumerate(groups) for rank in range(len(titles)))
+    kept = [group for _, group in ranked[:NOTE_TITLES]]
+    return "".join(f"{label}：{'；'.join(titles[:kept.count(group)])}。" for group, (label, titles) in enumerate(groups) if group in kept)
+
+
 def releases(changelog):
     headings = list(RELEASE_HEADING.finditer(changelog))
-    rows = RELEASE_ROW.findall(changelog)
-    if [version for version, _, _ in rows] != [heading.group(1) for heading in headings]:
-        fail("CHANGELOG 開頭總表的版本與「## [x.y.z] - YYYY-MM-DD」標題不一致")
     entries = []
-    for index, (heading, (version, date, note)) in enumerate(zip(headings, rows)):
-        if heading.group(2) != date:
-            fail(f"{version} 的發行日期在總表是 {date}，標題是 {heading.group(2)}")
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(changelog)
-        items = len(TOP_LEVEL_ITEM.findall(changelog, heading.end(), end))
-        if not items:
-            fail(f"{version} 的變更紀錄沒有任何項目")
+    for index, heading in enumerate(headings):
+        version, date = heading.groups()
+        section = changelog[heading.end():headings[index + 1].start() if index + 1 < len(headings) else len(changelog)]
+        items = len(TOP_LEVEL_ITEM.findall(section))
+        note = release_note(section)
+        if not note:
+            fail(f"{version} 的變更紀錄沒有「- **標題**」格式的項目")
         entries.append({"version": version, "date": date, "note": note, "items": items})
     if len(entries) < 2:
         fail("版本星軌至少要有兩個版本")

@@ -2,28 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> The default and actual effect of every setting in the backend `backend/.env` and the frontend `frontend/.env`, as of **2026.12.3** (to upgrade from 2026.12.2, see the [upgrade guide](upgrading_en.md#upgrading-from-2026122-to-2026123)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
-
-## Contents
-
-- [How settings are read](#how-settings-are-read)
-- [Required settings](#required-settings)
-- [LLM providers and models](#llm-providers-and-models)
-- [Agent and web tools](#agent-and-web-tools)
-- [Retrieval, reranking, and chunking](#retrieval-reranking-and-chunking)
-- [Compute devices](#compute-devices)
-- [Hugging Face model cache](#hugging-face-model-cache)
-- [Storage paths and uploads](#storage-paths-and-uploads)
-- [Database](#database)
-- [Authentication and tokens](#authentication-and-tokens)
-- [Tool credential encryption](#tool-credential-encryption)
-- [Network access control](#network-access-control)
-- [Server and runtime](#server-and-runtime)
-- [Resource limits](#resource-limits)
-- [Removed settings](#removed-settings)
-- [Domain profile](#domain-profile)
-- [Calibrating the relevance threshold](#calibrating-the-relevance-threshold)
-- [Frontend environment variables](#frontend-environment-variables)
+> The default and actual effect of every setting in the backend `backend/.env` and the frontend `frontend/.env`. The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## How settings are read
 
@@ -100,7 +79,7 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (2026.12.3) |
+| Provider | Prefilled models |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`, `claude-fable-5-2`, `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-haiku-4-5` |

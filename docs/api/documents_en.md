@@ -4,18 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [POST /api/documents/upload](#post-apidocumentsupload)
-- [GET /api/documents/](#get-apidocuments)
-- [POST /api/documents/{document_id}/regenerate-summary](#post-apidocumentsdocument_idregenerate-summary)
-- [PUT /api/documents/{document_id}/summary](#put-apidocumentsdocument_idsummary)
-- [DELETE /api/documents/{document_id}](#delete-apidocumentsdocument_id)
-- [POST /api/documents/rebuild-index](#post-apidocumentsrebuild-index)
-- [GET /api/documents/{document_id}/preview](#get-apidocumentsdocument_idpreview)
-- [GET /api/documents/{document_id}/pages/{page}](#get-apidocumentsdocument_idpagespage)
-- [GET /api/documents/upload-limits](#get-apidocumentsupload-limits)
-
 > Every endpoint in this module requires **admin** access.
 
 These actions write to the security log, with the admin who performed them:

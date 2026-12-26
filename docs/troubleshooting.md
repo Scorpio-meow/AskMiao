@@ -4,11 +4,6 @@
 
 > 安裝、啟動與日常使用時常見的錯誤訊息與處理方式。Docker Compose 部署的問題另見 [部署指南](deployment.md)，升級後的狀況見 [升級指南](upgrading.md) 各版本的「常見狀況」。
 
-- [後端啟動](#後端啟動)
-- [帳號、登入與速率限制](#帳號登入與速率限制)
-- [前端](#前端)
-- [檢索與工具](#檢索與工具)
-
 ## 後端啟動
 
 <details><summary><b>後端啟動失敗，出現 <code>Field required</code></b></summary>

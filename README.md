@@ -37,34 +37,7 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 > [!TIP]
 > 從舊版升級前先讀 [升級指南](docs/upgrading.md)；要部署到主機給團隊使用，見 [部署指南](docs/deployment.md)。
 
-## 目錄
-
-- [特色一覽](#特色一覽)
-- [功能特色](#功能特色)
-- [畫面預覽](#畫面預覽)
-- [系統架構](#系統架構)
-- [快速開始](#快速開始)
-- [設定](#設定)
-- [疑難排解](#疑難排解)
-- [文件導覽](#文件導覽)
-- [版本資訊](#版本資訊)
-- [貢獻指南](#貢獻指南)
-- [授權條款](#授權條款)
-
 ---
-
-## 特色一覽
-
-| | 能力 | 說明 |
-|---|---|---|
-| 1 | **答案可追溯** | 以 `[n]` 標註出處，只列實際引用的段落或網頁，點開就能核對原文 |
-| 2 | **查不到就照實說** | 濾除相關性不足的片段；全部未通過時回報「知識庫中查無相關資料」 |
-| 3 | **自主研究** | Agent 自行決定查知識庫、統計記錄、上網搜尋或讀網頁，過程即時顯示 |
-| 4 | **混合檢索** | 向量與 BM25 兩軌都跑，以 RRF 融合，再由 Cross-Encoder 重排 |
-| 5 | **十家模型供應商** | Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini、Cloudflare Workers AI、OpenRouter、Perplexity、Groq，都支援工具呼叫與串流 |
-| 6 | **外部工具與 MCP** | 匯入 OpenAPI 規格或接入 MCP 伺服器（含 OAuth 授權）；由管理員管理，有副作用的呼叫先經使用者核准 |
-| 7 | **Agent Skills** | 上傳技能資料夾、zip 或 `SKILL.md`，模型依問題自行載入 |
-| 8 | **安全防護** | 登入失敗節流、SSRF 逐跳驗證、工具憑證加密、工具輸出信任邊界與資源上限 |
 
 ## 功能特色
 
@@ -93,6 +66,7 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 
 - 知識庫片段以 chunk_id、網頁以網址為鍵，第一次出現時配號，模型以 `[n]` 引用。
 - 來源標籤只列答案實際引用的條目，依第一次引用的順序排列，例如「[2] 員工手冊.pdf（段落 3）」；沒有引用就不顯示。
+- 相關性不足的片段先濾除，全部未通過時照實回報「知識庫中查無相關資料」。
 - 工具結果包在 `<untrusted_tool_result>` 標記內，標記的 id 每次提問都不同，要求模型只當資料看，不照著文件或網頁夾帶的指令做。
 
 ### 混合檢索引擎
@@ -120,6 +94,7 @@ flowchart LR
 
 ### 多供應商 LLM
 
+- **十家供應商**：Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini、Cloudflare Workers AI、OpenRouter、Perplexity、Groq，都支援工具呼叫與串流；其他相容 OpenAI API 的服務也能連接。
 - **連線**：每個帳號在「個人資料」設定自己的 API 連線，管理員可建立共用連線並指定能用的帳號；`.env` 不設定模型商。見 [API 連線](docs/configuration.md#api-連線)。
 - **推理程度**：六檔可選，`無 (None)`、`輕度 (Low)`、`標準 (Medium)`、`深度 (High)`、`極致 (X-High)`、`最大 (Max)`。各檔依供應商的支援範圍對應，不支援的在介面上停用。
 - **系統模型**：文件摘要與掃描 PDF 的 OCR 由管理員各指定一個模型，見 [系統模型](docs/configuration.md#系統模型)。
@@ -402,23 +377,13 @@ docker compose up -d
 
 `deploy/` 提供 PostgreSQL、後端、nginx 與 SearXNG 四個容器的設定，適合部署到一台主機給團隊使用，步驟見 **[部署指南](docs/deployment.md)**。
 
-## 設定
-
-後端設定集中在 `backend/.env`，範本已提供建議值，只有 `TOOL_SECRETS_KEY` 須自行產生。28 項設定沒有預設值，缺少任一項後端就無法啟動，清單見 [必填設定](docs/configuration.md#必填設定)。
-
-所有設定的預設值與作用見 **[設定參考](docs/configuration.md)**。
-
-## 疑難排解
-
-後端啟動失敗、登入被暫停、前端連不上後端、每題都查無資料或工具一直要求核准時，見 **[疑難排解](docs/troubleshooting.md)**；以 Docker Compose 部署時的問題見 [部署指南](docs/deployment.md)。
-
 ## 文件導覽
 
 | 文件 | 內容 |
 |---|---|
 | [部署指南](docs/deployment.md) | Docker Compose 部署、HTTPS、備份與更新 |
-| [設定參考](docs/configuration.md) | 環境變數、供應商路由、資源上限、門檻校準 |
-| [升級指南](docs/upgrading.md) | 8.0.0 以後各版的升級與回退步驟；更早的版本見 [舊版升級指南](docs/upgrading-legacy.md) |
+| [設定參考](docs/configuration.md) | 所有設定的預設值與作用、供應商路由、資源上限、門檻校準 |
+| [升級指南](docs/upgrading.md) | 8.0.0 以後需要處理的升級與回退步驟；更早的版本見 [舊版升級指南](docs/upgrading-legacy.md) |
 | [疑難排解](docs/troubleshooting.md) | 常見錯誤與處理方式 |
 | [API 參考](docs/api.md) | 通用約定、端點總覽與錯誤代碼；各路徑的格式在 [`docs/api/`](docs/api/) |
 | [系統架構](docs/architecture.md) | 分層、專案結構、啟動流程、資料模型、前端與維運 |
@@ -429,12 +394,6 @@ docker compose up -d
 | [llms.txt](llms.txt) | 給 AI Agent 讀的檔案地圖、系統約束與驗證方式 |
 | [版本變更紀錄](CHANGELOG.md) | 每個版本的變更 |
 | [介紹網站](https://scorpio-meow.github.io/AskMiao/) | 引用、檢索門檻、核准與出站防護的互動示範 |
-
-## 版本資訊
-
-- **目前版本**：2026.12.3（2026-12-27），變更內容見 [CHANGELOG](CHANGELOG.md)。
-- **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版；月份不補零，序號每月從 0 開始。版本號不表示相容與否，不相容的變更寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
-- **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__` 與前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 
 ## 貢獻指南
 

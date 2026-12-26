@@ -4,18 +4,6 @@
 
 > 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
 
-## 目錄
-
-- [技能物件](#技能物件)
-- [GET /api/skills/enabled](#get-apiskillsenabled)
-- [GET /api/skills](#get-apiskills)
-- [GET /api/skills/{skill_id}](#get-apiskillsskill_id)
-- [POST /api/skills/upload](#post-apiskillsupload)
-- [POST /api/skills/upload-folder](#post-apiskillsupload-folder)
-- [PATCH /api/skills/{skill_id}/toggle](#patch-apiskillsskill_idtoggle)
-- [DELETE /api/skills/{skill_id}](#delete-apiskillsskill_id)
-- [PATCH /api/skills/{skill_id}/settings](#patch-apiskillsskill_idsettings)
-
 管理符合 [Agent Skills](https://agentskills.io/specification) 規格的技能。技能檔案存放在 `SKILLS_DIR/<name>/`，資料庫的 `agent_skills` 資料表只保存解析後的中繼資料與啟用狀態。除了 [`GET /api/skills/enabled`](#get-apiskillsenabled)（登入即可），所有端點都需要**管理員**權限。
 
 **漸進揭露**：有啟用且檔案存在的技能時，[`GET /api/chat/tools`](chat.md#get-apichattools) 多出兩個內建工具，都不需要核准：

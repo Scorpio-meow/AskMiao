@@ -2,17 +2,9 @@
 
 [繁體中文](api.md) | [English](api_en.md)
 
-> REST and SSE streaming endpoints of the AskMiao **2026.12.3** backend, written against the actual routers in `backend/app/api/`. API messages are in Traditional Chinese; the English glosses are for reference only.
+> REST and SSE streaming endpoints of the AskMiao backend, written against the actual routers in `backend/app/api/`. API messages are in Traditional Chinese; the English glosses are for reference only.
 >
 > With `ENABLE_API_DOCS=true` the backend also serves interactive docs at `http://localhost:8001/docs` (Swagger UI) and `http://localhost:8001/redoc`, and the OpenAPI document at `/openapi.json`. These three paths need no sign-in and list every endpoint and parameter, so keep `ENABLE_API_DOCS=false` (the template value) for public deployments; all three then return `404`.
-
-## Contents
-
-- [Endpoint documents](#endpoint-documents)
-- [Conventions](#conventions)
-- [Health checks](#health-checks)
-- [Error handling](#error-handling)
-- [Known limitations](#known-limitations)
 
 ## Endpoint documents
 

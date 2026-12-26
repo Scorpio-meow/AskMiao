@@ -4,73 +4,7 @@
 
 > Steps for upgrading an existing deployment and rolling it back, with troubleshooting. The [CHANGELOG](../CHANGELOG_en.md) lists every change in each version. Older upgrade paths (2.x to 7.0.0) are in [Upgrading from Older Releases](upgrading-legacy_en.md).
 
-## Contents
-
-- [Upgrading from 2026.12.2 to 2026.12.3](#upgrading-from-2026122-to-2026123)
-- [Upgrading from 2026.12.1 to 2026.12.2](#upgrading-from-2026121-to-2026122)
-- [Upgrading from 2026.12.0 to 2026.12.1](#upgrading-from-2026120-to-2026121)
-  - [New required variable (every environment)](#new-required-variable-every-environment)
-  - [New required variable (`deploy/`)](#new-required-variable-deploy)
-  - [Checks before upgrading](#checks-before-upgrading)
-  - [Deployment host](#deployment-host)
-  - [Database](#database)
-  - [Settings to handle after upgrading](#settings-to-handle-after-upgrading)
-  - [Programs that call the API themselves](#programs-that-call-the-api-themselves)
-  - [Changes users will notice](#changes-users-will-notice)
-  - [Rolling back to 2026.12.0](#rolling-back-to-2026120)
-- [Upgrading from 12.0.0 to 2026.12.0](#upgrading-from-1200-to-2026120)
-- [Upgrading from 11.1.0 to 12.0.0](#upgrading-from-1110-to-1200)
-- [Upgrading from 11.0.2 to 11.1.0](#upgrading-from-1102-to-1110)
-- [Upgrading from 11.0.1 to 11.0.2](#upgrading-from-1101-to-1102)
-- [Upgrading from 11.0.0 to 11.0.1](#upgrading-from-1100-to-1101)
-- [Upgrading from 10.0.1 to 11.0.0](#upgrading-from-1001-to-1100)
-  - [Incompatible chat API changes](#incompatible-chat-api-changes)
-  - [Deployment and operations](#deployment-and-operations)
-  - [Rolling back to 10.0.1](#rolling-back-to-1001)
-- [Upgrading from 10.0.0 to 10.0.1](#upgrading-from-1000-to-1001)
-- [Upgrading from 9.1.1 to 10.0.0](#upgrading-from-911-to-1000)
-  - [New required settings and defaults](#new-required-settings-and-defaults)
-  - [API version of Claude connections](#api-version-of-claude-connections)
-  - [Image versions (`deploy/`)](#image-versions-deploy)
-  - [Rolling back to 9.1.1](#rolling-back-to-911)
-- [Upgrading from 9.1.0 to 9.1.1](#upgrading-from-910-to-911)
-- [Upgrading from 9.0.1 to 9.1.0](#upgrading-from-901-to-910)
-  - [Steps](#steps)
-  - [Behavior changes after upgrading](#behavior-changes-after-upgrading)
-  - [Rolling back to 9.0.1](#rolling-back-to-901)
-- [Upgrading from 9.0.0 to 9.0.1](#upgrading-from-900-to-901)
-- [Upgrading from 8.14.3 to 9.0.0](#upgrading-from-8143-to-900)
-  - [`.env` changes](#env-changes)
-  - [With `deploy/`](#with-deploy)
-  - [Without Docker](#without-docker)
-  - [Behavior changes](#behavior-changes)
-  - [Rolling back to 8.14.3](#rolling-back-to-8143)
-  - [Troubleshooting after upgrading to 9.0.0](#troubleshooting-after-upgrading-to-900)
-- [Upgrading from 8.14.2 to 8.14.3](#upgrading-from-8142-to-8143)
-- [Upgrading from 8.14.1 to 8.14.2](#upgrading-from-8141-to-8142)
-- [Upgrading from 8.14.0 to 8.14.1](#upgrading-from-8140-to-8141)
-- [Upgrading from 8.13.0 to 8.14.0](#upgrading-from-8130-to-8140)
-- [Upgrading from 8.12.2 to 8.13.0](#upgrading-from-8122-to-8130)
-- [Upgrading from 8.12.1 to 8.12.2](#upgrading-from-8121-to-8122)
-- [Upgrading from 8.12.0 to 8.12.1](#upgrading-from-8120-to-8121)
-- [Upgrading from 8.11.0 to 8.12.0](#upgrading-from-8110-to-8120)
-- [Upgrading from 8.10.0 to 8.11.0](#upgrading-from-8100-to-8110)
-- [Upgrading from 8.9.1 to 8.10.0](#upgrading-from-891-to-8100)
-- [Upgrading from 8.9.0 to 8.9.1](#upgrading-from-890-to-891)
-- [Upgrading from 8.8.0 to 8.9.0](#upgrading-from-880-to-890)
-- [Upgrading from 8.7.0 to 8.8.0](#upgrading-from-870-to-880)
-- [Upgrading from 8.6.0 to 8.7.0](#upgrading-from-860-to-870)
-- [Upgrading from 8.5.1 to 8.6.0](#upgrading-from-851-to-860)
-- [Upgrading from 8.5.0 to 8.5.1](#upgrading-from-850-to-851)
-- [Upgrading from 8.4.0 to 8.5.0](#upgrading-from-840-to-850)
-- [Upgrading from 8.3.0 to 8.4.0](#upgrading-from-830-to-840)
-- [Upgrading from 8.2.2 to 8.3.0](#upgrading-from-822-to-830)
-- [Upgrading from 8.2.1 to 8.2.2](#upgrading-from-821-to-822)
-- [Upgrading from 8.2.0 to 8.2.1](#upgrading-from-820-to-821)
-- [Upgrading from 8.1.0 to 8.2.0](#upgrading-from-810-to-820)
-- [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
-- [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
-  - [New required `.env` settings](#new-required-env-settings)
+**Releases that are not listed here need only a normal update**: rebuild the images when you deploy with `deploy/`, or reinstall the backend and frontend packages without Docker, and update the frontend and the backend together. To roll back, return both to the old release.
 
 ## Upgrading from 2026.12.2 to 2026.12.3
 
@@ -354,14 +288,6 @@ Released 2026-12-21; see the [CHANGELOG](../CHANGELOG_en.md#1110---2026-12-21).
 - **Database**: at startup the backend creates the `revoked_tokens` table, which holds the hashes of revoked tokens.
 - **Rolling back to 11.0.2**: switch back to the older code; the `revoked_tokens` table stays but is no longer used.
 
-## Upgrading from 11.0.1 to 11.0.2
-
-Released 2026-12-16; see the [CHANGELOG](../CHANGELOG_en.md#1102---2026-12-16). This release fixes attachments that could not be added to a chat when AskMiao was opened over HTTP, and only the frontend changes.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change. The intro site and its video watch page are published through GitHub Pages and do not affect existing deployments.
-- **Rolling back to 11.0.1**: switch back to the older code.
-
 ## Upgrading from 11.0.0 to 11.0.1
 
 Released 2026-12-05; see the [CHANGELOG](../CHANGELOG_en.md#1101---2026-12-05). This release fixes `web_fetch` and search results missing the body text of some pages, and reports PDFs and HTTP errors separately.
@@ -401,14 +327,6 @@ Released 2026-12-05; see the [CHANGELOG](../CHANGELOG_en.md#1100---2026-12-05).
 ### Rolling back to 10.0.1
 
 Switch back to the 10.0.1 code; neither `.env` nor the database needs attention. Answers saved by 11.0.0 carry `truncated`, `incomplete`, and `error_id` in `context_used`, which the older release ignores: an answer flagged incomplete shows only the text that was produced, without the note.
-
-## Upgrading from 10.0.0 to 10.0.1
-
-Released 2026-12-05; see the [CHANGELOG](../CHANGELOG_en.md#1001---2026-12-05). This release only fixes the top navigation bar shifting when switching pages.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, the API, and the backend do not change.
-- **Rolling back to 10.0.0**: switch back to the older code.
 
 ## Upgrading from 9.1.1 to 10.0.0
 
@@ -496,14 +414,6 @@ Released 2026-12-02; see the [CHANGELOG](../CHANGELOG_en.md#910---2026-12-02). T
 1. Switch back to the 9.0.1 code. BM25 is rebuilt automatically because the tokenizer signature differs, and 9.0.1 ignores the extra `section` and `page` in chunk metadata.
 2. We recommend running `POST /api/admin/vector-store/reindex` once to recompute the vectors from the chunk text: the current ones were computed from "file name > section" plus the chunk, and 9.0.1 queries without that line.
 
-## Upgrading from 9.0.0 to 9.0.1
-
-Released 2026-12-01; see the [CHANGELOG](../CHANGELOG_en.md#901---2026-12-01). This release only fixes the built-in tool information on the AI Tools page.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, the API, and the backend logic do not change.
-- **Rolling back to 9.0.0**: switch back to the older code.
-
 ## Upgrading from 8.14.3 to 9.0.0
 
 Released 2026-11-30; see the [CHANGELOG](../CHANGELOG_en.md#900---2026-11-30). Web search now uses a self-hosted SearXNG, so `.env` needs changes; the database does not change, and the API only gains the SSE event `answer_reset`.
@@ -578,22 +488,6 @@ Released 2026-11-30; see the [CHANGELOG](../CHANGELOG_en.md#8143---2026-11-30).
   - Before converting and compiling, a consent file declining OpenVINO usage reporting is written in the home directory of the account running the backend (`~/intel/openvino_telemetry` on Linux).
 - **Rolling back to 8.14.2**: switch back to the older code. The consent file stays; to turn usage reporting back on, delete it or change its content to `1`.
 
-## Upgrading from 8.14.1 to 8.14.2
-
-Released 2026-11-14; see the [CHANGELOG](../CHANGELOG_en.md#8142---2026-11-14). This release only upgrades the backend dependency dnspython to 2.9.2.
-
-- **What to do**: without Docker, run `pip install -r requirements.txt` in `backend/` to reinstall the backend packages; with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.14.1**: switch back to the older code.
-
-## Upgrading from 8.14.0 to 8.14.1
-
-Released 2026-11-14; see the [CHANGELOG](../CHANGELOG_en.md#8141---2026-11-14). This release only upgrades the backend dependency opentelemetry-api to 1.45.2.
-
-- **What to do**: without Docker, run `pip install -r requirements.txt` in `backend/` to reinstall the backend packages; with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.14.0**: switch back to the older code.
-
 ## Upgrading from 8.13.0 to 8.14.0
 
 Released 2026-11-14; see the [CHANGELOG](../CHANGELOG_en.md#8140---2026-11-14). Only the frontend changes in this release.
@@ -608,61 +502,6 @@ Released 2026-11-14; see the [CHANGELOG](../CHANGELOG_en.md#8140---2026-11-14). 
 | Fonts | System fonts | Latin text uses the bundled Geist, and Chinese text keeps the system fonts | Nothing; the fonts ship with the frontend and need no outside connection |
 
 To roll back to 8.13.0, switch back to the older frontend; the backend and data are unaffected.
-
-## Upgrading from 8.12.2 to 8.13.0
-
-Released 2026-11-13; see the [CHANGELOG](../CHANGELOG_en.md#8130---2026-11-13) for every change and [ADR-0008](adr/0008-answer-level-evaluation-and-search-guards_en.md) for the design and measurements.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change, and the index needs no rebuild.
-
-| Item | 8.12.2 | 8.13.0 | What to do |
-|---|---|---|---|
-| Knowledge-base searches in research mode | Unlimited | At most 6 per question (`MAX_RESEARCH_KNOWLEDGE_SEARCHES`), and a search with the same arguments is not run again but still counts; blocked searches show as failed steps in the research trace | Nothing; use agent mode for work that needs many searches, as agent mode has no limit |
-| `search_knowledge_base` results | Only the matched chunk | Chunks of text documents also carry `context_before` and `context_after` (the neighbouring text) | Nothing; with very large `top_k` and `CHUNK_SIZE`, a tool result may exceed `MAX_TOOL_RESULT_CHARS` and be truncated |
-| `query` of `search_knowledge_base` | A blank query searched for an empty string | A blank query returns an error | Nothing |
-| Answer evaluation | Retrieval evaluation only | New `scripts/evaluate_answers.py` and question set `backend/eval/answer_golden.jsonl` | Optional; see [Configuration: evaluating the final answers](configuration_en.md#calibrating-the-relevance-threshold) |
-
-To roll back to 8.12.2, switch back to the older code; no index rebuild is needed.
-
-## Upgrading from 8.12.1 to 8.12.2
-
-Released 2026-11-11; see the [CHANGELOG](../CHANGELOG_en.md#8122---2026-11-11). This release changes only the system prompts and the knowledge base tool description sent to the model.
-
-- **What to do**: restart the backend to apply the change (the knowledge base catalog is cached, so a restart applies it immediately). With `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.12.1**: switch back to the older code.
-
-## Upgrading from 8.12.0 to 8.12.1
-
-Released 2026-11-11; see the [CHANGELOG](../CHANGELOG_en.md#8121---2026-11-11). This release changes only frontend styles.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.12.0**: switch back to the older code; the conversation column returns to a fixed 48rem width.
-
-## Upgrading from 8.11.0 to 8.12.0
-
-Released 2026-11-10; see the [CHANGELOG](../CHANGELOG_en.md#8120---2026-11-10).
-
-- **What to do**: update the frontend and the backend together; with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env` and the database do not change.
-
-| Item | 8.11.0 | 8.12.0 | What to do |
-|---|---|---|---|
-| Response of `GET /api/chat/files/{file_id}/preview` for web page files | `{"type": "html"}` | `{"type": "html", "text": "…", "truncated": false}` | Code that calls this endpoint can use `text` directly; code that only looks at `type` is unaffected |
-| Web page preview | Padding and a border, laid out at the panel width | Fills the panel, with a desktop layout switch, a source tab, reload, and "back to the page" | Nothing |
-| `CREATE_FILE` tool description | Requires CSS, JavaScript, and images in the same file | Also requires multiple pages in one file and no `localStorage`, `sessionStorage`, or cookies | Nothing |
-
-To roll back to 8.11.0, switch back to the older code. Roll the frontend and the backend back together: with only the backend rolled back, the newer frontend's source tab is empty.
-
-## Upgrading from 8.10.0 to 8.11.0
-
-Released 2026-11-10; see the [CHANGELOG](../CHANGELOG_en.md#8110---2026-11-10). This release changes only the frontend.
-
-- **What to do**: with `deploy/`, rebuild the images as usual.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.10.0**: switch back to the older code; the `[n]` marks in answers become plain text again.
 
 ## Upgrading from 8.9.1 to 8.10.0
 
@@ -813,22 +652,6 @@ Released 2026-11-08; see the [CHANGELOG](../CHANGELOG_en.md#830---2026-11-08). `
 | Document summary length | 70–150 characters | Two or three sentences | None; existing summaries are not regenerated |
 
 Before rolling back to 8.2.2, delete any `vllm` connections you created, or change them to `openai` (OpenAI or a compatible API) with the same API address: the 8.2.2 connection form does not know `vllm` and cannot edit them. Then switch back to the older code.
-
-## Upgrading from 8.2.1 to 8.2.2
-
-Released 2026-11-07; see the [CHANGELOG](../CHANGELOG_en.md#822---2026-11-07). This release has no user-visible change.
-
-- **What to do**: switch to the new code.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.2.1**: switch back to the older code.
-
-## Upgrading from 8.2.0 to 8.2.1
-
-Released 2026-11-07; see the [CHANGELOG](../CHANGELOG_en.md#821---2026-11-07). This release only fixes the Claude output token limit error messages and reorganizes the documentation.
-
-- **What to do**: switch to the new code.
-- **No action needed**: `.env`, the database, and the API do not change.
-- **Rolling back to 8.2.0**: switch back to the older code.
 
 ## Upgrading from 8.1.0 to 8.2.0
 

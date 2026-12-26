@@ -4,30 +4,6 @@
 
 > Authentication and authorization, outbound request protection, the tool-output trust boundary, error codes and log redaction in AskMiao. To report a vulnerability, follow the [security policy](../.github/SECURITY_en.md).
 
-## Contents
-
-- [Overview](#overview)
-- [Threat coverage](#threat-coverage)
-- [Authentication and authorization](#authentication-and-authorization)
-- [SSRF protection](#ssrf-protection)
-- [Tool-output trust boundary and web restrictions](#tool-output-trust-boundary-and-web-restrictions)
-- [Error codes (CWE-209 / CWE-497)](#error-codes-cwe-209--cwe-497)
-- [Two-layer log redaction](#two-layer-log-redaction)
-- [Other protections](#other-protections)
-
-## Overview
-
-- **Authentication**: JWT access tokens signed with RSA keys, with the account's status and permissions read from the database on every request.
-- **Sign-in and registration**: failed logins and registrations are limited.
-- **Outbound requests**: URLs that come from user input are checked before connecting; for what this covers and the exceptions, see [SSRF protection](#ssrf-protection).
-- **Tool credentials and parameters**: credentials are encrypted at rest, and custom API tools accept only declared parameters.
-- **Resource limits**: requests, attachments, tool results, and each user's usage are capped.
-- **Error codes**: unexpected exceptions reach clients only as a random error code.
-- **Log redaction**: in the security log, values whose keys name sensitive data such as passwords and tokens become `[REDACTED]`.
-- **Dependencies**: the backend and the frontend both pin every package version.
-- **Deployment**: `HOST`, `RELOAD`, `COOKIE_SECURE`, and `ENABLE_API_DOCS` must be set explicitly.
-- **More**: security response headers, per-IP rate limiting, a CORS allowlist, upload checks, and clickjacking protection.
-
 ## Threat coverage
 
 | Threat | Protection | Where | Details |

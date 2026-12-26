@@ -4,39 +4,6 @@
 
 > Upgrade steps, rollback and common issues for each release from 2.x to 7.0.0. For 8.0.0 and later, see the [upgrade guide](upgrading_en.md).
 
-## Contents
-
-- [Upgrading from 6.0.0 to 7.0.0](#upgrading-from-600-to-700)
-  - [7.0.0 changes and required actions](#700-changes-and-required-actions)
-  - [Upgrade steps for 7.0.0](#upgrade-steps-for-700)
-  - [Rolling back to 6.0.0](#rolling-back-to-600)
-  - [After upgrading to 7.0.0](#after-upgrading-to-700)
-- [Upgrading from 5.0.0 to 6.0.0](#upgrading-from-500-to-600)
-  - [6.0.0 changes and required actions](#600-changes-and-required-actions)
-  - [Upgrade steps for 6.0.0](#upgrade-steps-for-600)
-  - [Rolling back to 5.0.0](#rolling-back-to-500)
-  - [After upgrading to 6.0.0](#after-upgrading-to-600)
-- [Upgrading from 4.0.0 to 5.0.0](#upgrading-from-400-to-500)
-  - [5.0.0 changes and required actions](#500-changes-and-required-actions)
-  - [Upgrade steps for 5.0.0](#upgrade-steps-for-500)
-  - [Rolling back to 4.0.0](#rolling-back-to-400)
-  - [After upgrading to 5.0.0](#after-upgrading-to-500)
-- [Upgrading from 3.0.0 to 4.0.0](#upgrading-from-300-to-400)
-  - [Changes and required actions](#changes-and-required-actions)
-  - [Upgrade steps](#upgrade-steps)
-  - [Rolling back](#rolling-back)
-  - [After the upgrade](#after-the-upgrade)
-- [Upgrading from 2.x to 3.0.0](#upgrading-from-2x-to-300)
-  - [Overview](#overview)
-  - [Step 0: stop and back up](#step-0-stop-and-back-up)
-  - [Step 1: update code and dependencies](#step-1-update-code-and-dependencies)
-  - [Step 2: update `.env`](#step-2-update-env)
-  - [Step 3: start the backend and rebuild the index](#step-3-start-the-backend-and-rebuild-the-index)
-  - [Step 4: check admins and tool settings](#step-4-check-admins-and-tool-settings)
-  - [Step 5: verify the upgrade](#step-5-verify-the-upgrade)
-  - [Rolling back to 2.2.x](#rolling-back-to-22x)
-  - [Troubleshooting](#troubleshooting)
-
 ## Upgrading from 6.0.0 to 7.0.0
 
 Released 2026-10-31; see the [CHANGELOG](../CHANGELOG_en.md#700---2026-10-31) for the changes.

@@ -2,28 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 後端 `backend/.env` 與前端 `frontend/.env` 每個設定的預設值與實際作用，適用於 **2026.12.3**（從 2026.12.2 升級見 [升級指南](upgrading.md#從-2026122-升級到-2026123)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
-
-## 目錄
-
-- [讀取規則](#讀取規則)
-- [必填設定](#必填設定)
-- [LLM 供應商與模型](#llm-供應商與模型)
-- [Agent 與聯網工具](#agent-與聯網工具)
-- [檢索、重排與切塊](#檢索重排與切塊)
-- [運算裝置](#運算裝置)
-- [Hugging Face 模型快取](#hugging-face-模型快取)
-- [儲存路徑與上傳](#儲存路徑與上傳)
-- [資料庫](#資料庫)
-- [認證與權杖](#認證與權杖)
-- [工具憑證加密](#工具憑證加密)
-- [網路存取控制](#網路存取控制)
-- [伺服器與執行環境](#伺服器與執行環境)
-- [資源上限](#資源上限)
-- [已移除的設定](#已移除的設定)
-- [領域設定檔](#領域設定檔)
-- [校準相關性門檻](#校準相關性門檻)
-- [前端環境變數](#前端環境變數)
+> 後端 `backend/.env` 與前端 `frontend/.env` 每個設定的預設值與實際作用。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 讀取規則
 
@@ -100,7 +79,7 @@
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（2026.12.3） |
+| 供應商 | 預先帶入的模型 |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`、`claude-fable-5-2`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-opus-5`、`claude-sonnet-5`、`claude-opus-4-8`、`claude-haiku-4-5` |

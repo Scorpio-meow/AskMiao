@@ -4,16 +4,6 @@
 
 > Run AskMiao on one host (for example a VM) with the Docker Compose setup in `deploy/`, in four containers: PostgreSQL, the backend, nginx serving the frontend, and SearXNG for web search. To develop or try it on your own computer, see [README: Quick Start](../README_en.md#quick-start); every setting is described in the [configuration reference](configuration_en.md).
 
-## Contents
-
-- [Architecture](#architecture)
-- [Requirements](#requirements)
-- [Deployment steps](#deployment-steps)
-- [Serving over HTTPS](#serving-over-https)
-- [Data and backups](#data-and-backups)
-- [Updating to a new release](#updating-to-a-new-release)
-- [Common commands](#common-commands)
-
 ## Architecture
 
 | Service | Image | Role |

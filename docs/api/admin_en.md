@@ -4,16 +4,6 @@
 
 > Conventions, permission levels and the error format are in the [API reference](../api_en.md).
 
-## Contents
-
-- [User management](#user-management)
-- [Statistics](#statistics)
-- [Conversations and documents](#conversations-and-documents)
-- [Retrieval and index maintenance](#retrieval-and-index-maintenance)
-- [Shared API connections](#shared-api-connections)
-- [System models](#system-models)
-- [Organization instructions](#organization-instructions)
-
 > Every endpoint in this module requires **admin** access.
 
 Security events for admin actions (names starting with `ADMIN_`) go to `LOG_DIR/security-admin.log`; `ADMIN_ACCESS_DENIED` and all other security events go to `LOG_DIR/security.log`.

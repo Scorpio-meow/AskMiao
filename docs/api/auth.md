@@ -4,22 +4,6 @@
 
 > 通用約定、權限層級與錯誤格式見 [API 參考](../api.md)。
 
-## 目錄
-
-- [權杖模型](#權杖模型)
-- [POST /api/auth/register](#post-apiauthregister)
-- [POST /api/auth/register/email](#post-apiauthregisteremail)
-- [POST /api/auth/register/complete](#post-apiauthregistercomplete)
-- [POST /api/auth/login](#post-apiauthlogin)
-- [POST /api/auth/refresh](#post-apiauthrefresh)
-- [GET /api/auth/me](#get-apiauthme)
-- [PUT /api/auth/me](#put-apiauthme)
-- [POST /api/auth/me/email/confirm](#post-apiauthmeemailconfirm)
-- [POST /api/auth/change-password](#post-apiauthchange-password)
-- [POST /api/auth/logout](#post-apiauthlogout)
-- [POST /api/auth/validate-token](#post-apiauthvalidate-token)
-- [GET /api/auth/registration](#get-apiauthregistration)
-
 ## 權杖模型
 
 | 權杖 | 存放位置 | 有效期 | 用途 |
