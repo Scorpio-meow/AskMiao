@@ -8,6 +8,7 @@ export const connectionPayload = (form, { connection, shared, preset }) => {
     api_base: form.api_base,
     models: parseModels(form.models),
     max_output_tokens: preset.uses_max_output_tokens && form.max_output_tokens ? Number(form.max_output_tokens) : null,
+    omit_reasoning_effort: preset.can_omit_reasoning_effort && form.omit_reasoning_effort,
   };
   const endpoint = { provider: form.provider, api_base: form.api_base };
   const access = form.restricted ? [...form.selected].sort((a, b) => a - b) : null;

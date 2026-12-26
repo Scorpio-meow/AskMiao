@@ -2,7 +2,7 @@
 
 [繁體中文](llms.txt) | [English](llms_en.txt)
 
-> 會自己查證、答案附出處的企業知識庫對話系統（版本 2026.12.2）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
+> 會自己查證、答案附出處的企業知識庫對話系統（版本 2026.12.3）。FastAPI 後端以混合檢索（FAISS + BM25 + Cross-Encoder）與 ReAct 研究 Agent 回答問題，答案以 `[n]` 對應實際引用的片段或網頁；React 前端以 SSE 串流顯示研究歷程與引用來源。
 
 本檔給 AI Agent 使用：修改程式前先讀「系統約束」，修改後依「驗證」執行檢查。
 
@@ -39,7 +39,7 @@
 ### 核心與服務
 
 - [backend/app/core/config.py](backend/app/core/config.py): 所有環境變數、必填設定與驗證規則
-- [backend/app/core/llm_client.py](backend/app/core/llm_client.py): 六家供應商（Microsoft Foundry、OpenAI、Claude、Gemini、Ollama、vLLM）的呼叫層與路由；每次呼叫都帶一條 API 連線的 `LlmEndpoint`，`.env` 不設定模型商
+- [backend/app/core/llm_client.py](backend/app/core/llm_client.py): 十家供應商（Microsoft Foundry、OpenAI、Claude、Gemini、Ollama、vLLM、Cloudflare Workers AI、OpenRouter、Perplexity、Groq）的呼叫層與路由；每次呼叫都帶一條 API 連線的 `LlmEndpoint`，`.env` 不設定模型商
 - [backend/app/core/jwt_auth.py](backend/app/core/jwt_auth.py): RSA JWT（PyJWT，解碼只接受 RS256）、`resolve_token_user`（權杖對應資料庫帳號）、Argon2 密碼、撤銷名單檢查、`get_current_admin_user`
 - [backend/app/core/token_revocation.py](backend/app/core/token_revocation.py): 撤銷名單（`revoked_tokens` 資料表）與工作階段（權杖的 `sid`），規則見 [權杖模型](docs/api/auth.md#權杖模型)
 - [backend/app/core/login_throttle.py](backend/app/core/login_throttle.py): 登入失敗節流，以及註冊、變更電子郵件與寄信的次數上限（行程記憶體），規則見 [登入失敗節流](docs/configuration.md#登入失敗節流)

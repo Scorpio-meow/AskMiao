@@ -51,6 +51,12 @@ describe('API connection payload', () => {
     expect(payload({}, { ...connection, max_output_tokens: 512 })).toEqual({ max_output_tokens: null });
     expect(payload({ max_output_tokens: '512' }, { ...connection, max_output_tokens: 512 }, { preset: { ...preset, uses_max_output_tokens: true } })).toEqual({});
   });
+  it('leaves out the reasoning effort only where the provider allows it', () => {
+    const stored = { ...connection, omit_reasoning_effort: false };
+    const canOmit = { preset: { ...preset, can_omit_reasoning_effort: true } };
+    expect(payload({ omit_reasoning_effort: true }, stored, canOmit)).toEqual({ omit_reasoning_effort: true });
+    expect(payload({ omit_reasoning_effort: true }, stored, { preset: { ...preset, can_omit_reasoning_effort: false } })).toEqual({});
+  });
   it('sends everything for a new connection', () => {
     expect(payload({ api_key: 'k' }, null)).toEqual({
       name: '共用',

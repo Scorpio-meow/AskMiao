@@ -341,6 +341,7 @@ export interface ChatConnectionOption {
   provider: string;
   scope: 'personal' | 'shared';
   models: string[];
+  omit_reasoning_effort: boolean;
 }
 export interface ChatOptions {
   connections: ChatConnectionOption[];
@@ -588,6 +589,7 @@ export interface LlmProviderPreset {
   models: string[];
   requires_api_key: boolean;
   uses_max_output_tokens: boolean;
+  can_omit_reasoning_effort: boolean;
 }
 export interface LlmConnectionItem {
   id: number;
@@ -596,6 +598,7 @@ export interface LlmConnectionItem {
   api_base: string;
   models: string[];
   max_output_tokens: number | null;
+  omit_reasoning_effort: boolean;
   has_api_key: boolean;
   scope: 'personal' | 'shared';
   allowed_user_ids?: number[] | null;
@@ -609,6 +612,7 @@ export interface LlmConnectionPayload {
   api_key?: string;
   models?: string[];
   max_output_tokens?: number | null;
+  omit_reasoning_effort?: boolean;
   allowed_user_ids?: number[];
 }
 export const llmConnectionService = {

@@ -623,19 +623,23 @@ To preview one, the frontend first gets a token that expires after 5 minutes fro
 | Anthropic Claude | Official `anthropic` SDK | The system message is extracted; consecutive tool results merge into one `tool_result` message; tool-call turns send `response.content` back verbatim (including thinking blocks); refusals (`refusal`) and truncated tool arguments raise errors; for the output token limit, see below |
 | Ollama | `{API address}/api/chat` | Images move to the `images` field; tool-call arguments become objects; `OLLAMA_TEMPERATURE`, `OLLAMA_NUM_PREDICT`, and `OLLAMA_NUM_CTX` are optional and apply to every Ollama connection |
 | vLLM | `{API address}/chat/completions` | OpenAI-compatible format; `reasoning_effort` is passed as is; the `reasoning` of a response goes back unchanged with its tool-call turn; a server without tool calling enabled yields a clear error; for the output token limit, see below |
+| Cloudflare Workers AI | `{API address}/chat/completions` | OpenAI-compatible format; reasoning effort is [mapped per model](configuration_en.md#connecting-cloudflare-workers-ai); for the output token limit, see below |
+| OpenRouter, Perplexity, Groq | `{API address}/chat/completions` | OpenAI-compatible format; [a refused reasoning effort is replaced and sent again](configuration_en.md#connecting-openrouter-perplexity-or-groq); OpenRouter gets it as `reasoning.effort`, and its streamed `reasoning_details` are put back together and returned with the tool-call turn; Groq messages carry only the fields it accepts; for the output token limit, see below |
 
 - **Routing**: every call goes through one API connection: chat uses the personal or shared connection the user picked, and document summaries and PDF OCR use the system models an admin chose. The endpoint follows the connection's provider and the model name; see [Configuration reference: provider routing](configuration_en.md#provider-routing) for the full rules. `.env` configures no provider.
-- **Reasoning effort**: `reasoning_effort` is mapped by provider and model before it is sent; for the mapping table, see [`POST /api/chat/send`](api/chat_en.md#post-apichatsend). `gpt-5.x` on Chat Completions always gets `none` when tools are attached; `gpt-6*` and the Foundry models on the Responses API (see the table above) support tools and reasoning together.
+- **Reasoning effort**: `reasoning_effort` is mapped by provider and model before it is sent; for the mapping table, see [`POST /api/chat/send`](api/chat_en.md#post-apichatsend). It is not sent when the connection is set to [leave it out](configuration_en.md#api-connections). `gpt-5.x` on Chat Completions always gets `none` when tools are attached; `gpt-6*` and the Foundry models on the Responses API (see the table above) support tools and reasoning together.
 - **Output token limit**:
   - Claude: the smaller of the connection's setting and the model limit from the Models API, or the model limit when the connection sets none (Foundry cannot look it up, so it must be set).
   - vLLM: sent as `max_completion_tokens`, but left out when it is greater than or equal to the `max_model_len` reported by `/models`; a request carrying the limit that gets `400` is sent once more without it.
+  - Cloudflare and Groq: must be set, and is sent as `max_tokens`.
+  - OpenRouter and Perplexity: sent as `max_tokens` when set.
 - **Image input**: only inline `data:` URLs are accepted; remote image URLs are always rejected, so model providers never fetch arbitrary user-chosen addresses on our behalf. Of chat attachments, only PNG, JPEG, GIF, and WebP go to the model as images; SVG is read as text; other image types (for example BMP or TIFF) are not read, and the model is told to ask the user for PNG, JPEG, GIF, or WebP instead.
 - **Role tokens**: before a request is sent, model role tokens in every message (such as `<|im_start|>` and `<start_of_turn>`) are turned into plain text, so the model server does not read user or document content as a separate message.
 - **Model list**: when creating a connection, 「從 API 取得模型」 (fetch models from API) queries the provider's model list with the `LLM_TAGS_TIMEOUT` timeout; the model named when sending a message must be in that connection's model list.
 
 **Two call types**
 
-Both read the provider's reply as a stream, and vLLM and OpenAI streams ask for usage with `stream_options.include_usage`.
+Both read the provider's reply as a stream, and vLLM, OpenAI, Cloudflare, Perplexity, and Groq streams ask for usage with `stream_options.include_usage` (OpenRouter always sends it).
 
 - **`chat_completion`**: serves each research round and returns `content` and `tool_calls`.
   - It rebuilds the full message from the text, reasoning, and tool-call arguments as they arrive in pieces, so a long tool call (a whole web page, say) does not time out as long as the model keeps writing.

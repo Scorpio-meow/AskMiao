@@ -187,6 +187,7 @@ class LlmConnection(Base):
     api_key = Column(Text, nullable=True)
     models = Column(Text, nullable=False)
     max_output_tokens = Column(Integer, nullable=True)
+    omit_reasoning_effort = Column(Boolean, nullable=True)
     owner_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
     allowed_user_ids = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -205,7 +206,7 @@ class SystemModel(Base):
     model_name = Column(String, nullable=False)
     reasoning_effort = Column(String, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-LLM_PROVIDER_PATTERN = r"^(openai|anthropic|gemini|foundry|ollama|vllm)$"
+LLM_PROVIDER_PATTERN = r"^(openai|anthropic|gemini|foundry|ollama|vllm|cloudflare|openrouter|perplexity|groq)$"
 MAX_LLM_CONNECTION_MODELS = 50
 SYSTEM_MODEL_PURPOSES = ("document_summary", "pdf_ocr")
 REASONING_EFFORT_PATTERN = f"^({'|'.join(REASONING_EFFORT_VALUES)})$"
@@ -246,6 +247,7 @@ class LlmConnectionCreate(LlmConnectionValidator):
     api_key: Optional[str] = Field(default=None, min_length=1, max_length=1000)
     models: List[str] = Field(max_length=MAX_LLM_CONNECTION_MODELS)
     max_output_tokens: Optional[int] = Field(default=None, ge=1)
+    omit_reasoning_effort: bool = False
 class LlmConnectionUpdate(LlmConnectionValidator):
     name: Optional[str] = Field(default=None, max_length=100)
     provider: Optional[str] = Field(default=None, pattern=LLM_PROVIDER_PATTERN)
@@ -253,6 +255,7 @@ class LlmConnectionUpdate(LlmConnectionValidator):
     api_key: Optional[str] = Field(default=None, min_length=1, max_length=1000)
     models: Optional[List[str]] = Field(default=None, max_length=MAX_LLM_CONNECTION_MODELS)
     max_output_tokens: Optional[int] = Field(default=None, ge=1)
+    omit_reasoning_effort: Optional[bool] = None
 class SharedLlmConnectionCreate(LlmConnectionCreate):
     allowed_user_ids: List[int]
 class SharedLlmConnectionUpdate(LlmConnectionUpdate):

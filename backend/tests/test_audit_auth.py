@@ -712,6 +712,17 @@ def test_startup_adds_case_insensitive_unique_indexes_unless_accounts_conflict(s
     monkeypatch.setattr(crud_user, "is_username_taken", lambda *args: False)
     response = http.post("/api/auth/register", json={"username": "MEMBER", "email": "another@example.com", "password": NEW_PASSWORD})
     assert (response.status_code, response.json()["detail"]) == (400, "使用者名稱或電子郵件已被使用")
+def test_connections_from_an_older_version_keep_sending_the_reasoning_effort(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'older.db'}")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE llm_connections DROP COLUMN omit_reasoning_effort"))
+        conn.execute(text("INSERT INTO llm_connections (name, provider, api_base, models) VALUES ('舊連線', 'openai', 'https://api.example.com/v1', '[]')"))
+    upgrade_schema(engine)
+    upgrade_schema(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT omit_reasoning_effort FROM llm_connections")).scalar_one() == 0
+    engine.dispose()
 def test_tools_without_an_approval_setting_get_the_default_on_every_start(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
     with engine.begin() as conn:

@@ -61,7 +61,7 @@ describe('shared connection access', () => {
   });
 });
 describe('connections of one account', () => {
-  const connection = (id: number, allowed: boolean, all_users = false) => ({ id, name: `c${id}`, provider: 'openai', scope: 'shared' as const, models: [], allowed, all_users });
+  const connection = (id: number, allowed: boolean, all_users = false) => ({ id, name: `c${id}`, provider: 'openai', scope: 'shared' as const, models: [], omit_reasoning_effort: false, allowed, all_users });
   const opened = { personal: [], shared: [connection(1, true), connection(2, false), connection(3, true, true)] };
   it('are not saved over a change made in the meantime', async () => {
     latest = { personal: [], shared: [connection(1, false), connection(2, false), connection(3, true, true)] };

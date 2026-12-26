@@ -27,7 +27,11 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 }) => {
   const choices = connections.flatMap((connection) => connection.models.map((model) => choiceKey(connection.id, model)));
   const currentChoice = choices.includes(selectedChoice) ? selectedChoice : choices[0] || '';
-  const currentModelValue = parseChoice(currentChoice)?.model || '';
+  const current = parseChoice(currentChoice);
+  const currentModelValue = current?.model || '';
+  const currentConnection = connections.find(({ id }) => id === current?.connectionId);
+  const effortOmitted = Boolean(currentConnection?.omit_reasoning_effort);
+  const supports = (effort: string) => supportsReasoningEffort(currentModelValue, effort, currentConnection?.provider);
   const currentEffort = REASONING_EFFORT_OPTIONS.find((opt) => opt.value === reasoningEffort);
   const title = currentConversation?.title || '新對話';
   return (
@@ -89,24 +93,26 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             <Icon name="expand-more" size={15} />
           </span>
         </div>
-        <Tooltip title="設定模型思考與推理深度 (Reasoning Effort)" placement="bottom" className={styles.effortSelect}>
+        <Tooltip title={effortOmitted ? '這個 API 連線設定為不送推理程度，由服務決定' : '設定模型思考與推理深度 (Reasoning Effort)'} placement="bottom" className={styles.effortSelect}>
           <div className={styles.selectWrapper}>
             <Icon name="lightbulb" size={15} className={styles.selectLead} />
             <span className={styles.compactValue} aria-hidden="true">
-              {currentEffort?.compactLabel}
+              {effortOmitted ? '預設' : currentEffort?.compactLabel}
             </span>
             <select
               className={styles.select}
-              value={reasoningEffort}
+              value={effortOmitted ? '' : reasoningEffort}
               onChange={(e) => onSelectReasoningEffort(e.target.value)}
+              disabled={effortOmitted}
               aria-label="選擇推理程度"
             >
+              {effortOmitted && <option value="">模型預設</option>}
               {REASONING_EFFORT_OPTIONS.map((opt) => (
                 <option
                   key={opt.value}
                   value={opt.value}
-                  title={supportsReasoningEffort(currentModelValue, opt.value) ? opt.label : '此模型不支援'}
-                  disabled={!supportsReasoningEffort(currentModelValue, opt.value)}
+                  title={supports(opt.value) ? opt.label : '此模型不支援'}
+                  disabled={!supports(opt.value)}
                 >
                   {opt.shortLabel}
                 </option>

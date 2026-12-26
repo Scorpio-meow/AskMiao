@@ -6,6 +6,7 @@
 
 ## Contents
 
+- [Upgrading from 2026.12.2 to 2026.12.3](#upgrading-from-2026122-to-2026123)
 - [Upgrading from 2026.12.1 to 2026.12.2](#upgrading-from-2026121-to-2026122)
 - [Upgrading from 2026.12.0 to 2026.12.1](#upgrading-from-2026120-to-2026121)
   - [New required variable (every environment)](#new-required-variable-every-environment)
@@ -70,6 +71,15 @@
 - [Upgrading from 8.0.x to 8.1.0](#upgrading-from-80x-to-810)
 - [Upgrading from 7.0.0 to 8.0.0](#upgrading-from-700-to-800)
   - [New required `.env` settings](#new-required-env-settings)
+
+## Upgrading from 2026.12.2 to 2026.12.3
+
+Released 2026-12-27; see the [CHANGELOG](../CHANGELOG_en.md#2026123---2026-12-27). API connections have four new providers, and connections to compatible APIs can leave out the reasoning effort.
+
+- **What to do**: update the frontend and the backend together; with `deploy/`, rebuild the images as usual. Then ask users to reload pages they already have open.
+- **No action needed**: `.env` and `deploy/.env` do not change. On startup, the backend adds an `omit_reasoning_effort` column to the `llm_connections` table; existing connections behave as before.
+- **Programs that call the API themselves**: responses for API connections and chat models have a new `omit_reasoning_effort` field, and the provider list has a new `can_omit_reasoning_effort` field; both can be ignored.
+- **Rolling back to 2026.12.2**: delete `cloudflare`, `openrouter`, `perplexity`, and `groq` connections first, then switch back to the older code. The new column can stay; connections set to leave out the reasoning effort send it again.
 
 ## Upgrading from 2026.12.1 to 2026.12.2
 

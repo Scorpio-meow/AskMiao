@@ -71,6 +71,7 @@ COLUMN_UPGRADES = (
     ("system_models", "reasoning_effort", "VARCHAR", "UPDATE system_models SET reasoning_effort = 'none'"),
     ("revoked_tokens", "revoked_at", "TIMESTAMP", "UPDATE revoked_tokens SET revoked_at = NULL"),
     ("documents", "index_attempts", "INTEGER", "UPDATE documents SET index_attempts = 0"),
+    ("llm_connections", "omit_reasoning_effort", "BOOLEAN", "UPDATE llm_connections SET omit_reasoning_effort = FALSE"),
 )
 ROW_BACKFILLS = (
     ("users", "UPDATE users SET tokens_valid_after = created_at WHERE tokens_valid_after IS NULL"),

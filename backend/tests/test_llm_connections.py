@@ -4,6 +4,7 @@ import json
 import threading
 from datetime import datetime
 from types import SimpleNamespace
+from urllib.parse import urlparse
 import pytest
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -130,7 +131,7 @@ def test_explicit_nulls_cannot_clear_required_fields(env):
     login, Session, _ = env
     alice = login("alice")
     connection_id = alice.post("/api/llm-connections", json=personal()).json()["id"]
-    for field in ("name", "provider", "api_base", "models"):
+    for field in ("name", "provider", "api_base", "models", "omit_reasoning_effort"):
         response = alice.put(f"/api/llm-connections/{connection_id}", json={field: None})
         assert response.status_code == 400 and field in response.json()["detail"]
     with Session() as session:
@@ -172,7 +173,7 @@ def test_shared_connections_reach_only_the_accounts_the_admin_chose(env):
     shared_id = shared.json()["id"]
     assert shared.json()["allowed_user_ids"] == [ids["alice"]]
     alice_models = login("alice").get("/api/chat/models").json()["connections"]
-    assert alice_models == [{"id": shared_id, "name": "公司 Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"]}]
+    assert alice_models == [{"id": shared_id, "name": "公司 Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"], "omit_reasoning_effort": False}]
     assert "localhost" not in login("alice").get("/api/llm-connections").text
     assert login("bob").get("/api/chat/models").json()["connections"] == []
     assert login("bob").get("/api/admin/llm-connections").status_code == 403
@@ -273,6 +274,74 @@ def test_vllm_shared_connection_needs_no_key_and_its_test_checks_tool_calling(en
     assert payload["tool_choice"] == "auto"
     assert payload["reasoning_effort"] == "none"
     assert payload["max_completion_tokens"] == 8192
+@pytest.mark.parametrize("provider, needs_limit", [("openrouter", False), ("perplexity", False), ("groq", True)])
+def test_gateway_connections_need_a_key_and_are_tested_with_a_tool(env, monkeypatch, provider, needs_limit):
+    login, _, _ = env
+    alice = login("alice")
+    preset = next(p for p in alice.get("/api/llm-connections/providers").json()["providers"] if p["provider"] == provider)
+    assert preset["requires_api_key"] and preset["uses_max_output_tokens"] and preset["models"]
+    monkeypatch.setitem(RESOLVED, urlparse(preset["api_base"]).hostname, "93.184.216.34")
+    def create(**overrides):
+        return alice.post("/api/llm-connections", json=personal(provider=provider, api_base=preset["api_base"], models=preset["models"], max_output_tokens=16000, **overrides))
+    assert "金鑰" in create(api_key=None).json()["detail"]
+    created = create().json()
+    payloads = []
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+    monkeypatch.setattr(llm_client, "_public_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert alice.post(f"/api/llm-connections/{created['id']}/test", json={"model_name": preset["models"][0]}).json() == {"ok": True, "reply": "OK"}
+    assert payloads[0]["tools"] == connections_service.CONNECTION_TEST_TOOLS and payloads[0]["max_tokens"] == 16000
+    cleared = alice.put(f"/api/llm-connections/{created['id']}", json={"max_output_tokens": None})
+    assert (cleared.status_code == 400 and "1,024" in cleared.json()["detail"]) if needs_limit else cleared.status_code == 200
+def test_a_compatible_connection_can_leave_out_the_reasoning_effort(env, monkeypatch):
+    login, Session, ids = env
+    alice = login("alice")
+    presets = alice.get("/api/llm-connections/providers").json()["providers"]
+    assert [preset["provider"] for preset in presets if preset["can_omit_reasoning_effort"]] == ["openai"]
+    payloads = []
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        if "reasoning_effort" in payloads[-1]:
+            return httpx.Response(400, json={"error": {"message": "reasoning_effort none is not supported"}})
+        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+    monkeypatch.setattr(llm_client, "_public_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    created = alice.post("/api/llm-connections", json=personal(models=["grok-4.7"])).json()
+    assert created["omit_reasoning_effort"] is False
+    path = f"/api/llm-connections/{created['id']}"
+    assert alice.post(f"{path}/test", json={"model_name": "grok-4.7"}).json()["ok"] is False
+    assert alice.put(path, json={"omit_reasoning_effort": True}).json()["omit_reasoning_effort"] is True
+    assert alice.post(f"{path}/test", json={"model_name": "grok-4.7"}).json() == {"ok": True, "reply": "OK"}
+    assert [payload.get("reasoning_effort") for payload in payloads] == ["none", None]
+    assert alice.get("/api/chat/models").json()["connections"][0]["omit_reasoning_effort"] is True
+    with Session() as session:
+        assert connections_service.resolve_chat_endpoint(session, ids["alice"], created["id"], "grok-4.7").omit_reasoning_effort is True
+    assert alice.put(path, json={"provider": "gemini", "api_key": "k"}).json()["omit_reasoning_effort"] is False
+def test_cloudflare_connection_needs_an_account_a_key_and_an_output_limit(env, monkeypatch):
+    login, _, _ = env
+    root = login("root")
+    preset = next(p for p in root.get("/api/llm-connections/providers").json()["providers"] if p["provider"] == "cloudflare")
+    assert preset["requires_api_key"] is True and preset["uses_max_output_tokens"] is True
+    api_base = f"https://api.cloudflare.com/client/v4/accounts/{'0a' * 16}/ai/v1"
+    connection = personal(provider="cloudflare", api_base=api_base, api_key="cf-token", models=preset["models"], max_output_tokens=16000)
+    for changes, reason in (
+        ({"api_base": preset["api_base"]}, "帳號 ID"),
+        ({"api_base": f"{api_base}/chat/completions"}, "帳號 ID"),
+        ({"api_key": None}, "API 金鑰"),
+        ({"max_output_tokens": None}, "輸出 token 上限"),
+    ):
+        refused = root.post("/api/llm-connections", json={**connection, **changes})
+        assert refused.status_code == 400 and reason in refused.json()["detail"]
+    created = root.post("/api/llm-connections", json=connection)
+    assert created.status_code == 201
+    payloads = []
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(401, json={"result": None, "success": False, "errors": [{"code": 10000, "message": "Authentication error"}], "messages": []})
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    result = root.post(f"/api/llm-connections/{created.json()['id']}/test", json={"model_name": preset["models"][0]}).json()
+    assert result["ok"] is False and "Authentication error" in result["error"]
+    assert payloads[0]["tools"] == connections_service.CONNECTION_TEST_TOOLS and payloads[0]["max_tokens"] == 16000
 @pytest.fixture
 def direct(env, monkeypatch):
     _, Session, ids = env

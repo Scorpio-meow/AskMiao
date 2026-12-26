@@ -45,7 +45,7 @@ A background task in the backend generates the answer, and this response subscri
 | `conversation_id` | integer | No | `null` | Conversation ID; a new conversation is created when it is empty, unknown, or not yours |
 | `connection_id` | integer | Yes | — | API connection to use; it must be the caller's personal connection or a shared connection granted to them (see [`GET /api/chat/models`](#get-apichatmodels)), otherwise `400` `找不到這個 API 連線，或你沒有使用權限` ("connection not found or not allowed") |
 | `model_name` | string | Yes | — | Model to use; it must be in that connection's model list, otherwise `400` `這個 API 連線沒有提供此模型` ("model not offered by this connection"); never falls back to another connection or a system model |
-| `reasoning_effort` | string | No | `medium` | Reasoning level, at most 20 characters, mapped per provider before it is sent; see the mapping table below |
+| `reasoning_effort` | string | No | `medium` | Reasoning level, at most 20 characters, mapped per provider before it is sent; see the mapping table below. Not sent when the connection's `omit_reasoning_effort` is `true` |
 | `mode` | string | No | `research` | `research` is research mode; `agent` is agent mode, which uses the agent system prompt and adds three tools, `update_plan`, `ask_user`, and `delegate_research`; see [Research Agent & Tools: agent mode](../agent_en.md#agent-mode). Other values return `422` |
 | `allow_web` | boolean | No | `true` | Whether this question may go online; see below |
 | `attachments` | array | No | `[]` | Attachments, at most 5; see below |
@@ -143,6 +143,8 @@ The frontend offers `none`, `low`, `medium`, `high`, `xhigh`, and `max`; the bac
 | Gemini | Mapped to `minimal` through `high`: `none` becomes `minimal`, `xhigh` and `max` become `high` |
 | Ollama | Mapped to `think`: `none` is `false`, `xhigh` and `max` become `high` |
 | vLLM | As is; vLLM applies it through the model's chat template (`none`, for example, turns Qwen3's thinking off) |
+| Cloudflare Workers AI | Mapped per model; see [Connecting Cloudflare Workers AI](../configuration_en.md#connecting-cloudflare-workers-ai) |
+| OpenRouter, Perplexity, Groq | As is; replaced and sent again when the model refuses it. See [Connecting OpenRouter, Perplexity, or Groq](../configuration_en.md#connecting-openrouter-perplexity-or-groq) |
 
 ### SSE events
 
@@ -315,8 +317,8 @@ Requires sign-in. Returns the API connections the account may use with their mod
 ```json
 {
   "connections": [
-    {"id": 3, "name": "My OpenAI", "provider": "openai", "scope": "personal", "models": ["gpt-6-sol"]},
-    {"id": 1, "name": "Company Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"]}
+    {"id": 3, "name": "My OpenAI", "provider": "openai", "scope": "personal", "models": ["gpt-6-sol"], "omit_reasoning_effort": false},
+    {"id": 1, "name": "Company Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"], "omit_reasoning_effort": false}
   ],
   "web_search_enabled": true
 }

@@ -45,7 +45,7 @@
 | `conversation_id` | integer | 否 | `null` | 對話 ID；留空、不存在或不屬於自己時建立新對話 |
 | `connection_id` | integer | 是 | — | 要使用的 API 連線，必須是自己的個人連線或開放給自己的共用連線（見 [`GET /api/chat/models`](#get-apichatmodels)），否則回傳 `400` `找不到這個 API 連線，或你沒有使用權限` |
 | `model_name` | string | 是 | — | 要使用的模型，必須在該連線的模型清單內，否則回傳 `400` `這個 API 連線沒有提供此模型`；不會改用其他連線或系統模型 |
-| `reasoning_effort` | string | 否 | `medium` | 推理程度，最多 20 字元，依供應商對應後傳給模型，見下方對應表 |
+| `reasoning_effort` | string | 否 | `medium` | 推理程度，最多 20 字元，依供應商對應後傳給模型，見下方對應表；連線的 `omit_reasoning_effort` 為 `true` 時不送 |
 | `mode` | string | 否 | `research` | `research` 為查證模式；`agent` 為代理模式，改用代理的系統提示詞並多出 `update_plan`、`ask_user`、`delegate_research` 三個工具，見 [研究 Agent 與工具：代理模式](../agent.md#代理模式)；其他值回傳 `422` |
 | `allow_web` | boolean | 否 | `true` | 這次提問能不能上網，見下方說明 |
 | `attachments` | array | 否 | `[]` | 附件，最多 5 個，見下方說明 |
@@ -143,6 +143,8 @@
 | Gemini | 對應到 `minimal` 至 `high`：`none` 改 `minimal`，`xhigh`、`max` 改 `high` |
 | Ollama | 對應到 `think`：`none` 為 `false`，`xhigh`、`max` 改 `high` |
 | vLLM | 直接傳送，由 vLLM 依模型的對話範本套用，例如 `none` 會關閉 Qwen3 的思考 |
+| Cloudflare Workers AI | 依模型對應，見 [連接 Cloudflare Workers AI](../configuration.md#連接-cloudflare-workers-ai) |
+| OpenRouter、Perplexity、Groq | 直接傳送，被模型拒絕時換一個重送，見 [連接 OpenRouter、Perplexity 或 Groq](../configuration.md#連接-openrouterperplexity-或-groq) |
 
 ### SSE 事件
 
@@ -315,8 +317,8 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 ```json
 {
   "connections": [
-    {"id": 3, "name": "我的 OpenAI", "provider": "openai", "scope": "personal", "models": ["gpt-6-sol"]},
-    {"id": 1, "name": "公司 Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"]}
+    {"id": 3, "name": "我的 OpenAI", "provider": "openai", "scope": "personal", "models": ["gpt-6-sol"], "omit_reasoning_effort": false},
+    {"id": 1, "name": "公司 Ollama", "provider": "ollama", "scope": "shared", "models": ["qwen3:8b"], "omit_reasoning_effort": false}
   ],
   "web_search_enabled": true
 }

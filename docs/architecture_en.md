@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> The overall architecture of AskMiao **2026.12.2**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. For the subsystems, see [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); for the trade-offs, see the [architecture decision records (ADR)](adr/README_en.md).
+> The overall architecture of AskMiao **2026.12.3**: layers and modules, project structure, startup, data model, frontend architecture, and deployment and operations. For the subsystems, see [Document Processing & Retrieval](retrieval_en.md), [Research Agent & Tools](agent_en.md), and [Authentication & Security Design](security-design_en.md); for the trade-offs, see the [architecture decision records (ADR)](adr/README_en.md).
 
 ## Contents
 
@@ -118,7 +118,7 @@ AskMiao/
 │   │   │   ├── config.py               # Settings: every environment variable and its validation
 │   │   │   ├── lifespan.py             # Startup and shutdown: create tables, initialize RAG, background tasks
 │   │   │   ├── rag_manager.py          # Holds the single RAG system instance
-│   │   │   ├── llm_client.py           # One calling layer for six providers (tool calls, streaming)
+│   │   │   ├── llm_client.py           # One calling layer for ten providers (tool calls, streaming)
 │   │   │   ├── jwt_auth.py             # RSA JWT, Argon2 password hashing, password rules, revocation checks
 │   │   │   ├── common_passwords.txt    # Common passwords rejected at registration and password changes (source in common_passwords_NOTICE.md)
 │   │   │   ├── rsa_keys.py             # Generates and loads the RSA keys for JWT
@@ -408,6 +408,7 @@ erDiagram
         text api_key "encrypted JSON"
         text models "JSON"
         int max_output_tokens
+        bool omit_reasoning_effort
         int owner_id FK "empty for a shared connection"
         text allowed_user_ids "JSON, users of a shared connection"
     }

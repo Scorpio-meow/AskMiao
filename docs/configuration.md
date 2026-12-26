@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> 後端 `backend/.env` 與前端 `frontend/.env` 每個設定的預設值與實際作用，適用於 **2026.12.2**（從 2026.12.1 升級見 [升級指南](upgrading.md#從-2026121-升級到-2026122)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
+> 後端 `backend/.env` 與前端 `frontend/.env` 每個設定的預設值與實際作用，適用於 **2026.12.3**（從 2026.12.2 升級見 [升級指南](upgrading.md#從-2026122-升級到-2026123)）。設定以 `backend/app/core/config.py` 的 `Settings` 為準，範本見 [`backend/.env.example`](../backend/.env.example)。
 
 ## 目錄
 
@@ -91,19 +91,24 @@
 
 | 欄位 | 說明 |
 |---|---|
-| 供應商 | `openai`（OpenAI 或相容的 API）、`anthropic`、`gemini`、`foundry`、`ollama`、`vllm`；呼叫方式見 [供應商路由](#供應商路由) |
+| 供應商 | `openai`（OpenAI 或相容的 API）、`anthropic`、`gemini`、`foundry`、`ollama`、`vllm`、`cloudflare`（Workers AI）、`openrouter`、`perplexity`、`groq`；呼叫方式見 [供應商路由](#供應商路由) |
 | API 位址 | 例如 `https://api.openai.com/v1`、`https://api.anthropic.com`、`https://<資源名稱>.services.ai.azure.com`、`https://ollama.com`、`http://<主機>:8000/v1`（vLLM） |
-| API 金鑰 | Anthropic、Gemini、Foundry 必填，OpenAI 相容服務、Ollama 與 vLLM 選填。以 `TOOL_SECRETS_KEY` 加密存放，儲存後不會再從 API 讀出。編輯時留空即沿用原值，但變更供應商或 API 位址時要重新輸入 |
+| API 金鑰 | OpenAI 相容服務、Ollama 與 vLLM 選填，其他供應商必填。以 `TOOL_SECRETS_KEY` 加密存放，儲存後不會再從 API 讀出。編輯時留空即沿用原值，但變更供應商或 API 位址時要重新輸入 |
 | 模型 | 這個連線可選的模型名稱（Foundry 為部署名稱），最多 50 個 |
-| 輸出 token 上限 | Claude 直接連 Anthropic 時選填：留空時使用 Models API 查到的模型輸出上限，有填時與它取較小值；Foundry 上的 Claude 部署查不到模型上限，必填。Claude 的思考也計入這個上限，設得太小時回答會被截斷。vLLM 選填，見 [連接 vLLM](#連接-vllm) |
+| 輸出 token 上限 | Claude 直接連 Anthropic 時選填：留空時使用 Models API 查到的模型輸出上限，有填時與它取較小值；Foundry 上的 Claude 部署查不到模型上限，必填。Claude 的思考也計入這個上限，設得太小時回答會被截斷。vLLM 選填，見 [連接 vLLM](#連接-vllm)；Cloudflare 必填，見 [連接 Cloudflare Workers AI](#連接-cloudflare-workers-ai)；Groq 必填，OpenRouter 與 Perplexity 選填，見 [連接 OpenRouter、Perplexity 或 Groq](#連接-openrouterperplexity-或-groq) |
+| 不送推理程度 | 只有 `openai` 有這個選項，預設不勾選。服務因為 `reasoning_effort` 拒絕請求時勾選，例如模型只接受部分程度；勾選後對話、連線測試與系統模型都不送這個參數，由服務決定，聊天頁的推理程度選單也會停用 |
 
 新增連線時，表單依供應商預先帶入官方 API 位址與下列模型清單，可以再增刪：
 
-| 供應商 | 預先帶入的模型（2026.12.2） |
+| 供應商 | 預先帶入的模型（2026.12.3） |
 |---|---|
 | OpenAI | `gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gpt-5.6-terra`、`gpt-5.4`、`gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`、`claude-fable-5-2`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5-5`、`claude-opus-5`、`claude-sonnet-5`、`claude-opus-4-8`、`claude-haiku-4-5` |
 | Gemini | `gemini-4-argon`、`gemini-3.8-flash`、`gemini-3.6-flash`、`gemini-3.5-flash-lite`、`gemini-3.1-flash-lite` |
+| Cloudflare Workers AI | `@cf/google/gemma-4-26b-a4b-it`、`@cf/openai/gpt-oss-120b`、`@cf/openai/gpt-oss-20b`、`@cf/qwen/qwen3.8-27b`、`@cf/zai-org/glm-4.7-flash` |
+| OpenRouter | `anthropic/claude-sonnet-5.6`、`openai/gpt-6.2-sol`、`openai/gpt-6-luna`、`google/gemini-3.8-flash`、`x-ai/grok-4.7`、`qwen/qwen4-max`、`mistralai/mistral-large-4-0`、`google/gemma-4-26b-a4b-it` |
+| Perplexity | `anthropic/claude-sonnet-5-6`、`openai/gpt-6.2-sol`、`openai/gpt-6-luna`、`google/gemini-3.8-flash`、`xai/grok-4.7`、`perplexity/glm-5.3-flash`、`perplexity/kimi-k3` |
+| Groq | `openai/gpt-oss-120b`、`openai/gpt-oss-20b`、`qwen/qwen3.8-27b` |
 
 一般帳號的個人連線只能指向可從網際網路解析的公開位址：建立與修改時檢查，每次呼叫也經 SSRF 檢查並固定到核可的 IP（與自訂 API 工具相同，見 [ADR-0002](adr/0002-external-tools-and-outbound-safety.md)）。管理員的個人連線與共用連線不受此限制，內部網路的服務（例如本機的 Ollama 或 vLLM）請由管理員設為共用連線。
 
@@ -119,7 +124,7 @@
 | 掃描 PDF 與圖片辨識（OCR） | 知識庫上傳與重建索引的圖片（PNG、JPEG、WebP），以及知識庫上傳、重建索引與聊天附件中，沒有文字層或文字判定為亂碼的 PDF 頁面；模型須支援圖片輸入 | 掃描頁標示為無可提取的文字；整份 PDF 都沒有文字時拒絕上傳；圖片拒絕上傳 |
 
 - 只能指定共用連線，費用算在該連線上。聊天附件的 OCR 也用這裡的模型，每份附件最多送 `MAX_PDF_OCR_PAGES` 頁（見 [資源上限](#資源上限)）。
-- 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位。加入這個欄位前已有的指定，升級後為 `none`。
+- 思考程度必填，選項與聊天相同（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），依供應商對應後傳給模型，介面上停用該模型不支援的檔位；連線勾選「不送推理程度」時不必選。加入這個欄位前已有的指定，升級後為 `none`。
 - 思考程度越高越慢：Ollama 上的思考模型（例如 qwen3.5、gemma4）不關閉思考時，產生一份摘要可能超過 `LLM_TIMEOUT`，小型本機模型建議選 `none`（Ollama 會送 `think: false`）。
 - 共用連線被刪除，或編輯後不再提供指定的模型時，該用途自動取消指定；連線的金鑰無法解密（例如更換了 `TOOL_SECRETS_KEY`）時視同未指定，並記錄警告。
 - 端點見 [API 參考：系統模型](api/admin.md#系統模型)。
@@ -139,6 +144,8 @@
 | `openai` | 其他 | `{API 位址}/chat/completions` |
 | `ollama` | 任何 | `{API 位址}/api/chat` |
 | `vllm` | 任何 | `{API 位址}/chat/completions`，見 [連接 vLLM](#連接-vllm) |
+| `cloudflare` | 任何 | `{API 位址}/chat/completions`，見 [連接 Cloudflare Workers AI](#連接-cloudflare-workers-ai) |
+| `openrouter`、`perplexity`、`groq` | 任何 | `{API 位址}/chat/completions`，見 [連接 OpenRouter、Perplexity 或 Groq](#連接-openrouterperplexity-或-groq) |
 
 > [!NOTE]
 > `reasoning_effort` 依供應商對應後傳給模型（規則見 [對應表](api/chat.md#post-apichatsend)）。下列模型例外，其他情況送使用者選擇的程度：
@@ -165,6 +172,43 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 - **金鑰**：vLLM 以 `--api-key` 啟動時，在連線填入同一把金鑰；沒有設定時留空。
 - **模型名稱**：與 `vllm serve` 載入的模型（或 `--served-model-name`）相同，可以按「從 API 取得模型」讀取 `/v1/models`。
 - **內部網路**：vLLM 通常架在內部網路，請由管理員設為共用連線（見 [API 連線](#api-連線)）。
+
+### 連接 Cloudflare Workers AI
+
+帳號 ID 與 API token 都在 Cloudflare 控制台的 **Workers AI** 頁，按 **Use REST API** 取得。
+
+- **API 位址**：`https://api.cloudflare.com/client/v4/accounts/<帳號 ID>/ai/v1`，把 `<帳號 ID>` 換成 32 個字元的帳號 ID。
+- **模型名稱**：以 `@cf/` 開頭。「從 API 取得模型」列出所有文字生成模型，包括不支援工具呼叫的；預先帶入的模型都支援。
+- **不建議的模型**：2026-12 實測，Cloudflare 上的 Mistral Small 3.1 帶工具時，部分中文字會變成亂碼；Llama 的串流會掉數字前的換行。
+- **輸出 token 上限**：必填（例如 `16000`），以 `max_tokens` 送出，思考也計入。部分模型（例如 Llama）沒有收到時，回到 256 個 token 就停，而且不會回報被截斷。
+- **費用**：每天的免費額度用完後，Cloudflare 回傳 `429`；部分模型需要 Workers Paid 方案，沒有時回傳 `403`。見 [Workers AI 計價](https://developers.cloudflare.com/workers-ai/platform/pricing/)。
+
+各模型接受的思考程度不同，後端依名稱對應：
+
+| 模型名稱開頭 | 接受的程度 | 其他程度改送 |
+|---|---|---|
+| `@cf/google/gemma-4`、`@cf/zai-org/glm-4.7` | 只能開或關（`chat_template_kwargs.enable_thinking`） | `none` 為關，其他為開 |
+| `@cf/openai/gpt-oss` | `low`、`medium`、`high` | `none`、`minimal` 改 `low`；`xhigh`、`max` 改 `high` |
+| `@cf/qwen/qwen3.8` | `none`（關閉思考）、`low`、`medium`、`xhigh` | `minimal` 改 `low`；`high`、`max` 改 `xhigh` |
+| `@cf/deepseek-ai/deepseek-v4` | `none`、`low`、`high`、`max` | `minimal` 改 `low`；`medium` 改 `high`；`xhigh` 改 `max` |
+| `@cf/zai-org/glm-5` | `low`、`high`、`max` | `none`、`minimal` 改 `low`；`medium` 改 `high`；`xhigh` 改 `max` |
+| `@cf/thinkingmachines/inkling` | `none`、`minimal`、`low`、`medium`、`high`、`max` | `xhigh` 改 `max` |
+| 其他 | — | 不送 |
+
+### 連接 OpenRouter、Perplexity 或 Groq
+
+| | OpenRouter | Perplexity | Groq |
+|---|---|---|---|
+| API 位址 | `https://openrouter.ai/api/v1` | `https://api.perplexity.ai/orchestrator/v1` | `https://api.groq.com/openai/v1` |
+| 金鑰 | 在 [openrouter.ai/keys](https://openrouter.ai/keys) 建立 | Perplexity 的 API 金鑰 | 在 [console.groq.com/keys](https://console.groq.com/keys) 建立 |
+| 模型名稱 | `廠商/模型` | `廠商/模型` | 照 Groq 的名稱，例如 `openai/gpt-oss-120b` |
+| 輸出 token 上限 | 選填，留空時由各模型的供應商決定 | 選填，留空時由 Perplexity 決定（`perplexity/` 為 32,000，`anthropic/` 為 64,000） | 必填，沒有設定時最多只回 1,024 個 token |
+
+- **推理程度**：先送使用者選的程度。模型以 `400` 拒絕時換成較接近的再送：`none`、`minimal` 改 `low`，`max` 改 `xhigh`，`xhigh` 改 `high`；仍被拒絕就不送，由模型決定。被拒絕的程度會記住，到後端重新啟動為止。
+- **輸出 token 上限**：以 `max_tokens` 送出，思考也計入，不可超過模型的上限。Groq 的 `gpt-oss` 上限是 65,536，`qwen/qwen3.8-27b` 是 16,384。
+- **OpenRouter 的資料處理**：OpenRouter 會把請求轉給各家供應商。後端每次都帶 `provider.data_collection: "deny"`，只用不收集使用者資料的供應商；沒有符合的供應商時，請求會失敗，請換模型。要求完全不保留資料時，另外在 OpenRouter 的 [隱私設定](https://openrouter.ai/settings/privacy) 開啟。
+- **「從 API 取得模型」**：OpenRouter 只列出支援工具呼叫的模型，不含批次專用的 `:batch`。Perplexity 的清單包含圖片與影片模型，Groq 的清單包含語音與內容審查模型，這些不能用來對話。
+- **Perplexity**：使用 Orchestrator API，不是 Sonar 或 Agent API。
 
 ## Agent 與聯網工具
 

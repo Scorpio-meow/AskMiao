@@ -206,7 +206,8 @@ export const ChatPage: React.FC = () => {
   };
   const availableChoices = (connections || []).flatMap((connection) => connection.models.map((model) => choiceKey(connection.id, model)));
   const selectedModel = availableChoices.includes(selectedChoice) ? parseChoice(selectedChoice) : null;
-  const effectiveReasoningEffort = resolveReasoningEffort(selectedModel?.model || '', reasoningEffort);
+  const selectedProvider = connections?.find(({ id }) => id === selectedModel?.connectionId)?.provider;
+  const effectiveReasoningEffort = resolveReasoningEffort(selectedModel?.model || '', reasoningEffort, selectedProvider);
   const handleSelectChatMode = (mode: ChatMode) => {
     setChatMode(mode);
     writeStorage(CHAT_MODE_STORAGE_KEY, mode);

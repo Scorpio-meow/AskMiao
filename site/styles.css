@@ -1732,12 +1732,12 @@ pre,
   width: 22px;
   height: 22px;
   flex: none;
-  background: currentColor;
-  mask: var(--logo) center / contain no-repeat;
+  background: var(--logo) center / contain no-repeat;
 }
 
-.logo--none {
-  display: none;
+.logo--mono {
+  background: currentColor;
+  mask: var(--logo) center / contain no-repeat;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -4109,12 +4109,13 @@ pre,
 .frag--providers {
   list-style: none;
   display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
   gap: 2px;
   padding: 8px;
 
   li {
     display: grid;
-    grid-template-columns: 22px minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 10px;
     padding: 7px 8px;
@@ -4124,16 +4125,6 @@ pre,
 
   li:hover {
     background: var(--surface);
-  }
-
-  .logo {
-    width: 18px;
-    height: 18px;
-  }
-
-  .logo--none {
-    display: block;
-    background: none;
   }
 }
 

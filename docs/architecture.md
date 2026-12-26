@@ -2,7 +2,7 @@
 
 [繁體中文](architecture.md) | [English](architecture_en.md)
 
-> AskMiao **2026.12.2** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構、部署與維運。子系統的細節見 [文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)，設計取捨見 [架構決策紀錄（ADR）](adr/README.md)。
+> AskMiao **2026.12.3** 的整體架構：分層與模組、專案結構、啟動流程、資料模型、前端架構、部署與維運。子系統的細節見 [文件處理與檢索](retrieval.md)、[研究 Agent 與工具](agent.md)、[認證與安全設計](security-design.md)，設計取捨見 [架構決策紀錄（ADR）](adr/README.md)。
 
 ## 目錄
 
@@ -118,7 +118,7 @@ AskMiao/
 │   │   │   ├── config.py               # Settings：所有環境變數與驗證規則
 │   │   │   ├── lifespan.py             # 啟動與關閉流程：建表、初始化 RAG、背景工作
 │   │   │   ├── rag_manager.py          # 持有 RAG 系統的單一實例
-│   │   │   ├── llm_client.py           # 六家供應商的統一呼叫層（工具呼叫、串流）
+│   │   │   ├── llm_client.py           # 十家供應商的統一呼叫層（工具呼叫、串流）
 │   │   │   ├── jwt_auth.py             # RSA JWT、Argon2 密碼雜湊、密碼規則、撤銷名單檢查
 │   │   │   ├── common_passwords.txt    # 註冊與改密碼時拒絕的常見密碼（來源見 common_passwords_NOTICE.md）
 │   │   │   ├── rsa_keys.py             # JWT 用 RSA 金鑰的產生與載入
@@ -408,6 +408,7 @@ erDiagram
         text api_key "加密 JSON"
         text models "JSON"
         int max_output_tokens
+        bool omit_reasoning_effort
         int owner_id FK "空值為共用連線"
         text allowed_user_ids "JSON，共用連線的使用者"
     }

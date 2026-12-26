@@ -13,13 +13,22 @@ const API_BASE_HINTS = {
   foundry: 'Foundry 資源端點，例如 https://<資源名稱>.services.ai.azure.com；Claude 部署必須使用這種端點',
   ollama: 'Ollama 的位址，例如 https://ollama.com',
   vllm: 'vLLM 伺服器的 /v1 位址，例如 http://localhost:8000/v1；伺服器要加上 --enable-auto-tool-choice 與 --tool-call-parser 才能呼叫工具',
+  cloudflare: '把 <帳號 ID> 換成你的 Cloudflare 帳號 ID；ID 與 API token 都在 Cloudflare 控制台的 Workers AI 頁，按「Use REST API」取得',
+  openrouter: 'OpenRouter 的位址；API 金鑰在 openrouter.ai/keys 建立',
+  perplexity: 'Perplexity Orchestrator API 的位址，不是 Sonar 或 Agent API',
+  groq: 'Groq 的位址；API 金鑰在 console.groq.com/keys 建立',
 };
 const MAX_OUTPUT_TOKENS_HINTS = {
   anthropic: '選填：每次回應最多產生的 token 數，思考也計入；留空時自動使用模型的輸出上限，超過時取較小值',
   foundry: 'Claude 部署必填：每次回應最多產生的 token 數（例如 16000），思考也計入；Foundry 查不到模型上限',
   vllm: '選填：每次回應最多產生的 token 數，思考也計入；留空，或被 vLLM 以長度不足拒絕時，改由 vLLM 依剩餘長度決定',
+  cloudflare: '必填：每次回應最多產生的 token 數（例如 16000），思考也計入；部分模型沒有設定時最多只回 256 個 token',
+  openrouter: '選填：每次回應最多產生的 token 數，思考也計入；留空時由各模型的供應商決定',
+  perplexity: '選填：每次回應最多產生的 token 數，思考也計入；留空時由 Perplexity 決定',
+  groq: '必填：每次回應最多產生的 token 數（例如 16000），思考也計入；沒有設定時最多只回 1,024 個 token',
 };
 const SEARCH_THRESHOLD = 8;
+const scrollIntoView = (element) => element?.scrollIntoView({ block: 'nearest' });
 const presetOf = (providers, provider) => providers.find((preset) => preset.provider === provider);
 const matches = (text, query) => text.toLowerCase().includes(query.trim().toLowerCase());
 const initialForm = (connection, providers) => {
@@ -31,6 +40,7 @@ const initialForm = (connection, providers) => {
       api_key: '',
       models: connection.models.join('\n'),
       max_output_tokens: connection.max_output_tokens ? String(connection.max_output_tokens) : '',
+      omit_reasoning_effort: connection.omit_reasoning_effort,
       restricted: connection.allowed_user_ids !== null,
       selected: new Set(connection.allowed_user_ids || []),
     };
@@ -43,6 +53,7 @@ const initialForm = (connection, providers) => {
     api_key: '',
     models: preset.models.join('\n'),
     max_output_tokens: '',
+    omit_reasoning_effort: false,
     restricted: true,
     selected: new Set(),
   };
@@ -146,7 +157,7 @@ export default function ConnectionFormDialog({ connection, shared, providers, us
         </DialogTitle>
         <DialogContent>
           <div className={styles.form}>
-            {error && <Alert severity="error">{error}</Alert>}
+            {error && <div ref={scrollIntoView}><Alert severity="error">{error}</Alert></div>}
             {publicOnly && (
               <Alert severity="info">個人連線只能連到可從網際網路連線的公開位址；公司內部網路的服務請管理員設為共用連線。</Alert>
             )}
@@ -266,6 +277,12 @@ export default function ConnectionFormDialog({ connection, shared, providers, us
                 helperText={MAX_OUTPUT_TOKENS_HINTS[form.provider]}
                 disabled={saving}
               />
+            )}
+            {preset.can_omit_reasoning_effort && (
+              <label className={styles.option}>
+                <input type="checkbox" checked={form.omit_reasoning_effort} onChange={(e) => update({ omit_reasoning_effort: e.target.checked })} disabled={saving} />
+                <span>不送推理程度<span className={styles.hint}>服務因為 reasoning_effort 拒絕請求時勾選；勾選後推理程度由服務決定，聊天頁不能調整</span></span>
+              </label>
             )}
             {shared && (
               <fieldset className={styles.fieldset}>

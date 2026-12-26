@@ -2,7 +2,7 @@
 
 [繁體中文](configuration.md) | [English](configuration_en.md)
 
-> The default and actual effect of every setting in the backend `backend/.env` and the frontend `frontend/.env`, as of **2026.12.2** (to upgrade from 2026.12.1, see the [upgrade guide](upgrading_en.md#upgrading-from-2026121-to-2026122)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
+> The default and actual effect of every setting in the backend `backend/.env` and the frontend `frontend/.env`, as of **2026.12.3** (to upgrade from 2026.12.2, see the [upgrade guide](upgrading_en.md#upgrading-from-2026122-to-2026123)). The source of truth is `Settings` in `backend/app/core/config.py`; the template is [`backend/.env.example`](../backend/.env.example).
 
 ## Contents
 
@@ -91,19 +91,24 @@ Each account can only chat through two kinds of connection, and the model menu g
 
 | Field | Description |
 |---|---|
-| Provider | `openai` (OpenAI or a compatible API), `anthropic`, `gemini`, `foundry`, `ollama`, `vllm`; see [provider routing](#provider-routing) for how each is called |
+| Provider | `openai` (OpenAI or a compatible API), `anthropic`, `gemini`, `foundry`, `ollama`, `vllm`, `cloudflare` (Workers AI), `openrouter`, `perplexity`, `groq`; see [provider routing](#provider-routing) for how each is called |
 | API address | For example `https://api.openai.com/v1`, `https://api.anthropic.com`, `https://<resource>.services.ai.azure.com`, `https://ollama.com`, `http://<host>:8000/v1` (vLLM) |
-| API key | Required for Anthropic, Gemini, and Foundry, optional for OpenAI-compatible services, Ollama, and vLLM. Encrypted with `TOOL_SECRETS_KEY` and never read back through the API. Leave it blank when editing to keep the stored key, but enter it again after changing the provider or API address |
+| API key | Optional for OpenAI-compatible services, Ollama, and vLLM, required for the other providers. Encrypted with `TOOL_SECRETS_KEY` and never read back through the API. Leave it blank when editing to keep the stored key, but enter it again after changing the provider or API address |
 | Models | The model names offered by this connection (deployment names for Foundry), up to 50 |
-| Output token limit | Optional for Claude through Anthropic: when empty, the model's output limit from the Models API is used, and when set, the smaller of the two. Required for Claude deployments on Foundry, where the model limit cannot be looked up. Claude's thinking counts toward this limit too, so a limit set too low cuts answers off. Optional for vLLM; see [Connecting vLLM](#connecting-vllm) |
+| Output token limit | Optional for Claude through Anthropic: when empty, the model's output limit from the Models API is used, and when set, the smaller of the two. Required for Claude deployments on Foundry, where the model limit cannot be looked up. Claude's thinking counts toward this limit too, so a limit set too low cuts answers off. Optional for vLLM; see [Connecting vLLM](#connecting-vllm). Required for Cloudflare; see [Connecting Cloudflare Workers AI](#connecting-cloudflare-workers-ai). Required for Groq and optional for OpenRouter and Perplexity; see [Connecting OpenRouter, Perplexity, or Groq](#connecting-openrouter-perplexity-or-groq) |
+| Leave out the reasoning effort (「不送推理程度」) | Only for `openai`; off by default. Turn it on when the service refuses requests because of `reasoning_effort`, for example when a model accepts only some levels. Chat, the connection test, and system models then leave the parameter out, the service decides, and the reasoning menu on the chat page is disabled |
 
 When a new connection is created, the form fills in the provider's official API address and the models below, which can be edited:
 
-| Provider | Prefilled models (2026.12.2) |
+| Provider | Prefilled models (2026.12.3) |
 |---|---|
 | OpenAI | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.4`, `gpt-5.4-mini` |
 | Anthropic | `claude-opus-5-6`, `claude-fable-5-2`, `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-haiku-4-5` |
 | Gemini | `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` |
+| Cloudflare Workers AI | `@cf/google/gemma-4-26b-a4b-it`, `@cf/openai/gpt-oss-120b`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b`, `@cf/zai-org/glm-4.7-flash` |
+| OpenRouter | `anthropic/claude-sonnet-5.6`, `openai/gpt-6.2-sol`, `openai/gpt-6-luna`, `google/gemini-3.8-flash`, `x-ai/grok-4.7`, `qwen/qwen4-max`, `mistralai/mistral-large-4-0`, `google/gemma-4-26b-a4b-it` |
+| Perplexity | `anthropic/claude-sonnet-5-6`, `openai/gpt-6.2-sol`, `openai/gpt-6-luna`, `google/gemini-3.8-flash`, `xai/grok-4.7`, `perplexity/glm-5.3-flash`, `perplexity/kimi-k3` |
+| Groq | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` |
 
 Members' personal connections may only point at addresses that resolve to the public internet: this is checked when the connection is saved, and every call goes through the SSRF check and is pinned to the approved IP (the same as custom API tools; see [ADR-0002](adr/0002-external-tools-and-outbound-safety_en.md)). Admins' personal connections and shared connections are not restricted, so an admin should set up services on the internal network (such as a local Ollama or vLLM) as shared connections.
 
@@ -119,7 +124,7 @@ Under "Admin → System models", an admin picks one shared connection, one of it
 | Scanned PDF and image recognition (OCR) | Images (PNG, JPEG, WebP) in knowledge-base uploads and index rebuilds, plus PDF pages with no text layer, or whose text is judged garbled, in knowledge-base uploads, index rebuilds, and chat attachments; the model must accept image input | Scanned pages are marked as having no extractable text; a PDF with no text at all is rejected; images are rejected |
 
 - Only shared connections can be chosen, and the cost goes to that connection. Chat attachments use the same OCR model, with at most `MAX_PDF_OCR_PAGES` pages per attachment (see [resource limits](#resource-limits)).
-- The reasoning effort is required and has the same choices as chat (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); it is mapped per provider before it is sent, and the UI disables levels the model does not support. Choices made before this column existed become `none` on upgrade.
+- The reasoning effort is required and has the same choices as chat (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); it is mapped per provider before it is sent, and the UI disables levels the model does not support. No choice is needed when the connection leaves out the reasoning effort. Choices made before this column existed become `none` on upgrade.
 - Higher reasoning levels are slower: thinking models on Ollama (such as qwen3.5 or gemma4) can exceed `LLM_TIMEOUT` on a single summary when thinking stays on, so `none` is recommended for small local models (Ollama then gets `think: false`).
 - When the shared connection is deleted, or edited so that it no longer offers the chosen model, that purpose is cleared automatically. If the connection's key cannot be decrypted (for example after `TOOL_SECRETS_KEY` changed), the purpose is treated as unset and a warning is logged.
 - See [API reference: system models](api/admin_en.md#system-models) for the endpoints.
@@ -139,6 +144,8 @@ Each API connection is called according to its provider and the model name:
 | `openai` | Anything else | `{API address}/chat/completions` |
 | `ollama` | Any | `{API address}/api/chat` |
 | `vllm` | Any | `{API address}/chat/completions`; see [Connecting vLLM](#connecting-vllm) |
+| `cloudflare` | Any | `{API address}/chat/completions`; see [Connecting Cloudflare Workers AI](#connecting-cloudflare-workers-ai) |
+| `openrouter`, `perplexity`, `groq` | Any | `{API address}/chat/completions`; see [Connecting OpenRouter, Perplexity, or Groq](#connecting-openrouter-perplexity-or-groq) |
 
 > [!NOTE]
 > `reasoning_effort` is mapped per provider before it is sent (see the [mapping table](api/chat_en.md#post-apichatsend)). The user's choice is sent except for these models:
@@ -165,6 +172,43 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 - **Key**: when vLLM is started with `--api-key`, enter the same key in the connection; otherwise leave the key empty.
 - **Model names**: they match the model `vllm serve` loaded (or its `--served-model-name`), and "Fetch models from API" reads them from `/v1/models`.
 - **Internal network**: vLLM usually runs on the internal network, so an admin should set it up as a shared connection (see [API connections](#api-connections)).
+
+### Connecting Cloudflare Workers AI
+
+The account ID and an API token are both on the **Workers AI** page of the Cloudflare dashboard, under **Use REST API**.
+
+- **API address**: `https://api.cloudflare.com/client/v4/accounts/<account ID>/ai/v1`, with `<account ID>` replaced by the 32-character account ID.
+- **Model names**: they start with `@cf/`. "Fetch models from API" lists every text generation model, including ones without tool calling; the prefilled models all support it.
+- **Models to avoid**: tested in 2026-12, Mistral Small 3.1 on Cloudflare garbles some Chinese characters when tools are sent, and Llama streams lose line breaks before numbers.
+- **Output token limit**: required (for example `16000`), sent as `max_tokens`, and thinking counts toward it. Without it, some models (Llama, for example) stop at 256 tokens and do not report that the reply was cut off.
+- **Cost**: once the daily free allocation is used up, Cloudflare returns `429`; some models need the Workers Paid plan and return `403` without it. See [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+
+Models accept different reasoning levels, so the backend maps them by name:
+
+| Model name starts with | Accepted levels | Other levels |
+|---|---|---|
+| `@cf/google/gemma-4`, `@cf/zai-org/glm-4.7` | On or off only (`chat_template_kwargs.enable_thinking`) | `none` is off, anything else is on |
+| `@cf/openai/gpt-oss` | `low`, `medium`, `high` | `none` and `minimal` become `low`; `xhigh` and `max` become `high` |
+| `@cf/qwen/qwen3.8` | `none` (thinking off), `low`, `medium`, `xhigh` | `minimal` becomes `low`; `high` and `max` become `xhigh` |
+| `@cf/deepseek-ai/deepseek-v4` | `none`, `low`, `high`, `max` | `minimal` becomes `low`; `medium` becomes `high`; `xhigh` becomes `max` |
+| `@cf/zai-org/glm-5` | `low`, `high`, `max` | `none` and `minimal` become `low`; `medium` becomes `high`; `xhigh` becomes `max` |
+| `@cf/thinkingmachines/inkling` | `none`, `minimal`, `low`, `medium`, `high`, `max` | `xhigh` becomes `max` |
+| Others | — | Nothing is sent |
+
+### Connecting OpenRouter, Perplexity, or Groq
+
+| | OpenRouter | Perplexity | Groq |
+|---|---|---|---|
+| API address | `https://openrouter.ai/api/v1` | `https://api.perplexity.ai/orchestrator/v1` | `https://api.groq.com/openai/v1` |
+| Key | Create one at [openrouter.ai/keys](https://openrouter.ai/keys) | A Perplexity API key | Create one at [console.groq.com/keys](https://console.groq.com/keys) |
+| Model names | `vendor/model` | `vendor/model` | Groq's own names, for example `openai/gpt-oss-120b` |
+| Output token limit | Optional; when empty, each model's provider decides | Optional; when empty, Perplexity decides (32,000 for `perplexity/`, 64,000 for `anthropic/`) | Required; without it, replies stop at 1,024 tokens |
+
+- **Reasoning level**: the user's choice is sent first. When the model refuses it with `400`, a nearby level is sent instead: `none` and `minimal` become `low`, `max` becomes `xhigh`, and `xhigh` becomes `high`. If that is refused too, nothing is sent and the model decides. Refused levels are remembered until the backend restarts.
+- **Output token limit**: sent as `max_tokens`. Thinking counts toward it, and it must not exceed the model's own limit. On Groq that is 65,536 for `gpt-oss` and 16,384 for `qwen/qwen3.8-27b`.
+- **Data handling on OpenRouter**: OpenRouter passes requests on to other providers. The backend always sends `provider.data_collection: "deny"`, so only providers that do not collect user data are used; when a model has none, the request fails and you need another model. To require zero data retention, also turn it on in OpenRouter's [privacy settings](https://openrouter.ai/settings/privacy).
+- **"Fetch models from API"**: OpenRouter lists only models with tool calling, without the batch-only `:batch` variants. Perplexity's list includes image and video models, and Groq's includes speech and moderation models; those cannot be used for chat.
+- **Perplexity**: this uses the Orchestrator API, not the Sonar or Agent API.
 
 ## Agent and web tools
 

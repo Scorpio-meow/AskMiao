@@ -385,6 +385,17 @@ describe('ChatHeader', () => {
     expect(textOf(renderToStaticMarkup(<ChatHeader {...headerProps} modelsError />))).toContain('模型清單載入失敗');
     expect(textOf(renderToStaticMarkup(<ChatHeader {...headerProps} />))).toContain('尚未設定 API 連線');
   });
+  it('locks the reasoning effort for a connection that leaves it to the service', () => {
+    const effortSelect = (omit_reasoning_effort: boolean) => {
+      const connections = [{ id: 3, name: 'Grok', provider: 'openai', scope: 'personal' as const, models: ['grok-4.7'], omit_reasoning_effort }];
+      const html = renderToStaticMarkup(<ChatHeader {...headerProps} connections={connections} selectedChoice="3::grok-4.7" />);
+      return html.match(/<select[^>]*aria-label="選擇推理程度"[^>]*>.*?<\/select>/s)![0];
+    };
+    expect(effortSelect(true)).toMatch(/^<select[^>]* disabled=""/);
+    expect(effortSelect(true)).toContain('<option value="" selected="">模型預設</option>');
+    expect(effortSelect(false)).not.toMatch(/^<select[^>]* disabled=""/);
+    expect(effortSelect(false)).not.toContain('模型預設');
+  });
   it('shows the chosen reasoning effort as a short label next to the full options', () => {
     const html = renderToStaticMarkup(<ChatHeader {...headerProps} reasoningEffort="xhigh" />);
     expect(html).toMatch(/<span class="[^"]*" aria-hidden="true">極致<\/span>/);

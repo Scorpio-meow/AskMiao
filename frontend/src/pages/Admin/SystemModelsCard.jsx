@@ -18,6 +18,7 @@ const PURPOSES = [
 ];
 const choiceOf = (assignment) => (assignment ? JSON.stringify([assignment.connection_id, assignment.model_name]) : '');
 const modelOf = (choice) => (choice ? JSON.parse(choice)[1] : '');
+const connectionOf = (connections, choice) => (choice ? connections.find(({ id }) => id === JSON.parse(choice)[0]) : undefined);
 const toForm = (assigned) => Object.fromEntries(PURPOSES.map(({ key }) => [
   key,
   { choice: choiceOf(assigned[key]), effort: assigned[key]?.reasoning_effort ?? '' },
@@ -50,8 +51,10 @@ export default function SystemModelsCard({ refreshKey }) {
     queueMicrotask(load);
   }, [load, refreshKey]);
   const selectModel = (key, choice) => setValues((prev) => {
+    const connection = connectionOf(connections, choice);
+    if (connection?.omit_reasoning_effort) return { ...prev, [key]: { choice, effort: 'none' } };
     const effort = prev[key].effort;
-    const keepEffort = choice && effort && supportsReasoningEffort(modelOf(choice), effort);
+    const keepEffort = choice && effort && supportsReasoningEffort(modelOf(choice), effort, connection?.provider);
     return { ...prev, [key]: { choice, effort: keepEffort ? effort : '' } };
   });
   const selectEffort = (key, effort) => setValues((prev) => ({ ...prev, [key]: { ...prev[key], effort } }));
@@ -94,6 +97,8 @@ export default function SystemModelsCard({ refreshKey }) {
           {PURPOSES.map(({ key, label, hint }) => {
             const { choice, effort } = values[key];
             const model = modelOf(choice);
+            const connection = connectionOf(connections, choice);
+            const effortOmitted = Boolean(connection?.omit_reasoning_effort);
             return (
               <fieldset className={connectionStyles.fieldset} key={key}>
                 <legend>{label}</legend>
@@ -123,14 +128,14 @@ export default function SystemModelsCard({ refreshKey }) {
                   <select
                     id={`system-model-${key}-effort`}
                     className={connectionStyles.select}
-                    value={effort}
+                    value={effortOmitted ? '' : effort}
                     onChange={(e) => selectEffort(key, e.target.value)}
-                    disabled={saving || !choice}
+                    disabled={saving || !choice || effortOmitted}
                     aria-invalid={Boolean(choice && !effort)}
                   >
-                    <option value="" disabled>{choice ? '請選擇思考程度' : '先選擇模型'}</option>
+                    <option value="" disabled>{effortOmitted ? '模型預設（這個連線不送推理程度）' : choice ? '請選擇思考程度' : '先選擇模型'}</option>
                     {REASONING_EFFORT_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value} disabled={!supportsReasoningEffort(model, option.value)}>
+                      <option key={option.value} value={option.value} disabled={!supportsReasoningEffort(model, option.value, connection?.provider)}>
                         {option.label}
                       </option>
                     ))}

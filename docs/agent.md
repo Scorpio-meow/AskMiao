@@ -623,19 +623,23 @@ sequenceDiagram
 | Anthropic Claude | 官方 `anthropic` SDK | system 訊息抽出；連續的工具結果併成一則 `tool_result`；工具呼叫回合原樣送回 `response.content`（含 thinking 區塊）；拒答（`refusal`）與工具參數被截斷時回報錯誤；輸出 token 上限見下方 |
 | Ollama | `{API 位址}/api/chat` | 圖片轉為 `images` 欄位；工具呼叫參數轉為物件；可設定 `OLLAMA_TEMPERATURE`、`OLLAMA_NUM_PREDICT`、`OLLAMA_NUM_CTX`（套用到所有 Ollama 連線） |
 | vLLM | `{API 位址}/chat/completions` | OpenAI 相容格式；`reasoning_effort` 直接傳送；回應的 `reasoning` 隨工具呼叫回合原樣送回；伺服器沒有開啟工具呼叫時回報明確的錯誤；輸出 token 上限見下方 |
+| Cloudflare Workers AI | `{API 位址}/chat/completions` | OpenAI 相容格式；推理程度 [依模型對應](configuration.md#連接-cloudflare-workers-ai)；輸出 token 上限見下方 |
+| OpenRouter、Perplexity、Groq | `{API 位址}/chat/completions` | OpenAI 相容格式；[推理程度被拒絕時換一個重送](configuration.md#連接-openrouterperplexity-或-groq)；OpenRouter 以 `reasoning.effort` 送出，分段的 `reasoning_details` 組回後隨工具呼叫回合送回；Groq 的訊息只送它接受的欄位；輸出 token 上限見下方 |
 
 - **路由**：每次呼叫都使用一條 API 連線：聊天是使用者選的個人或共用連線，文件摘要與 PDF OCR 是管理員指定的系統模型。端點依連線的供應商與模型名稱決定，完整規則見 [設定參考：供應商路由](configuration.md#供應商路由)；`.env` 不設定任何模型供應商。
-- **推理程度**：`reasoning_effort` 依供應商與模型對應後傳給模型，對應表見 [`POST /api/chat/send`](api/chat.md#post-apichatsend)。走 Chat Completions 的 `gpt-5.x` 帶工具時一律送 `none`；`gpt-6*` 與 Foundry 上走 Responses API 的模型（見上表）同時支援工具與推理。
+- **推理程度**：`reasoning_effort` 依供應商與模型對應後傳給模型，對應表見 [`POST /api/chat/send`](api/chat.md#post-apichatsend)；連線設定為 [不送推理程度](configuration.md#api-連線) 時不送。走 Chat Completions 的 `gpt-5.x` 帶工具時一律送 `none`；`gpt-6*` 與 Foundry 上走 Responses API 的模型（見上表）同時支援工具與推理。
 - **輸出 token 上限**：
   - Claude：取連線設定與 Models API 查到的模型上限中較小的值，連線沒有設定時直接用模型上限（Foundry 查不到，必須設定）。
   - vLLM：以 `max_completion_tokens` 送出，大於或等於 `/models` 回報的 `max_model_len` 時不送出；帶著上限的請求收到 `400` 時拿掉上限重送一次。
+  - Cloudflare、Groq：必須設定，以 `max_tokens` 送出。
+  - OpenRouter、Perplexity：有設定時以 `max_tokens` 送出。
 - **影像輸入**：只接受內嵌的 `data:` URL，遠端圖片網址一律拒絕，避免模型供應商代為擷取使用者指定的任意位址。聊天附件只有 PNG、JPEG、GIF、WebP 以圖片交給模型；SVG 以文字讀取；其他圖片格式（例如 BMP、TIFF）不讀取，並告知模型請使用者改用 PNG、JPEG、GIF 或 WebP。
 - **角色符號**：送出前把每則訊息中的模型角色符號（例如 `<|im_start|>`、`<start_of_turn>`）換成純文字，避免模型伺服器把使用者或文件的內容當成另一則訊息。
 - **模型清單**：建立連線時可「從 API 取得模型」，依供應商查詢模型清單，逾時為 `LLM_TAGS_TIMEOUT`；送出訊息時指定的模型必須在該連線的模型清單內。
 
 **兩種呼叫**
 
-兩者都以串流向供應商取回內容，vLLM 與 OpenAI 的串流以 `stream_options.include_usage` 取得用量。
+兩者都以串流向供應商取回內容，vLLM、OpenAI、Cloudflare、Perplexity 與 Groq 的串流以 `stream_options.include_usage` 取得用量（OpenRouter 一律附上）。
 
 - **`chat_completion`**：用在研究迴圈的每一輪，回傳 `content` 與 `tool_calls`。
   - 邊收邊把文字、推理內容與分段送來的工具呼叫參數組回完整的訊息，所以很長的工具呼叫（例如整份網頁）只要模型持續有輸出就不會逾時。

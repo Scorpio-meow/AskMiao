@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.2-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2026.12.3-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -61,7 +61,7 @@ https://github.com/user-attachments/assets/b764e76b-a1c8-4fec-9c8f-d101b01a9a39
 | 2 | **查不到就照實說** | 濾除相關性不足的片段；全部未通過時回報「知識庫中查無相關資料」 |
 | 3 | **自主研究** | Agent 自行決定查知識庫、統計記錄、上網搜尋或讀網頁，過程即時顯示 |
 | 4 | **混合檢索** | 向量與 BM25 兩軌都跑，以 RRF 融合，再由 Cross-Encoder 重排 |
-| 5 | **六家模型供應商** | Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini，都支援工具呼叫與串流 |
+| 5 | **十家模型供應商** | Ollama、vLLM、OpenAI、Microsoft Foundry、Anthropic Claude、Google Gemini、Cloudflare Workers AI、OpenRouter、Perplexity、Groq，都支援工具呼叫與串流 |
 | 6 | **外部工具與 MCP** | 匯入 OpenAPI 規格或接入 MCP 伺服器（含 OAuth 授權）；由管理員管理，有副作用的呼叫先經使用者核准 |
 | 7 | **Agent Skills** | 上傳技能資料夾、zip 或 `SKILL.md`，模型依問題自行載入 |
 | 8 | **安全防護** | 登入失敗節流、SSRF 逐跳驗證、工具憑證加密、工具輸出信任邊界與資源上限 |
@@ -238,7 +238,7 @@ flowchart TB
             Session["ResearchSession<br/>引用編號、網址來源、信任邊界"]
             Registry["ResearchToolRegistry<br/>內建、自訂 API、MCP 工具與技能"]
             Retriever["HybridRetriever<br/>RRF、精確比對、重排、門檻"]
-            LLM["llm_client<br/>Ollama、vLLM、OpenAI、Foundry、Claude、Gemini"]
+            LLM["llm_client<br/>Ollama、vLLM、OpenAI、Foundry、Claude、Gemini、Cloudflare、OpenRouter、Perplexity、Groq"]
         end
 
         SSRF["SSRF 防護<br/>逐跳驗證"]
@@ -280,7 +280,7 @@ flowchart TB
 | Bun | 1.x | 前端套件管理、開發伺服器與建置 |
 | 資料庫 | SQLite 或 PostgreSQL | SQLite 不必另外安裝 |
 | 模型 | 首次啟動下載約 1.2 GB | 嵌入模型 `BAAI/bge-small-zh-v1.5` 與重排模型 `BAAI/bge-reranker-base` |
-| LLM | 擇一 | 本機的 Ollama 或 vLLM，或 OpenAI、Microsoft Foundry、Anthropic、Gemini 的 API 金鑰 |
+| LLM | 擇一 | 本機的 Ollama 或 vLLM，或 OpenAI、Microsoft Foundry、Anthropic、Gemini、Cloudflare、OpenRouter、Perplexity、Groq 的 API 金鑰 |
 
 ### 1. 取得原始碼
 
@@ -432,7 +432,7 @@ docker compose up -d
 
 ## 版本資訊
 
-- **目前版本**：2026.12.2（2026-12-25），變更內容見 [CHANGELOG](CHANGELOG.md)。
+- **目前版本**：2026.12.3（2026-12-27），變更內容見 [CHANGELOG](CHANGELOG.md)。
 - **版本規則**：年.月.序號，例如 `2026.12.0` 是 2026 年 12 月的第一版；月份不補零，序號每月從 0 開始。版本號不表示相容與否，不相容的變更寫在 CHANGELOG 該版的開頭與 [升級指南](docs/upgrading.md)。12.0.0 以前採用 [語意化版本](https://semver.org/lang/zh-TW/)。
 - **版本號位置**：後端 `backend/app/__init__.py` 的 `__version__` 與前端 `frontend/package.json`，發行時與 `CHANGELOG.md` 一併更新。
 

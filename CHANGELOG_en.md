@@ -6,6 +6,7 @@ All notable changes to AskMiao are documented in this file. The format is based 
 
 | Version | Release date | Highlights |
 |---|---|---|
+| [2026.12.3](#2026123---2026-12-27) | 2026-12-27 | API connections can use Cloudflare Workers AI, OpenRouter, Perplexity, and Groq directly; connections to compatible APIs can leave out the reasoning effort; tool calls from some models no longer break the answer |
 | [2026.12.2](#2026122---2026-12-25) | 2026-12-25 | Web pages made by the research assistant display and work in the preview, and anything the preview blocks is fixed before the model reports; the preview lists the outside sites it did not load from; long files are no longer rewritten over and over because of a missing filename or a cut-off reply |
 | [2026.12.1](#2026121---2026-12-25) | 2026-12-25 | Hardening based on the full security audit: untrusted content has processing limits everywhere, parsing processes cannot use the network and are not shared between users, and opening a URL found in content needs approval once internal data has been read; an optional email service verifies addresses on registration and on changes; `.env` must gain `EMAIL_ENABLED`, and with `deploy/`, `deploy/.env` also needs `FRONT_PROXY_IP` |
 | [2026.12.0](#2026120---2026-12-23) | 2026-12-23 | Web page previews no longer run scripts by default, and tools listed by a skill need approval by default; attachments, web pages, and tool descriptions are less able to pass for the system, and document parsing, logs, and container permissions are tightened further; versions are now year.month.number |
@@ -76,6 +77,19 @@ All notable changes to AskMiao are documented in this file. The format is based 
 ---
 
 ## [Unreleased]
+
+## [2026.12.3] - 2026-12-27
+
+### Added
+
+- **Cloudflare Workers AI support**: API connections have a new provider, `cloudflare`. Models can be fetched from the API, and the reasoning effort is mapped per model. For setup, see [Connecting Cloudflare Workers AI](docs/configuration_en.md#connecting-cloudflare-workers-ai).
+- **OpenRouter, Perplexity, and Groq support**: API connections have three new providers, `openrouter`, `perplexity`, and `groq`. When a model refuses the chosen reasoning effort, a nearby one is sent instead, and OpenRouter uses only providers that do not collect user data. For setup, see [Connecting OpenRouter, Perplexity, or Groq](docs/configuration_en.md#connecting-openrouter-perplexity-or-groq).
+- **Connections to compatible APIs can leave out the reasoning effort**: for services that refuse requests because of `reasoning_effort`, such as models that accept only some levels. It is off by default, and existing connections do not change. See [API connections](docs/configuration_en.md#api-connections).
+
+### Fixed
+
+- **Tool calls that are not numbered from 0, or that have no arguments, no longer break the answer**: streamed tool calls are put back together by the number the model gives them, and a call without arguments goes back to the model as `{}`.
+- **The reason is always visible when saving an API connection fails**: when you save from the lower part of the form, the error message now scrolls into view.
 
 ## [2026.12.2] - 2026-12-25
 

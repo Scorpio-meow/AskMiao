@@ -369,6 +369,23 @@ async def test_llm_requests_keep_the_pool_acquire_timeout(monkeypatch):
     assert [chunk async for chunk in llm_client.stream_completion(messages, endpoint=LOCAL_OLLAMA, model_name="local-model")] == ["好"]
     assert pool_timeouts == [llm_client.LLM_POOL_ACQUIRE_TIMEOUT_SECONDS] * 2
     await client.aclose()
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model, field", [("grok-4.7", "reasoning_effort"), ("openai/gpt-5.5", "reasoning_effort"), ("gpt-6-sol", "reasoning")])
+async def test_a_connection_can_leave_out_the_reasoning_effort(monkeypatch, model, field):
+    sent = []
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, text="stop here")
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    messages = [{"role": "user", "content": "你好"}]
+    for omit in (False, True):
+        endpoint = LlmEndpoint("openai", "https://api.example.com/v1", "k", None, False, omit)
+        with pytest.raises(RuntimeError):
+            await llm_client.chat_completion(messages, endpoint=endpoint, model_name=model, tools=[KB_TOOL], reasoning_effort="high")
+        with pytest.raises(RuntimeError):
+            async for _ in llm_client.stream_completion(messages, endpoint=endpoint, model_name=model, tools=[KB_TOOL], reasoning_effort="high"):
+                pass
+    assert [field in payload for payload in sent] == [True, True, False, False]
 def test_gpt6_models_use_responses_api_only_on_openai():
     assert llm_client.uses_responses_api("openai", "gpt-6.1-sol")
     assert llm_client.uses_responses_api("openai", "gpt-6-luna")
@@ -641,6 +658,222 @@ def test_vllm_payload_omits_unset_options_and_asks_for_stream_usage():
     assert payload["stream_options"] == {"include_usage": True}
     assert "reasoning_effort" not in payload
     assert "max_completion_tokens" not in payload
+CLOUDFLARE_API_BASE = f"https://api.cloudflare.com/client/v4/accounts/{'0a' * 16}/ai/v1"
+CLOUDFLARE = LlmEndpoint("cloudflare", CLOUDFLARE_API_BASE, "cf-token", 16000, False)
+THINKING = {"chat_template_kwargs": {"enable_thinking": True}}
+NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+@pytest.mark.parametrize("model, effort, expected", [
+    ("@cf/google/gemma-4-26b-a4b-it", "none", NO_THINKING),
+    ("@cf/google/gemma-4-26b-a4b-it", "high", THINKING),
+    ("@cf/zai-org/glm-4.7-flash", "low", THINKING),
+    ("@cf/openai/gpt-oss-120b", "none", {"reasoning_effort": "low"}),
+    ("@cf/openai/gpt-oss-120b", "xhigh", {"reasoning_effort": "high"}),
+    ("@cf/qwen/qwen3.8-27b", "none", NO_THINKING),
+    ("@cf/qwen/qwen3.8-27b", "high", {**THINKING, "reasoning_effort": "xhigh"}),
+    ("@cf/deepseek-ai/deepseek-v4.1-flash-1214", "medium", {"reasoning_effort": "high"}),
+    ("@cf/zai-org/glm-5.3", "none", {"reasoning_effort": "low"}),
+    ("@cf/thinkingmachines/inkling-2-small", "xhigh", {"reasoning_effort": "max"}),
+    ("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "high", {}),
+    ("@cf/google/gemma-4-26b-a4b-it", None, {}),
+])
+def test_cloudflare_payload_sends_only_the_reasoning_options_a_model_accepts(model, effort, expected):
+    payload = llm_client._openai_payload("cloudflare", [{"role": "user", "content": "hi"}], model, [KB_TOOL], effort, max_output_tokens=16000)
+    assert {key: payload[key] for key in ("reasoning_effort", "chat_template_kwargs") if key in payload} == expected
+    assert payload["max_tokens"] == 16000 and "max_completion_tokens" not in payload
+    assert payload["tool_choice"] == "auto" and payload["stream_options"] == {"include_usage": True}
+@pytest.mark.asyncio
+async def test_numbers_that_cloudflare_parsed_out_of_the_text_are_put_back(monkeypatch):
+    pieces = ["上限 ", 5, ",", 5, 0, 0, " 元，", True, " ", 1.5]
+    def handler(request):
+        return httpx.Response(200, text=sse([*({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]} for piece in pieces),
+                                             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    request = {"endpoint": CLOUDFLARE, "model_name": "@cf/mistralai/mistral-small-3.1-24b-instruct"}
+    message = await llm_client.chat_completion([{"role": "user", "content": "hi"}], tools=None, timeout=5, **request)
+    streamed = [chunk async for chunk in llm_client.stream_completion([{"role": "user", "content": "hi"}], **request)]
+    assert message["content"] == "".join(streamed) == "上限 5,500 元，true 1.5"
+@pytest.mark.asyncio
+async def test_a_streamed_tool_call_with_empty_arguments_can_be_sent_back(monkeypatch):
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "list_conversation_files", "arguments": ""}}
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text=sse([{"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}])))))
+    message = await llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=CLOUDFLARE, model_name="@cf/openai/gpt-oss-20b", tools=[KB_TOOL], timeout=5)
+    assert message["tool_calls"][0]["function"] == {"name": "list_conversation_files", "arguments": "{}"}
+@pytest.mark.asyncio
+async def test_streamed_tool_calls_may_be_numbered_from_one(monkeypatch):
+    deltas = [
+        {"id": "call_a", "index": 1, "type": "function", "function": {"name": "first", "arguments": ""}},
+        {"id": None, "index": 1, "type": "function", "function": {"name": None, "arguments": '{"a": 1}'}},
+        {"id": "call_b", "index": 2, "type": "function", "function": {"name": "second", "arguments": ""}},
+        {"id": None, "index": 2, "type": "function", "function": {"name": None, "arguments": '{"b": 2}'}},
+    ]
+    events = [{"choices": [{"index": 0, "delta": {"tool_calls": [delta]}, "finish_reason": None}]} for delta in deltas]
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=sse(events)))))
+    message = await llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=CLOUDFLARE, model_name="@cf/google/gemma-4-26b-a4b-it", tools=[KB_TOOL], timeout=5)
+    assert message["tool_calls"] == [
+        {"id": "call_a", "type": "function", "function": {"name": "first", "arguments": '{"a": 1}'}},
+        {"id": "call_b", "type": "function", "function": {"name": "second", "arguments": '{"b": 2}'}},
+    ]
+GATEWAYS = {"openrouter": "https://openrouter.ai/api/v1", "perplexity": "https://api.perplexity.ai/orchestrator/v1", "groq": "https://api.groq.com/openai/v1"}
+def gateway(provider):
+    return LlmEndpoint(provider, GATEWAYS[provider], "k", 16000, False)
+def refusing_transport(monkeypatch, accepted, message):
+    sent = []
+    def handler(request):
+        payload = json.loads(request.content)
+        effort = payload.get("reasoning", {}).get("effort") or payload.get("reasoning_effort")
+        sent.append(effort)
+        if effort is not None and effort not in accepted:
+            return httpx.Response(400, json={"error": {"message": message}})
+        return httpx.Response(200, text=sse([{"choices": [{"delta": {"content": "好"}, "finish_reason": "stop"}]}]))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(llm_client, "_rejected_efforts", {})
+    return sent
+@pytest.mark.parametrize("provider, expected", [
+    ("openrouter", {"reasoning": {"effort": "high"}, "provider": {"data_collection": "deny"}}),
+    ("perplexity", {"reasoning_effort": "high", "stream_options": {"include_usage": True}}),
+    ("groq", {"reasoning_effort": "high", "stream_options": {"include_usage": True}}),
+])
+def test_gateways_get_the_effort_and_the_output_limit_in_their_own_fields(provider, expected):
+    payload = llm_client._openai_payload(provider, [{"role": "user", "content": "你好"}], "openai/gpt-oss-120b", [KB_TOOL], "high", 16000)
+    common = {"model", "messages", "stream", "tools", "tool_choice"}
+    assert {key: value for key, value in payload.items() if key not in common} == {**expected, "max_tokens": 16000}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider, message", [
+    ("openrouter", "Reasoning is mandatory for this endpoint and cannot be disabled."),
+    ("perplexity", 'unsupported reasoning_effort value "max"'),
+    ("groq", "`reasoning_effort` must be one of `low`, `medium`, or `high`"),
+])
+@pytest.mark.parametrize("effort, accepted, first, later", [
+    ("none", ("low", "medium", "high"), ["none", "low"], ["low"]),
+    ("max", ("low", "medium", "high"), ["max", "xhigh", "high"], ["high"]),
+    ("medium", ("low", "high"), ["medium", None], [None]),
+    ("high", ("low", "medium", "high"), ["high"], ["high"]),
+])
+async def test_a_refused_effort_is_replaced_and_remembered(monkeypatch, provider, message, effort, accepted, first, later):
+    sent = refusing_transport(monkeypatch, accepted, message)
+    messages = [{"role": "user", "content": "你好"}]
+    reply = await llm_client.chat_completion(messages, endpoint=gateway(provider), model_name="some/model", reasoning_effort=effort)
+    assert reply["content"] == "好" and sent == first
+    assert [chunk async for chunk in llm_client.stream_completion(messages, endpoint=gateway(provider), model_name="some/model", reasoning_effort=effort)] == ["好"]
+    assert sent == first + later
+@pytest.mark.asyncio
+async def test_other_refusals_are_reported_without_another_attempt(monkeypatch):
+    sent = refusing_transport(monkeypatch, (), "model `some/model` does not exist")
+    with pytest.raises(RuntimeError, match="does not exist"):
+        await llm_client.chat_completion([{"role": "user", "content": "你好"}], endpoint=gateway("groq"), model_name="some/model", reasoning_effort="high")
+    assert sent == ["high"] and not llm_client._rejected_efforts
+@pytest.mark.asyncio
+async def test_a_refusal_that_stays_is_not_remembered(monkeypatch):
+    def handler(request):
+        return httpx.Response(400, json={"error": {"message": "reasoning content is invalid"}})
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(llm_client, "_rejected_efforts", {})
+    with pytest.raises(RuntimeError, match="reasoning content is invalid"):
+        await llm_client.chat_completion([{"role": "user", "content": "你好"}], endpoint=gateway("openrouter"), model_name="some/model", reasoning_effort="max")
+    assert not llm_client._rejected_efforts
+@pytest.mark.asyncio
+async def test_openrouter_reasoning_blocks_are_put_together_before_they_are_sent_back(monkeypatch):
+    def chunk(*details, **delta):
+        return {"choices": [{"delta": {"reasoning_details": list(details), **delta}}]}
+    events = [
+        chunk({"type": "reasoning.text", "text": "先查", "signature": None, "id": None, "format": "anthropic-claude-v1", "index": 0}, reasoning="先查"),
+        chunk({"type": "reasoning.text", "text": "知識庫", "format": "anthropic-claude-v1", "index": 0}, reasoning="知識庫"),
+        chunk({"type": "reasoning.text", "signature": "sig-1", "format": "anthropic-claude-v1", "index": 0}),
+        chunk({"type": "reasoning.encrypted", "data": "abc", "id": "rs_1", "format": "openai-responses-v1", "index": 0}),
+        chunk({"type": "reasoning.encrypted", "data": "one"}, {"type": "reasoning.encrypted", "data": "two"}),
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]},
+    ]
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=sse(events)))))
+    reply = await llm_client.chat_completion([{"role": "user", "content": "你好"}], endpoint=gateway("openrouter"), model_name="anthropic/claude-sonnet-5.6", tools=[KB_TOOL])
+    assert reply["reasoning"] == "先查知識庫"
+    assert reply["reasoning_details"] == [
+        {"type": "reasoning.text", "text": "先查知識庫", "format": "anthropic-claude-v1", "index": 0, "signature": "sig-1"},
+        {"type": "reasoning.encrypted", "data": "abc", "id": "rs_1", "format": "openai-responses-v1", "index": 0},
+        {"type": "reasoning.encrypted", "data": "one"},
+        {"type": "reasoning.encrypted", "data": "two"},
+    ]
+    sent_back = llm_client._openai_payload("openrouter", [reply], "anthropic/claude-sonnet-5.6", None, None, None)["messages"][0]
+    assert sent_back["reasoning_details"] == reply["reasoning_details"]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider, keeps_tools", [("openrouter", True), ("perplexity", True), ("groq", False)])
+async def test_the_final_answer_offers_no_tool_calls_to_gateways(monkeypatch, provider, keeps_tools):
+    sent = []
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, text=sse([{"choices": [{"delta": {"content": "好"}, "finish_reason": "stop"}]}]))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    chunks = llm_client.stream_completion([{"role": "user", "content": "你好"}], endpoint=gateway(provider), model_name="some/model", tools=[KB_TOOL])
+    assert [chunk async for chunk in chunks] == ["好"]
+    assert (sent[0].get("tools"), sent[0].get("tool_choice")) == (([KB_TOOL], "none") if keeps_tools else (None, None))
+def test_groq_gets_only_the_message_fields_it_accepts():
+    call = {"id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{}"}}
+    messages = [
+        {"role": "assistant", "content": None, "reasoning": "先查", "channel": "analysis", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "name": "search_knowledge_base", "_is_error": False, "content": "{}"},
+    ]
+    assert llm_client._openai_payload("groq", messages, "openai/gpt-oss-120b", [KB_TOOL], "high", 16000)["messages"] == [
+        {"role": "assistant", "content": None, "reasoning": "先查", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "{}"},
+    ]
+    assert llm_client._openai_payload("perplexity", messages, "openai/gpt-6-luna", [KB_TOOL], "high", None)["messages"][1]["name"] == "search_knowledge_base"
+@pytest.mark.asyncio
+async def test_openrouter_lists_only_models_that_can_call_tools_in_a_chat(monkeypatch):
+    requested = []
+    def handler(request):
+        requested.append(str(request.url))
+        return httpx.Response(200, json={"data": [{"id": "openai/gpt-6-luna"}, {"id": "openai/gpt-6-luna:batch"}, {"id": "anthropic/claude-sonnet-5.6"}]})
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert await llm_client.list_models(gateway("openrouter")) == ["anthropic/claude-sonnet-5.6", "openai/gpt-6-luna"]
+    assert requested == ["https://openrouter.ai/api/v1/models?supported_parameters=tools"]
+def test_cloudflare_gets_empty_text_instead_of_null_with_a_tool_call():
+    call = {"id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{}"}}
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": None, "tool_calls": [call]}, {"role": "tool", "tool_call_id": "call_1", "content": "[]"}]
+    sent = {provider: llm_client._openai_payload(provider, messages, "@cf/openai/gpt-oss-20b", [KB_TOOL], None, max_output_tokens=16000)["messages"] for provider in ("cloudflare", "vllm")}
+    assert [message["content"] for message in sent["cloudflare"]] == ["hi", "", "[]"]
+    assert sent["cloudflare"][1]["tool_calls"] == [call]
+    assert sent["vllm"][1]["content"] is None
+@pytest.mark.parametrize("prefix, efforts", llm_client.CLOUDFLARE_EFFORT_BY_REASONING.items())
+def test_every_reasoning_level_reaches_a_cloudflare_reasoning_model(prefix, efforts):
+    unmapped = set(llm_client.REASONING_EFFORT_VALUES) - set(efforts)
+    assert unmapped <= ({"none"} if prefix.startswith(llm_client.CLOUDFLARE_THINKING_SWITCH_PREFIXES) else set())
+@pytest.mark.asyncio
+async def test_cloudflare_lists_text_generation_models_from_its_search_endpoint(monkeypatch):
+    seen = []
+    def handler(request):
+        seen.append((request.url.path, dict(request.url.params), request.headers.get("Authorization")))
+        return httpx.Response(200, json={"success": True, "result": [
+            {"id": "0f1e", "name": "@cf/openai/gpt-oss-20b"}, {"id": "2d3c", "name": "@cf/google/gemma-4-26b-a4b-it"},
+        ]})
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert await llm_client.list_models(CLOUDFLARE) == ["@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-20b"]
+    path = f"/client/v4/accounts/{'0a' * 16}/ai/models/search"
+    assert seen == [(path, {"task": "Text Generation"}, "Bearer cf-token")]
+    with pytest.raises(ValueError, match="帳號 ID"):
+        await llm_client.list_models(LlmEndpoint("cloudflare", llm_client.CLOUDFLARE_API_BASE_EXAMPLE, "cf-token", None, False))
+    assert len(seen) == 1
+@pytest.mark.asyncio
+async def test_cloudflare_tool_calls_and_usage_are_read_from_the_stream(monkeypatch):
+    call = {"id": "call_1", "type": "function", "function": {"name": "search_knowledge_base", "arguments": '{"query": "特休"}'}}
+    requests = []
+    def handler(request):
+        requests.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(200, text=sse([
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": None, "reasoning_content": "先查"}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, **call}]}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}},
+        ]))
+    monkeypatch.setattr(llm_client, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    stats = {}
+    message = await llm_client.chat_completion(
+        [{"role": "user", "content": "特休幾天"}], endpoint=CLOUDFLARE, model_name="@cf/google/gemma-4-26b-a4b-it",
+        tools=[KB_TOOL], reasoning_effort="high", timeout=5, on_stats=stats.update,
+    )
+    assert message["tool_calls"] == [call]
+    assert stats["stop_reason"] == "tool_calls"
+    url, payload = requests[0]
+    assert url == f"{CLOUDFLARE_API_BASE}/chat/completions"
+    assert payload["model"] == "@cf/google/gemma-4-26b-a4b-it" and payload["max_tokens"] == 16000
 def test_openai_payload_ignores_the_output_limit_for_other_providers():
     payload = llm_client._openai_payload("openai", [{"role": "user", "content": "hi"}], "gpt-5.4", None, None, max_output_tokens=4096)
     assert "max_completion_tokens" not in payload

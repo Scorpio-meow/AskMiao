@@ -31,6 +31,7 @@ from app.services.llm_connections import (
     CONNECTION_TEST_MESSAGES,
     CONNECTION_TEST_REPLY_CHARS,
     CONNECTION_TEST_TOOLS,
+    PROVIDERS_TESTED_WITH_TOOLS,
     chat_option,
     connection_response,
     connections_for_user,
@@ -88,11 +89,11 @@ async def _validate(connection: LlmConnection, public_only: bool) -> None:
     except SafeClientError as e:
         raise HTTPException(status_code=400, detail=str(e))
 def _apply_update(connection: LlmConnection, changes: Dict[str, Any]) -> None:
-    cleared = [field for field in ("name", "provider", "api_base", "models") if field in changes and changes[field] is None]
+    cleared = [field for field in ("name", "provider", "api_base", "models", "omit_reasoning_effort") if field in changes and changes[field] is None]
     if cleared:
         raise HTTPException(status_code=400, detail=f"這些欄位不可設為空值：{', '.join(cleared)}")
     endpoint_changed = any(field in changes and changes[field] != getattr(connection, field) for field in ("provider", "api_base"))
-    for field in ("name", "provider", "api_base", "max_output_tokens"):
+    for field in ("name", "provider", "api_base", "max_output_tokens", "omit_reasoning_effort"):
         if field in changes:
             setattr(connection, field, changes[field])
     if "models" in changes:
@@ -109,6 +110,7 @@ def _new_connection(data: LlmConnectionCreate, owner_id) -> LlmConnection:
         api_key=encrypt_api_key(data.api_key),
         models=json.dumps(data.models, ensure_ascii=False),
         max_output_tokens=data.max_output_tokens,
+        omit_reasoning_effort=data.omit_reasoning_effort,
         owner_id=owner_id,
     )
 def _add_personal(db: Session, connection: LlmConnection, username: str) -> None:
@@ -236,7 +238,7 @@ async def test_connection(
         raise HTTPException(status_code=400, detail="這個 API 連線沒有提供此模型")
     try:
         endpoint = endpoint_of(db, connection)
-        tools = CONNECTION_TEST_TOOLS if connection.provider == "vllm" else None
+        tools = CONNECTION_TEST_TOOLS if connection.provider in PROVIDERS_TESTED_WITH_TOOLS else None
         db.close()
         async with _connection_check(current_user["user_id"]):
             reply = await call_llm(

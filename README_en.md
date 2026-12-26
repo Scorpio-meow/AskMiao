@@ -10,7 +10,7 @@ It searches your documents and the web, and cites sources you can open and check
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.2-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-2026.12.3-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -59,7 +59,7 @@ It searches your documents and the web, and cites sources you can open and check
 | 2 | **Honest "nothing found"** | Chunks that are not relevant enough are dropped; when none pass, the agent says so |
 | 3 | **Autonomous research** | The agent decides when to search the knowledge base, count records, search the web, or read a page, and shows each step live |
 | 4 | **Hybrid retrieval** | Vector search and BM25 both run, are fused with RRF, and are reranked by a Cross-Encoder |
-| 5 | **Six LLM providers** | Ollama, vLLM, OpenAI, Microsoft Foundry, Anthropic Claude, and Google Gemini, all with tool calling and streaming |
+| 5 | **Ten LLM providers** | Ollama, vLLM, OpenAI, Microsoft Foundry, Anthropic Claude, Google Gemini, Cloudflare Workers AI, OpenRouter, Perplexity, and Groq, all with tool calling and streaming |
 | 6 | **External tools and MCP** | Import an OpenAPI spec or connect MCP servers (with OAuth); admins manage them, and calls with side effects need the user's approval |
 | 7 | **Agent Skills** | Upload a skill folder, a zip, or a `SKILL.md`; the model loads it when a question calls for it |
 | 8 | **Security** | Login failure throttling, per-hop SSRF checks, encrypted tool credentials, a trust boundary for tool output, and resource limits |
@@ -236,7 +236,7 @@ flowchart TB
             Session["ResearchSession<br/>citations, URL provenance, trust boundary"]
             Registry["ResearchToolRegistry<br/>built-in, custom API, MCP tools, skills"]
             Retriever["HybridRetriever<br/>RRF, exact matches, rerank, threshold"]
-            LLM["llm_client<br/>Ollama, vLLM, OpenAI, Foundry, Claude, Gemini"]
+            LLM["llm_client<br/>Ollama, vLLM, OpenAI, Foundry, Claude, Gemini, Cloudflare, OpenRouter, Perplexity, Groq"]
         end
 
         SSRF["SSRF guard<br/>per-hop validation"]
@@ -278,7 +278,7 @@ Module-level design: [Architecture](docs/architecture_en.md).
 | Bun | 1.x | Frontend package manager, dev server, and build |
 | Database | SQLite or PostgreSQL | SQLite needs no separate install |
 | Models | About 1.2 GB downloaded on first start | Embedding model `BAAI/bge-small-zh-v1.5` and reranker `BAAI/bge-reranker-base` |
-| LLM | Any one | A local Ollama or vLLM, or an OpenAI, Microsoft Foundry, Anthropic, or Gemini API key |
+| LLM | Any one | A local Ollama or vLLM, or an OpenAI, Microsoft Foundry, Anthropic, Gemini, Cloudflare, OpenRouter, Perplexity, or Groq API key |
 
 ### 1. Get the source
 
@@ -430,7 +430,7 @@ If the backend fails to start, sign-in is paused, the frontend cannot reach the 
 
 ## Versioning
 
-- **Current version**: 2026.12.2 (2026-12-25); see the [changelog](CHANGELOG_en.md).
+- **Current version**: 2026.12.3 (2026-12-27); see the [changelog](CHANGELOG_en.md).
 - **Policy**: year.month.number, so `2026.12.0` is the first release of December 2026; the month has no leading zero, and the number starts at 0 each month. The version does not say whether a release is compatible: incompatible changes are stated at the top of that release's changelog entry and in the [upgrade guide](docs/upgrading_en.md). Releases up to 12.0.0 used [Semantic Versioning](https://semver.org/).
 - **Where the version lives**: `__version__` in `backend/app/__init__.py` and `frontend/package.json`, updated together with `CHANGELOG.md` for each release.
 

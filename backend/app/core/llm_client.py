@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import time
 import uuid
 import logging
@@ -31,6 +32,7 @@ _client_lock = asyncio.Lock()
 _anthropic_http_clients: Dict[bool, Any] = {}
 _anthropic_output_limits: Dict[Tuple[str, str], Optional[int]] = {}
 _vllm_model_lengths: Dict[Tuple[str, str], Tuple[float, Optional[int]]] = {}
+_rejected_efforts: Dict[Tuple[str, str, str], bool] = {}
 @dataclass(frozen=True)
 class LlmEndpoint:
     provider: str
@@ -38,6 +40,7 @@ class LlmEndpoint:
     api_key: Optional[str]
     max_output_tokens: Optional[int]
     public_only: bool
+    omit_reasoning_effort: bool = False
 FOUNDRY_ANTHROPIC_HOST_SUFFIX = ".services.ai.azure.com"
 REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 OPENAI_MODEL_PREFIXES = ("gpt-", "o1", "o3", "o4")
@@ -53,8 +56,29 @@ OLLAMA_THINKING_KEY = "_ollama_thinking"
 OLLAMA_THINK_BY_REASONING = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
 VLLM_AUTO_TOOL_CHOICE_FLAG = "--enable-auto-tool-choice"
 VLLM_TOOLS_DISABLED_MESSAGE = "vLLM 伺服器沒有開啟工具呼叫：啟動 vLLM 時請加上 --enable-auto-tool-choice 與符合模型的 --tool-call-parser"
-STREAM_USAGE_PROVIDERS = ("vllm", "openai")
+STREAM_USAGE_PROVIDERS = ("vllm", "openai", "cloudflare", "perplexity", "groq")
+MAX_TOKENS_PROVIDERS = ("cloudflare", "openrouter", "perplexity", "groq")
+EFFORT_FALLBACK_PROVIDERS = ("openrouter", "perplexity", "groq")
+EFFORT_FALLBACK = {"none": "low", "minimal": "low", "max": "xhigh", "xhigh": "high"}
+GROQ_MESSAGE_FIELDS = ("role", "content", "reasoning", "tool_calls", "tool_call_id")
+REJECTED_EFFORT_PATTERN = re.compile(r"reasoning|effort", re.IGNORECASE)
+TOOLS_IN_FINAL_ANSWER_PROVIDERS = ("vllm", "openrouter", "perplexity")
+CLOUDFLARE_API_BASE_EXAMPLE = "https://api.cloudflare.com/client/v4/accounts/<帳號 ID>/ai/v1"
+CLOUDFLARE_API_BASE_MESSAGE = f"Cloudflare Workers AI 的 API 位址要填 {CLOUDFLARE_API_BASE_EXAMPLE}，<帳號 ID> 換成 32 個字元的 Cloudflare 帳號 ID"
+CLOUDFLARE_API_BASE_PATTERN = re.compile(r"https://api\.cloudflare\.com/client/v4/accounts/[0-9a-f]{32}/ai/v1/?")
+CLOUDFLARE_THINKING_SWITCH_PREFIXES = ("@cf/google/gemma-4", "@cf/zai-org/glm-4.7", "@cf/qwen/qwen3.8")
+CLOUDFLARE_EFFORT_BY_REASONING = {
+    "@cf/openai/gpt-oss": {"none": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"},
+    "@cf/qwen/qwen3.8": {"minimal": "low", "low": "low", "medium": "medium", "high": "xhigh", "xhigh": "xhigh", "max": "xhigh"},
+    "@cf/deepseek-ai/deepseek-v4": {"none": "none", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"},
+    "@cf/zai-org/glm-5": {"none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"},
+    "@cf/thinkingmachines/inkling": {"none": "none", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": "max", "max": "max"},
+}
+MODEL_LIST_FIELDS = {"ollama": ("models", "name"), "cloudflare": ("result", "name")}
+OPENAI_MODEL_LIST_FIELDS = ("data", "id")
+OPENROUTER_BATCH_SUFFIX = ":batch"
 STREAMED_TEXT_FIELDS = ("content", "reasoning", "reasoning_content", "refusal", "arguments")
+REASONING_DETAIL_TEXT_FIELDS = ("text", "summary", "data")
 RESPONSES_FINAL_EVENTS = ("response.completed", "response.failed", "response.incomplete")
 RESPONSES_OUTPUT_LIMIT_REASON = "max_output_tokens"
 OUTPUT_LIMIT_STOP_REASONS = ("length", "max_tokens", RESPONSES_OUTPUT_LIMIT_REASON)
@@ -132,6 +156,10 @@ GPT5_NONE_EFFORT_MARKER = "gpt-5."
 ORIGINAL_GPT5_EFFORT_BY_REASONING = {"none": "minimal", "xhigh": "high", "max": "high"}
 OPENAI_OUTPUT_KEY = "_openai_output"
 DEFAULT_OPENAI_MODELS = ["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.4", "gpt-5.4-mini"]
+DEFAULT_CLOUDFLARE_MODELS = ["@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/qwen/qwen3.8-27b", "@cf/zai-org/glm-4.7-flash"]
+DEFAULT_OPENROUTER_MODELS = ["anthropic/claude-sonnet-5.6", "openai/gpt-6.2-sol", "openai/gpt-6-luna", "google/gemini-3.8-flash", "x-ai/grok-4.7", "qwen/qwen4-max", "mistralai/mistral-large-4-0", "google/gemma-4-26b-a4b-it"]
+DEFAULT_PERPLEXITY_MODELS = ["anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "openai/gpt-6-luna", "google/gemini-3.8-flash", "xai/grok-4.7", "perplexity/glm-5.3-flash", "perplexity/kimi-k3"]
+DEFAULT_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 DEFAULT_CLAUDE_MODELS = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5"]
 ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
 BEARER_PREFIX = "Bearer "
@@ -324,6 +352,41 @@ def _openai_error(provider: str, kind: str, status_code: int, body: str) -> str:
     if provider == "vllm" and VLLM_AUTO_TOOL_CHOICE_FLAG in body:
         return VLLM_TOOLS_DISABLED_MESSAGE
     return f"{provider} {kind} ({status_code}): {body[:500]}"
+def _set_effort(provider: str, payload: Dict[str, Any], effort: Optional[str]) -> None:
+    payload.pop("reasoning", None)
+    payload.pop("reasoning_effort", None)
+    if effort not in REASONING_EFFORT_VALUES:
+        return
+    if provider == "openrouter":
+        payload["reasoning"] = {"effort": effort}
+    else:
+        payload["reasoning_effort"] = effort
+def _sent_effort(payload: Dict[str, Any]) -> Optional[str]:
+    return payload["reasoning"]["effort"] if "reasoning" in payload else payload.get("reasoning_effort")
+def _skip_rejected_efforts(endpoint: LlmEndpoint, payload: Dict[str, Any]) -> None:
+    effort = _sent_effort(payload)
+    while effort is not None and (endpoint.api_base, payload["model"], effort) in _rejected_efforts:
+        effort = EFFORT_FALLBACK.get(effort)
+    _set_effort(endpoint.provider, payload, effort)
+def _replace_rejected_effort(endpoint: LlmEndpoint, payload: Dict[str, Any], body: str) -> Optional[str]:
+    rejected = _sent_effort(payload)
+    if rejected is None or not REJECTED_EFFORT_PATTERN.search(body):
+        return None
+    _set_effort(endpoint.provider, payload, EFFORT_FALLBACK.get(rejected))
+    logger.info("模型不接受這個推理程度，換一個重送 %s", log_fields(
+        provider=endpoint.provider, model=payload["model"], rejected=rejected, effort=_sent_effort(payload)
+    ))
+    return rejected
+def _cloudflare_reasoning(model: str, reasoning_effort: Optional[str]) -> Dict[str, Any]:
+    if reasoning_effort not in REASONING_EFFORT_VALUES:
+        return {}
+    options: Dict[str, Any] = {}
+    if model.startswith(CLOUDFLARE_THINKING_SWITCH_PREFIXES):
+        options["chat_template_kwargs"] = {"enable_thinking": reasoning_effort != "none"}
+    efforts = next((levels for prefix, levels in CLOUDFLARE_EFFORT_BY_REASONING.items() if model.startswith(prefix)), {})
+    if reasoning_effort in efforts:
+        options["reasoning_effort"] = efforts[reasoning_effort]
+    return options
 def _openai_payload(
     provider: str,
     messages: List[Dict[str, Any]],
@@ -353,8 +416,19 @@ def _openai_payload(
             payload["reasoning_effort"] = reasoning_effort
         if max_output_tokens is not None:
             payload["max_completion_tokens"] = max_output_tokens
+    if provider == "cloudflare":
+        payload["messages"] = [{**message, "content": ""} if message.get("content") is None else message for message in payload["messages"]]
+        payload.update(_cloudflare_reasoning(model, reasoning_effort))
+    if provider in EFFORT_FALLBACK_PROVIDERS:
+        _set_effort(provider, payload, reasoning_effort)
+    if provider == "groq":
+        payload["messages"] = [{key: value for key, value in message.items() if key in GROQ_MESSAGE_FIELDS} for message in payload["messages"]]
+    if provider == "openrouter":
+        payload["provider"] = {"data_collection": "deny"}
+    if provider in MAX_TOKENS_PROVIDERS and max_output_tokens is not None:
+        payload["max_tokens"] = max_output_tokens
     return payload
-def _remember_model_limit(cache: Dict[Tuple[str, str], Any], key: Tuple[str, str], value: Any) -> None:
+def _remember_model_limit(cache: Dict[Any, Any], key: Tuple[str, ...], value: Any) -> None:
     cache.pop(key, None)
     while len(cache) >= MAX_CACHED_MODEL_LIMITS:
         del cache[next(iter(cache))]
@@ -380,23 +454,43 @@ async def _vllm_output_tokens(endpoint: LlmEndpoint, model: str) -> Optional[int
         return None
     length = await _vllm_model_length(endpoint, model)
     return None if length is not None and limit >= length else limit
+async def _chat_output_tokens(endpoint: LlmEndpoint, model: str) -> Optional[int]:
+    if endpoint.provider == "vllm":
+        return await _vllm_output_tokens(endpoint, model)
+    return endpoint.max_output_tokens if endpoint.provider in MAX_TOKENS_PROVIDERS else None
 def _drop_rejected_limit(payload: Dict[str, Any], status_code: int) -> bool:
     if status_code != 400 or "max_completion_tokens" not in payload:
         return False
     logger.warning("vLLM 拒絕帶有輸出 token 上限 %s 的請求，拿掉上限後重送", payload.pop("max_completion_tokens"))
     return True
+def _restore_cloudflare_text(event: Dict[str, Any]) -> None:
+    delta = (_first_choice(event) or {}).get("delta")
+    if isinstance(delta, dict) and not isinstance(delta.get("content"), (str, type(None))):
+        delta["content"] = json.dumps(delta["content"], ensure_ascii=False)
 async def _openai_events(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout: float) -> AsyncIterator[Dict[str, Any]]:
     provider = endpoint.provider
+    rejected_efforts: List[str] = []
+    if endpoint.omit_reasoning_effort:
+        payload.pop("reasoning_effort", None)
+    if provider in EFFORT_FALLBACK_PROVIDERS:
+        _skip_rejected_efforts(endpoint, payload)
     url, headers = _openai_endpoint(endpoint)
     client = await get_llm_http_client(endpoint.public_only)
     request_timeout = httpx.Timeout(timeout, pool=LLM_POOL_ACQUIRE_TIMEOUT_SECONDS)
     while True:
         async with _post_stream(client, url, json=payload, headers=headers, timeout=request_timeout) as response:
             if response.status_code != 200:
-                body = await response.aread()
+                body = (await response.aread()).decode("utf-8", "replace")
                 if _drop_rejected_limit(payload, response.status_code):
                     continue
-                raise RuntimeError(_openai_error(provider, "API 錯誤", response.status_code, body.decode("utf-8", "replace")))
+                if provider in EFFORT_FALLBACK_PROVIDERS and response.status_code == 400:
+                    rejected = _replace_rejected_effort(endpoint, payload, body)
+                    if rejected is not None:
+                        rejected_efforts.append(rejected)
+                        continue
+                raise RuntimeError(_openai_error(provider, "API 錯誤", response.status_code, body))
+            for effort in rejected_efforts:
+                _remember_model_limit(_rejected_efforts, (endpoint.api_base, payload["model"], effort), True)
             async for line in _reply_lines(response):
                 if not line.startswith("data: "):
                     continue
@@ -408,6 +502,8 @@ async def _openai_events(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout
                     continue
                 if event.get("error"):
                     raise RuntimeError(f"{provider} 串流中斷: {json.dumps(event['error'], ensure_ascii=False)[:500]}")
+                if provider == "cloudflare":
+                    _restore_cloudflare_text(event)
                 yield event
             return
 def _first_choice(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -453,41 +549,69 @@ class _ChatCompletionReply:
         self._message: Dict[str, Any] = {"role": "assistant", "content": None}
         self._size = _ReplySize()
         self._changed_fields = 0
+        self._calls_by_index: Dict[int, Dict[str, Any]] = {}
+        self._reasoning_details: Dict[Tuple[Any, int], Dict[str, Any]] = {}
     def add(self, delta: Dict[str, Any]) -> None:
         self._changed_fields = 0
         self._merge(self._message, delta)
     def message(self) -> Dict[str, Any]:
-        return _joined_text(self._message)
+        message = _joined_text(self._message)
+        for call in message.get("tool_calls") or []:
+            if isinstance(call.get("function"), dict):
+                call["function"].setdefault("arguments", "{}")
+        return message
     def _merge(self, target: Dict[str, Any], delta: Dict[str, Any]) -> None:
         for key, value in delta.items():
             if value is None or value == "":
                 continue
             if key == "tool_calls" and target is self._message:
                 self._merge_tool_calls(target.setdefault("tool_calls", []), value)
+            elif key == "reasoning_details" and target is self._message:
+                self._merge_reasoning_details(target.setdefault("reasoning_details", []), value)
             elif isinstance(value, dict):
                 if not isinstance(target.get(key), dict):
                     self._keep(target, key, {})
                 self._merge(target[key], value)
             elif key in STREAMED_TEXT_FIELDS and isinstance(value, str):
-                if not isinstance(target.get(key), io.StringIO):
-                    self._keep(target, key, io.StringIO())
-                self._size.append_text(target[key], value)
+                self._append(target, key, value)
             else:
                 self._keep(target, key, value)
+    def _append(self, target: Dict[str, Any], key: str, text: str) -> None:
+        if not isinstance(target.get(key), io.StringIO):
+            self._keep(target, key, io.StringIO())
+        self._size.append_text(target[key], text)
     def _keep(self, target: Dict[str, Any], key: str, value: Any) -> None:
         self._changed_fields += 1
         if self._changed_fields > MAX_REPLY_EXTRA_FIELDS:
             raise RuntimeError(f"模型的一筆資料中，文字以外的欄位超過 {MAX_REPLY_EXTRA_FIELDS} 個，已中斷")
         self._size.keep((id(target), key), [key, None if isinstance(value, io.StringIO) else value])
         target[key] = value
+    def _merge_reasoning_details(self, details: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
+        for delta in deltas:
+            index = delta.get("index")
+            key = (delta.get("type"), index)
+            detail = self._reasoning_details.get(key) if isinstance(index, int) else None
+            if detail is None:
+                detail = {}
+                details.append(detail)
+                if isinstance(index, int):
+                    self._reasoning_details[key] = detail
+            for field, value in delta.items():
+                if field in REASONING_DETAIL_TEXT_FIELDS and isinstance(value, str):
+                    self._append(detail, field, value)
+                elif value is not None:
+                    self._keep(detail, field, value)
     def _merge_tool_calls(self, calls: List[Dict[str, Any]], deltas: List[Dict[str, Any]]) -> None:
         for delta in deltas:
             index = delta.get("index")
-            continues = isinstance(index, int) and index < len(calls) and (not delta.get("id") or delta["id"] == calls[index].get("id"))
-            if not continues:
+            call = self._calls_by_index.get(index) if isinstance(index, int) else None
+            if call is None or (delta.get("id") and delta["id"] != call.get("id")):
                 _require_tool_call_count(len(calls) + 1)
-                calls.append({})
-            self._merge(calls[index] if continues else calls[-1], {key: value for key, value in delta.items() if key != "index"})
+                call = {}
+                calls.append(call)
+                if isinstance(index, int):
+                    self._calls_by_index[index] = call
+            self._merge(call, {key: value for key, value in delta.items() if key != "index"})
 async def _openai_chat(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -498,7 +622,7 @@ async def _openai_chat(
     on_text: Callable[[str], None]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     provider = endpoint.provider
-    max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
+    max_output_tokens = await _chat_output_tokens(endpoint, model)
     payload = _openai_payload(provider, messages, model, tools, reasoning_effort, max_output_tokens)
     reply = _ChatCompletionReply()
     stats: Dict[str, Any] = {}
@@ -527,8 +651,8 @@ async def _openai_stream(
     reasoning_effort: Optional[str]
 ) -> AsyncIterator[Union[str, LlmStreamStats]]:
     provider = endpoint.provider
-    max_output_tokens = await _vllm_output_tokens(endpoint, model) if provider == "vllm" else None
-    kept_tools = tools if provider == "vllm" else None
+    max_output_tokens = await _chat_output_tokens(endpoint, model)
+    kept_tools = tools if provider in TOOLS_IN_FINAL_ANSWER_PROVIDERS else None
     payload = _openai_payload(provider, messages, model, kept_tools, reasoning_effort, max_output_tokens)
     if kept_tools:
         payload["tool_choice"] = "none"
@@ -660,6 +784,8 @@ def _responses_message(data: Dict[str, Any]) -> Dict[str, Any]:
         message["tool_calls"] = tool_calls
     return message
 async def _responses_events(endpoint: LlmEndpoint, payload: Dict[str, Any], timeout: float) -> AsyncIterator[Dict[str, Any]]:
+    if endpoint.omit_reasoning_effort:
+        payload.pop("reasoning", None)
     provider = endpoint.provider
     url, headers = _responses_endpoint(endpoint)
     client = await get_llm_http_client(endpoint.public_only)
@@ -1270,12 +1396,13 @@ async def _http_models(endpoint: LlmEndpoint, url: str, headers: Dict[str, str])
     if response.status_code != 200:
         raise RuntimeError(f"{endpoint.provider} 模型清單錯誤 ({response.status_code}): {response.content.decode('utf-8', 'replace')[:500]}")
     payload = response.json()
-    items = payload.get("models" if endpoint.provider == "ollama" else "data") if isinstance(payload, dict) else None
+    items_field, _ = MODEL_LIST_FIELDS.get(endpoint.provider, OPENAI_MODEL_LIST_FIELDS)
+    items = payload.get(items_field) if isinstance(payload, dict) else None
     return [item for item in items or [] if isinstance(item, dict)]
 def _text_ids(items: List[Any], key: str) -> List[str]:
     return [item[key] for item in items if isinstance(item, dict) and isinstance(item.get(key), str) and item[key]]
 async def _http_model_ids(endpoint: LlmEndpoint, url: str, headers: Dict[str, str]) -> List[str]:
-    key = "name" if endpoint.provider == "ollama" else "id"
+    _, key = MODEL_LIST_FIELDS.get(endpoint.provider, OPENAI_MODEL_LIST_FIELDS)
     return _text_ids(await _http_models(endpoint, url, headers), key)
 async def list_models(endpoint: LlmEndpoint) -> List[str]:
     base = endpoint.api_base.rstrip("/")
@@ -1291,6 +1418,15 @@ async def list_models(endpoint: LlmEndpoint) -> List[str]:
         _, headers = _openai_endpoint(endpoint)
         ids = await _http_model_ids(endpoint, f"{base}/v1beta/openai/models", headers)
         models = [model_id.removeprefix("models/") for model_id in ids]
+    elif endpoint.provider == "cloudflare":
+        if not CLOUDFLARE_API_BASE_PATTERN.fullmatch(endpoint.api_base):
+            raise ValueError(CLOUDFLARE_API_BASE_MESSAGE)
+        _, headers = _openai_endpoint(endpoint)
+        models = await _http_model_ids(endpoint, f"{base.removesuffix('/v1')}/models/search?task=Text%20Generation", headers)
+    elif endpoint.provider == "openrouter":
+        _, headers = _openai_endpoint(endpoint)
+        entries = await _http_models(endpoint, f"{base}/models?supported_parameters=tools", headers)
+        models = [model_id for model_id in _text_ids(entries, "id") if not model_id.endswith(OPENROUTER_BATCH_SUFFIX)]
     else:
         _, headers = _openai_endpoint(endpoint)
         models = await _http_model_ids(endpoint, f"{base}/models", headers)
