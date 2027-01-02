@@ -125,8 +125,10 @@ AskMiao/
 │   │   │   ├── tool_secrets.py         # 工具憑證加密與管理 API 遮蔽
 │   │   │   ├── tool_names.py           # 內建工具的名稱與自訂 API 工具不能使用的保留名稱
 │   │   │   ├── limits.py               # 資源上限常數
+│   │   │   ├── personal_data.py        # 找出搜尋字串裡的身分證字號、電話、信箱與卡號
 │   │   │   ├── landlock.py             # 以 Linux Landlock 限制行程能存取的檔案與網路
-│   │   │   ├── seccomp.py              # 以 seccomp 禁止行程建立 socket
+│   │   │   ├── seccomp.py              # 以 seccomp 禁止行程建立 socket 或存取其他行程
+│   │   │   ├── script_sandbox.py       # 限制技能腳本能存取的檔案與網路後再執行
 │   │   │   ├── error_response.py       # 對外錯誤代碼
 │   │   │   ├── security_logging.py     # 日誌雙層遮蔽、控制字元跳脫與堆疊前綴
 │   │   │   ├── untrusted_text.py       # 交給模型前處理不可信內容：隱藏字元、偽造標記與角色符號
@@ -146,6 +148,7 @@ AskMiao/
 │   │   │   ├── tools.py                # 內建工具與自訂 API、MCP 工具的註冊與執行
 │   │   │   ├── file_tools.py           # 對話檔案工具：建立、讀取、修改與刪除
 │   │   │   ├── web_pages.py            # 網頁讀取與相關段落
+│   │   │   ├── image_zoom.py           # 放大使用者附上的圖片
 │   │   │   ├── tool_approval.py        # 有副作用工具的對話內核准
 │   │   │   ├── pipeline.py             # 切塊與 Agent 串流管線
 │   │   │   ├── types.py                # 片段的型別與檢索文字（檔名、章節與內容）
@@ -153,6 +156,7 @@ AskMiao/
 │   │   │   ├── tokenizers.py           # jieba 斷詞與斷詞簽章
 │   │   │   ├── evaluator.py            # 檢索評估（hit@k、MRR、反例拒絕率）
 │   │   │   ├── answer_evaluator.py     # 答案層級評估
+│   │   │   ├── question_generator.py   # 從知識庫片段出檢索評估的題目
 │   │   │   ├── agent_evaluator.py      # 代理模式評估：題組、檢查與評分
 │   │   │   ├── indices/                # chunk_store（rag_chunks）、vector_store（FAISS）、bm25_store
 │   │   │   └── retrievers/hybrid.py    # RRF 融合、精確比對、重排與相關性門檻
@@ -170,12 +174,14 @@ AskMiao/
 │   │   │   ├── file_builders.py        # 建立與修改 Word、Excel、PowerPoint、PDF 等檔案
 │   │   │   ├── file_preview.py         # 檔案預覽與結構檢查
 │   │   │   ├── web_page_check.py       # 找出網頁檔中預覽擋下的功能
+│   │   │   ├── slide_text.py           # 投影片的字級與文字是否放得下
 │   │   │   ├── openapi_*.py、jsonpath.py、arazzo.py  # OpenAPI、Overlay、Arazzo 解析
 │   │   │   ├── spec_budget.py、linear_regex.py  # 解析規格時的工作量上限、線性時間的正規表示式比對
 │   │   │   ├── api_tool_request.py     # 自訂 API 工具的參數序列化
 │   │   │   ├── oauth_client.py         # OAuth2 client credentials
 │   │   │   ├── mcp_service.py、mcp_tools.py、mcp_oauth.py  # MCP 用戶端、工具轉換與 OAuth
 │   │   │   ├── external_tool_definitions.py  # 外部工具交給模型的定義與選項代號
+│   │   │   ├── mcp_tool_search.py      # 搜尋沒有直接列給模型的 MCP 工具
 │   │   │   ├── agent_skills.py         # Agent Skills 的安裝、載入與腳本執行
 │   │   │   ├── mailer.py               # 寄信：信件內容、等待佇列與 SMTP 寄送
 │   │   │   └── llm_connections.py、system_models.py  # API 連線與系統模型
@@ -214,6 +220,7 @@ AskMiao/
 │   ├── gen-env.sh                      # 產生 deploy/.env 與隨機密碼
 │   └── filter_requirements.py          # 建置映像時移除只有 GPU 或測試才需要的套件
 ├── site/                               # GitHub Pages 介紹頁（純靜態）
+├── examples/skills/                    # 可以直接上傳的技能範例
 ├── docs/
 │   ├── api.md、api/                    # API 參考與各路徑的端點文件
 │   ├── architecture.md                 # 系統架構（本文件）
@@ -589,6 +596,7 @@ Ollama 成功時的 `load_ms`、`prompt_eval_ms`、`eval_ms` 分別是載入模�
 | `create_user.py` | 建立帳號（含第一位管理員）：`--username`、`--email` 必填，`--admin` 建立管理員，密碼以互動方式輸入；見 [建立第一位管理員](../README.md#4-建立第一位管理員) |
 | `send_test_email.py` | 用目前的設定寄一封測試信到指定的位址，並印出成功或失敗的原因；`EMAIL_ENABLED=false` 時不寄，見 [寄信](configuration.md#寄信) |
 | `evaluate_retrieval.py` | 以問答集評估檢索品質並比較相關性門檻（唯讀，可與後端同時執行；`--corpus` 改在暫存環境以指定文件建立知識庫），見 [校準相關性門檻](configuration.md#校準相關性門檻) |
+| `generate_questions.py` | 用指定的模型從知識庫的文件出檢索評估的題目（唯讀，可與後端同時執行；`--corpus` 改用指定的文件），見 [自動出題](configuration.md#校準相關性門檻) |
 | `evaluate_answers.py` | 用指定的模型跑完整的研究迴圈，評估最後的回答（答案事實、引用、是否查過知識庫、評分模型），每題可重跑多次看穩定度；在暫存環境以 `--corpus` 的文件建立知識庫，見 [評估最後的回答](configuration.md#校準相關性門檻) |
 | `evaluate_agent.py` | 用指定的模型跑代理題組：多步任務與建檔、子代理、追問、多輪對話與長期指示，評估任務完成度與代理行為（計畫、提問、委派、子任務說明是否自足）；在暫存環境建立知識庫與對話，見 [評估代理模式](configuration.md#校準相關性門檻) |
 | `reprocess_existing_docs.py` | 離線執行與「重建索引」相同的重建：重新擷取文字、替沒有摘要的文件生成摘要（既有摘要保留）、切塊並寫入索引。請先停止後端 |

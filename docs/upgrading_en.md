@@ -6,6 +6,16 @@
 
 **Releases that are not listed here need only a normal update**: rebuild the images when you deploy with `deploy/`, or reinstall the backend and frontend packages without Docker, and update the frontend and the backend together. To roll back, return both to the old release.
 
+## Upgrading from 2026.12.3 to 2027.1.0
+
+Released 2027-01-03; see the [CHANGELOG](../CHANGELOG_en.md#202710---2027-01-03). The research assistant picks the knowledge base or the web by question, and skill scripts run in isolation.
+
+- **What to do**: update the frontend and the backend together; with `deploy/`, rebuild the images as usual. Then ask users to reload pages they already have open. The database and the required settings do not change.
+- **If you turned on skill scripts**: on Linux, scripts can no longer use the network and can write only to their own temporary directory. Check each one before upgrading, and move anything that connects elsewhere or reads or writes files on the host to custom API tools or MCP. For what scripts can still use, see [security design](security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
+- **Whether the web stays available after a knowledge-base search**: an existing `BLOCK_WEB_TOOLS_AFTER_KB=true` keeps working. To keep the web available as in the new template, change it to `false` in `.env` before upgrading (`deploy/.env` with `deploy/`). Keep `true` when the knowledge base holds data that must not leave.
+- **The web page skill**: to use it, have an admin upload the `examples/skills/web-page` folder under "AI tools".
+- **Rolling back to 2026.12.3**: switch back to the older code. Skill scripts can use the network and read files again.
+
 ## Upgrading from 2026.12.2 to 2026.12.3
 
 Released 2026-12-27; see the [CHANGELOG](../CHANGELOG_en.md#2026123---2026-12-27). API connections have four new providers, and connections to compatible APIs can leave out the reasoning effort.

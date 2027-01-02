@@ -36,7 +36,7 @@
 | `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG 的搜尋網址，`ENABLE_WEB_SEARCH=true` 時必填 |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | 帶入的前文訊息數 |
 | `WEB_FETCH_ALLOWED_DOMAINS` | `*` | 讀取網頁的網域白名單 |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | 讀過內部資料後停用聯網工具 |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | `false` | 讀過內部資料後是否停用聯網工具 |
 | `RRF_K` | `60` | RRF 融合常數，見 [檢索、重排與切塊](#檢索重排與切塊) |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | 重排機率門檻 |
 | `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | 查無下限 |
@@ -197,7 +197,7 @@ vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --r
 | `WEB_SEARCH_ENDPOINT` | 無 | `http://127.0.0.1:18888/search` | 自架 [SearXNG](https://docs.searxng.org/) 的 `/search` 網址，`web_search` 以 `format=json` 查詢。`ENABLE_WEB_SEARCH=true` 時必填，必須是完整的 `http` 或 `https` 網址，否則後端無法啟動；見 [SearXNG](#searxng) |
 | `CONVERSATION_HISTORY_MESSAGES` | —（必填，≥ 0） | `6` | 提問時從資料庫帶入的前文訊息數（使用者與助理訊息合計，從使用者訊息開始）；`0` 表示不帶前文 |
 | `WEB_FETCH_ALLOWED_DOMAINS` | —（必填） | `*` | `web_fetch` 與 `web_search` 自動讀取的網頁限定在這些網域，含子網域，逗號分隔；明確寫 `*` 才表示不限制。不在白名單的搜尋結果照常回傳標題、網址與摘要，只是不讀取網頁 |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `true` | 同一次提問中讀過內部資料後（定義見下方），拒絕之後的 `web_search` 與 `web_fetch`。查證模式被擋下時直接請模型作答；代理模式的子代理各自記錄，開始時沿用主代理當下的值 |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | —（必填） | `false` | 設為 `true` 時，同一次提問中讀過內部資料後（定義見下方），拒絕之後的 `web_search` 與 `web_fetch`；`false` 時查過知識庫仍能上網。查證模式被擋下時直接請模型作答；代理模式的子代理各自記錄，開始時沿用主代理當下的值 |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | 新對話的暫時標題；第一則使用者訊息送出後改為該訊息的前 50 字，超過 50 字時再加上 `...` |
 
 `WEB_FETCH_ALLOWED_DOMAINS` 的格式規則：
@@ -655,7 +655,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_AGENT_TURNS` | 30 | 代理模式最多呼叫模型幾輪，用完後請模型回報進度 |
 | `MAX_RESEARCH_KNOWLEDGE_SEARCHES`、`MAX_RESEARCH_WEB_SEARCHES`、`MAX_RESEARCH_TURNS` | 6 次、4 次、12 輪 | 查證模式每次提問最多查幾次知識庫、搜尋幾次網路、呼叫模型幾輪；任一項用完就請模型以已取得的資料作答。重複的網路搜尋回傳先前的結果，但仍計入次數 |
 | `MAX_AGENT_KNOWLEDGE_SEARCHES`、`MAX_AGENT_KNOWLEDGE_MISSES` | 12 次、8 次 | 代理模式每次提問（主代理與每個子代理各自計算）最多呼叫知識庫工具幾次，以及 `search_knowledge_base` 累計幾次查無資料後停止查知識庫。停止只停知識庫，其他工具照常，見 [Agent 與工具](agent.md) |
-| `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 字元 | 代理模式中所有工具結果合計的上限，超過時從最舊的換成一行說明 |
+| `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 字元 | 代理模式中所有工具結果合計的上限，超過時從最舊的換成一行說明；Claude 改用下面兩項 |
+| `CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS` | 100,000 token | 代理模式使用 Claude 時，輸入超過這個長度就由 API 清除較早的工具結果 |
+| `CLAUDE_KEPT_TOOL_USES` | 6 次 | 清除時保留最近幾次工具呼叫的結果 |
 | `MAX_PLAN_STEPS` | 12 | 代理模式計畫最多幾步 |
 | `MAX_PLAN_STEP_CHARS` | 120 字元 | 計畫每一步的長度上限 |
 | `MAX_QUESTION_CHARS` | 300 字元 | 代理模式中 `ask_user` 問題的長度上限 |
@@ -663,8 +665,10 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_QUESTION_OPTION_CHARS` | 60 字元 | 每個選項的長度上限 |
 | `MAX_QUESTION_ANSWER_CHARS` | 2,000 字元 | 使用者回答的長度上限 |
 | `MAX_STEP_NOTE_CHARS` | 300 字元 | 研究步驟進度說明的長度上限，超過的部分截斷 |
+| `MAX_EMPTY_CUT_OFF_REPLIES` | 2 | 整次輸出都用在思考、到達輸出上限仍沒有內容時，每次提問最多請模型再試幾次；每個子代理分開計算 |
 | `MAX_STEP_ARGUMENT_CHARS`、`MAX_STEP_ARGUMENTS` | 8,000 字元、50 個 | 研究步驟紀錄中工具參數的合計長度，超過時只列出前 50 個參數並縮短各自的內容；核准卡片與工具收到的仍是完整參數 |
 | `FILE_CHECK_ITEMS` | 20 | 建檔結構檢查最多列出幾個標題、工作表或投影片標題，以及網頁檔最多列出幾個外部網站 |
+| `MAX_IMAGE_ZOOMS`、`IMAGE_ZOOM_SIDE` | 6 次、1,024 像素 | 每次提問可以用 `zoom_image` 放大圖片的次數，以及放大後最長邊的像素 |
 | `MAX_AGENT_INSTRUCTIONS_CHARS` | 4,000 字元 | 組織指示與個人指示各自的長度上限 |
 | `MAX_SUBAGENT_TASKS` | 3 | `delegate_research` 一次最多幾個子任務，也就是同時執行的子代理數 |
 | `MAX_SUBAGENT_TURNS` | 8 | 每個子代理最多呼叫模型幾輪，用完時請它依現有資料回報 |
@@ -724,7 +728,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `MAX_MCP_TOOL_PAGES`（`services/mcp_service.py`）、`MAX_MCP_LIST_CHARS`、`MAX_MCP_LIST_SECONDS` | 50 頁、4,194,304 字元、300 秒 | `tools/list`、`resources/list`、`prompts/list` 各自依 `nextCursor` 分頁讀取的頁數、合計長度與總時間，超過即失敗 |
 | `MAX_MCP_TOOLS`、`MAX_MCP_TOOL_CHARS`、`MAX_MCP_SERVER_TOOLS_CHARS` | 128 項、32,000 字元、1,048,576 字元 | 每台 MCP 伺服器的工具數、單項工具定義的長度與所有工具定義的合計長度；超過的工具不儲存，探索結果的訊息會列出略過的項數 |
 | `MAX_TOOL_SCHEMA_EXPANDED_CHARS`、`MAX_MCP_SERVER_EXPANDED_CHARS` | 1,048,576 字元、8,388,608 字元 | MCP 工具的參數定義展開 `$ref` 後的長度，分別是單項工具與同一台伺服器合計；超過的工具同樣略過 |
-| `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 字元 | 所有已啟用的 MCP 伺服器交給模型的工具定義合計長度；放不下的工具不提供給模型，並寫入警告日誌。單項工具的參數定義展開後就超過此值時，探索時直接略過 |
+| `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 字元 | 所有已啟用的 MCP 伺服器交給模型的工具定義合計長度；放不下的工具要由模型搜尋後才能使用，並寫入警告日誌。單項工具的參數定義展開後就超過此值時，探索時直接略過 |
+| `MAX_MCP_SEARCH_RESULTS`、`MAX_MCP_SEARCH_RESULT_CHARS`、`MAX_MCP_SEARCH_NAMES` | 5 項、18,000 字元、60 個 | `search_mcp_tools` 每次回傳的工具數與合計長度，以及沒有符合時列出的工具名稱數；單項定義太長時只列出參數名稱 |
 | `MAX_MCP_CATALOG_ITEMS`（`services/mcp_service.py`） | 200 個 | 每個伺服器的 resources 與 prompts 各只取前 200 個 |
 | `MAX_MCP_URI_CHARS`（`services/mcp_service.py`） | 2,048 字元 | resource 的 URI 長度，超過的 resource 略過 |
 | `MAX_MCP_CATALOG_DESCRIPTION_CHARS`（`services/mcp_service.py`） | 500 字元 | resource、prompt 與 prompt 參數的說明長度，超過的部分截斷 |
@@ -913,6 +918,18 @@ OOXML 在解析前檢查，依 ZIP 成員宣告的大小計算：
    {"query": "年資兩年半可以休幾天特休？", "relevant_sources": ["員工手冊.pdf"], "relevant_passages": ["滿 2 年未滿 3 年：10 日"]}
    ```
 
+   **自動出題**：`scripts/generate_questions.py` 從知識庫的每份文件輪流抽片段，請你指定的模型各寫一題並標出原文，再檢查：原文必須逐字在文件中、沒看過文件也看得懂問題、原文真的回答了問題，不合格的捨棄。模型也會把檔名的年份或版本寫進問題，分得出新舊版。
+
+   ```bash
+   python scripts/generate_questions.py --output data/generated.jsonl --count 50 \
+     --provider vllm --api-base http://<vLLM 主機>:8000/v1 --model <模型名稱> \
+     --reasoning-effort low --concurrency 6 --seed 1
+   ```
+
+   - **資料會送出**：抽到的片段會送到 `--api-base` 的服務，內部文件請用自己架設的模型。產生的檔案含有文件原文，不要放進公開的 repo（`data/` 已經排除）。
+   - **分數怎麼看**：以內建文件實測，自動出的 60 題 hit@1 是 0.95 到 0.98，119 題人工題目是 0.94，差距不大；但每一題都能在前 5 名找到，人工題目則有 4% 找不到。簡稱、英文縮寫與很口語的問法仍要自己加，反例也是。
+   - **沒排在第一名的題目先看一遍**：同樣的答案也寫在別份文件時，找到那一份會算成錯，實測 9 題中有 6 題是這樣。評估時加上 `--output`，在 `per_query` 找出 `first_hit_rank` 不是 1 的題目，把確實有答案的文件補進 `relevant_sources`。
+
 2. **比較多個門檻**：在 `backend/` 執行下列指令。評估在索引副本上唯讀執行，可以與後端同時運作；索引與資料庫不一致或斷詞簽章不符時會拒絕執行，請先啟動一次後端完成校正。
 
    ```bash
@@ -944,7 +961,7 @@ python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_gol
   --judge-model <模型名稱> --judge-reasoning-effort low --output answers.json
 ```
 
-評估上網的行為時，`.env` 或環境變數要有 `WEB_SEARCH_ENDPOINT`（SearXNG 的 `/search` 網址），改用網路題組 `eval/answer_web_golden.jsonl` 並設 `--allow-web true`；要讓模型先查知識庫、查不到再上網，`--block-web-after-kb` 設為 `false`。網路題的結果會隨搜尋引擎變動，請在同一次執行中比較改動前後。
+評估上網的行為時，`.env` 或環境變數要有 `WEB_SEARCH_ENDPOINT`（SearXNG 的 `/search` 網址），改用網路題組 `eval/answer_web_golden.jsonl` 並設 `--allow-web true`；要讓模型查過知識庫後仍能上網，`--block-web-after-kb` 設為 `false`。網路題的結果會隨搜尋引擎變動，請在同一次執行中比較改動前後。
 
 `--only` 只跑問題含有指定文字的題目，適合修改後先驗證少數題目；`--min-pass-rate 0.95` 在整體通過率未達標時以結束碼 1 結束。
 

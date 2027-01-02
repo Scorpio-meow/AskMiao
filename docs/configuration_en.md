@@ -36,7 +36,7 @@ These 28 settings have no default; the backend does not start if any is missing.
 | `WEB_SEARCH_ENDPOINT` | `http://127.0.0.1:18888/search` | SearXNG search URL, required when `ENABLE_WEB_SEARCH=true` |
 | `CONVERSATION_HISTORY_MESSAGES` | `6` | Prior messages loaded as context |
 | `WEB_FETCH_ALLOWED_DOMAINS` | `*` | Domain allowlist for reading pages |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | `true` | Disable web tools after internal data was read |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | `false` | Whether to disable web tools after internal data was read |
 | `RRF_K` | `60` | RRF fusion constant; see [Retrieval, reranking, and chunking](#retrieval-reranking-and-chunking) |
 | `RERANK_RELEVANCE_THRESHOLD` | `0.02` | Reranker probability threshold |
 | `RERANK_BEST_RELEVANCE_THRESHOLD` | `0.065` | No-data floor |
@@ -197,7 +197,7 @@ Models accept different reasoning levels, so the backend maps them by name:
 | `WEB_SEARCH_ENDPOINT` | none | `http://127.0.0.1:18888/search` | The `/search` URL of a self-hosted [SearXNG](https://docs.searxng.org/); `web_search` queries it with `format=json`. Required when `ENABLE_WEB_SEARCH=true`, and it must be a full `http` or `https` URL, otherwise the backend does not start; see [SearXNG](#searxng) |
 | `CONVERSATION_HISTORY_MESSAGES` | — (required, ≥ 0) | `6` | Prior messages loaded from the database as context (user and assistant messages combined, starting with a user message); `0` disables history |
 | `WEB_FETCH_ALLOWED_DOMAINS` | — (required) | `*` | Pages read by `web_fetch` and by `web_search` are limited to these domains, including subdomains, comma-separated; only an explicit `*` means unrestricted. Search results outside the allowlist still come back with their title, URL, and snippet; their pages are just not read |
-| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `true` | Within one question, refuse `web_search` and `web_fetch` once internal data has been read (defined below). When it blocks a call in research mode, the model is asked to answer right away; subagents in agent mode keep their own record, starting from the main agent's value at that moment |
+| `BLOCK_WEB_TOOLS_AFTER_KB` | — (required) | `false` | When `true`, refuse `web_search` and `web_fetch` within one question once internal data has been read (defined below); when `false`, the web stays available after a knowledge-base search. When it blocks a call in research mode, the model is asked to answer right away; subagents in agent mode keep their own record, starting from the main agent's value at that moment |
 | `DEFAULT_CONVERSATION_TITLE` | `新對話` | — | Placeholder title of a new conversation; replaced by the first 50 characters of the first user message, followed by `...` when the message is longer |
 
 Format rules for `WEB_FETCH_ALLOWED_DOMAINS`:
@@ -655,7 +655,9 @@ These code constants protect a single backend process and the operator's paid us
 | `MAX_AGENT_TURNS` | 30 | Model calls allowed in agent mode before the model is asked to report its progress |
 | `MAX_RESEARCH_KNOWLEDGE_SEARCHES`, `MAX_RESEARCH_WEB_SEARCHES`, `MAX_RESEARCH_TURNS` | 6 searches, 4 searches, 12 calls | Knowledge-base searches, web searches, and model calls allowed per question in research mode; once any of them is used up, the model is asked to answer from what it has. A repeated web search returns the earlier results but still counts |
 | `MAX_AGENT_KNOWLEDGE_SEARCHES`, `MAX_AGENT_KNOWLEDGE_MISSES` | 12 calls, 8 misses | In agent mode, per question (the main agent and each subagent count separately): the most knowledge-base tool calls allowed, and after how many empty `search_knowledge_base` results the knowledge base is closed. Only knowledge-base searches stop; other tools keep working. See [Agent and tools](agent_en.md) |
-| `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 characters | Combined tool results allowed in agent mode; above it the oldest are replaced with a one-line note |
+| `AGENT_TOOL_RESULT_BUDGET_CHARS` | 40,000 characters | Combined tool results allowed in agent mode; above it the oldest are replaced with a one-line note. Claude uses the next two instead |
+| `CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS` | 100,000 tokens | In agent mode with Claude, the API clears older tool results once the input is longer than this |
+| `CLAUDE_KEPT_TOOL_USES` | 6 calls | How many of the latest tool calls keep their results when clearing |
 | `MAX_PLAN_STEPS` | 12 | Steps allowed in an agent mode plan |
 | `MAX_PLAN_STEP_CHARS` | 120 characters | Length of each plan step |
 | `MAX_QUESTION_CHARS` | 300 characters | Length of an `ask_user` question in agent mode |
@@ -663,8 +665,10 @@ These code constants protect a single backend process and the operator's paid us
 | `MAX_QUESTION_OPTION_CHARS` | 60 characters | Length of each option |
 | `MAX_QUESTION_ANSWER_CHARS` | 2,000 characters | Length of the user's answer |
 | `MAX_STEP_NOTE_CHARS` | 300 characters | Length of a research step's progress note; longer notes are cut |
+| `MAX_EMPTY_CUT_OFF_REPLIES` | 2 | How often per question the model is asked to try again when it reached the output limit while thinking and wrote nothing; counted separately for each subagent |
 | `MAX_STEP_ARGUMENT_CHARS`, `MAX_STEP_ARGUMENTS` | 8,000 characters, 50 | Combined length of the tool arguments in a research step's record; beyond it only the first 50 arguments are listed, each shortened. The approval card and the tool still get the full arguments |
 | `FILE_CHECK_ITEMS` | 20 | Headings, sheets, or slide titles listed in a file structure check, and outside sites listed for a web page file |
+| `MAX_IMAGE_ZOOMS`, `IMAGE_ZOOM_SIDE` | 6 times, 1,024 pixels | How often one question can magnify an image with `zoom_image`, and the longest side of the result |
 | `MAX_AGENT_INSTRUCTIONS_CHARS` | 4,000 characters | Length of the organization instructions and of each account's personal instructions |
 | `MAX_SUBAGENT_TASKS` | 3 | Tasks per `delegate_research` call, which is also the number of subagents running at once |
 | `MAX_SUBAGENT_TURNS` | 8 | Model calls per subagent before it is asked to report what it has |
@@ -724,7 +728,8 @@ These code constants protect a single backend process and the operator's paid us
 | `MAX_MCP_TOOL_PAGES` (`services/mcp_service.py`), `MAX_MCP_LIST_CHARS`, `MAX_MCP_LIST_SECONDS` | 50 pages, 4,194,304 characters, 300 seconds | Pages read through `nextCursor`, combined length, and total time for each of `tools/list`, `resources/list`, and `prompts/list`; past any of them the listing fails |
 | `MAX_MCP_TOOLS`, `MAX_MCP_TOOL_CHARS`, `MAX_MCP_SERVER_TOOLS_CHARS` | 128 tools, 32,000 characters, 1,048,576 characters | Tools per MCP server, the length of one tool definition, and the combined length of a server's tool definitions; tools beyond them are not stored, and the discovery message gives the number skipped |
 | `MAX_TOOL_SCHEMA_EXPANDED_CHARS`, `MAX_MCP_SERVER_EXPANDED_CHARS` | 1,048,576 characters, 8,388,608 characters | Length of MCP tool parameter definitions once `$ref`s are expanded, for one tool and for one server in total; tools beyond them are skipped as well |
-| `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 characters | Combined length of the tool definitions given to the model from all enabled MCP servers; tools that do not fit are left out with a warning in the log. A single tool whose expanded parameter definition already exceeds this value is skipped at discovery |
+| `MAX_MCP_TOOL_DEFINITIONS_CHARS` | 120,000 characters | Combined length of the tool definitions given to the model from all enabled MCP servers; the model has to search for the tools that do not fit, and a warning is logged. A single tool whose expanded parameter definition already exceeds this value is skipped at discovery |
+| `MAX_MCP_SEARCH_RESULTS`, `MAX_MCP_SEARCH_RESULT_CHARS`, `MAX_MCP_SEARCH_NAMES` | 5 tools, 18,000 characters, 60 names | Tools and combined length returned by each `search_mcp_tools` call, and tool names listed when nothing matches; a definition that is too long is cut to its parameter names |
 | `MAX_MCP_CATALOG_ITEMS` (`services/mcp_service.py`) | 200 items | Only the first 200 resources and the first 200 prompts of each server are kept |
 | `MAX_MCP_URI_CHARS` (`services/mcp_service.py`) | 2,048 characters | Length of a resource's URI; resources with a longer one are skipped |
 | `MAX_MCP_CATALOG_DESCRIPTION_CHARS` (`services/mcp_service.py`) | 500 characters | Length of the descriptions of resources, prompts, and prompt arguments, with the rest cut |
@@ -913,6 +918,18 @@ The template's `RERANK_RELEVANCE_THRESHOLD=0.02` was calibrated on short social 
    {"query": "年資兩年半可以休幾天特休？", "relevant_sources": ["員工手冊.pdf"], "relevant_passages": ["滿 2 年未滿 3 年：10 日"]}
    ```
 
+   **Generating questions**: `scripts/generate_questions.py` takes chunks from each knowledge base document in turn, has the model you name write one Traditional Chinese question per chunk with the passage that answers it, and then checks three things: the passage is in the document word for word, the question makes sense to someone who has not read the document, and the passage really answers it. Questions that fail are dropped. The model also puts the year or version from the file name into the question, which tells old and new editions apart.
+
+   ```bash
+   python scripts/generate_questions.py --output data/generated.jsonl --count 50 \
+     --provider vllm --api-base http://<vLLM host>:8000/v1 --model <model name> \
+     --reasoning-effort low --concurrency 6 --seed 1
+   ```
+
+   - **Content is sent out**: the chosen chunks go to the service at `--api-base`, so use a model you host yourself for internal documents. The output contains document text; keep it out of public repositories (`data/` is already ignored).
+   - **Reading the scores**: on the built-in documents, batches of 60 generated questions reached hit@1 of 0.95 to 0.98, against 0.94 for the 119 questions written by hand, so the gap is small. Every generated question was found within the first 5 results, though, while 4% of the handwritten ones were not. Add short forms, English abbreviations, and very casual wording yourself, and negatives too.
+   - **Check the questions that did not rank first**: when another document holds the same answer, finding that one counts as a miss, which was the case for 6 of 9 such questions in our test. Run the evaluation with `--output`, look in `per_query` for questions whose `first_hit_rank` is not 1, and add the documents that do hold the answer to `relevant_sources`.
+
 2. **Compare thresholds**: run the command below in `backend/`. The evaluation runs read-only on a copy of the index and can run alongside the backend; it refuses to run when the index disagrees with the database or the tokenizer signature differs, so start the backend once to reconcile first.
 
    ```bash
@@ -944,7 +961,7 @@ python scripts/evaluate_answers.py --corpus eval/corpus --golden eval/answer_gol
   --judge-model <model name> --judge-reasoning-effort low --output answers.json
 ```
 
-To evaluate web behavior, `.env` or the environment must have `WEB_SEARCH_ENDPOINT` (the SearXNG `/search` URL); use the web question set `eval/answer_web_golden.jsonl`, and pass `--allow-web true`; to have the model search the knowledge base first and go to the web only when nothing is found, set `--block-web-after-kb` to `false`. Web question results shift as the search engines change, so compare before and after a change within the same run.
+To evaluate web behavior, `.env` or the environment must have `WEB_SEARCH_ENDPOINT` (the SearXNG `/search` URL); use the web question set `eval/answer_web_golden.jsonl`, and pass `--allow-web true`; to keep the web available after a knowledge-base search, set `--block-web-after-kb` to `false`. Web question results shift as the search engines change, so compare before and after a change within the same run.
 
 `--only` runs just the questions containing the given text, which is handy for checking a few questions after a change; `--min-pass-rate 0.95` exits with code 1 when the overall pass rate falls short.
 

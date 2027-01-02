@@ -8,6 +8,33 @@ Before upgrading, see the [upgrade guide](docs/upgrading_en.md); when upgrading 
 
 ## [Unreleased]
 
+## [2027.1.0] - 2027-01-03
+
+> [!IMPORTANT]
+> On Linux deployments that turned on skill scripts, check before upgrading that the scripts do not need the network and do not read or write files on the host: after the upgrade such scripts fail, and no setting relaxes this. Deployments without skill scripts are not affected. The backend starts without changes to `.env`. See the [upgrade guide](docs/upgrading_en.md#upgrading-from-2026123-to-202710) for the steps.
+
+### Added
+
+- **The model can magnify attached images**: when small print or chart values are unreadable, the research assistant can magnify a region, up to 6 times per question. Tested on a table with tiny print: without it, Haiku 5.5 could not read any of three values, and with it all three were right; Sonnet 5.6 was right both ways.
+- **MCP tools that do not fit are usable too**: when tool definitions exceed 120,000 characters in total, the research assistant can search the unlisted tools and call them, with the same approval rules. Before, those tools could not be used at all.
+- **Example skill for web pages**: `examples/skills/web-page` comes with report, prototype, and explainer templates in Traditional Chinese; an admin uploads it under "AI tools". When the model does not load it by itself, start the question with `/web-page`.
+- **Retrieval questions written from your own documents**: `scripts/generate_questions.py` has the model you name write questions from the knowledge base and drops those whose passage does not match, that are unclear, or that the passage does not answer. See [calibrating the relevance threshold](docs/configuration_en.md#calibrating-the-relevance-threshold).
+
+### Changed
+
+- **Skill scripts can no longer use the network or read the backend's files**: on Linux they can read only system programs and libraries and write only to their own temporary directory. Scripts that connect elsewhere or read files on the host will fail; use custom API tools or MCP instead. Scripts are off by default, so deployments that never turned them on are not affected. See [tool output trust boundary](docs/security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
+- **Personal data no longer leaves in search queries**: a search is not sent when its query contains a Taiwanese ID number, phone number, email address, or credit card number that the user did not type. Names and addresses are not caught; see [web restrictions](docs/security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
+- **Four more system calls are refused for document parsing and skill scripts**: on Linux they cannot debug other processes, read or write their memory, or request kernel keys.
+- **The assistant no longer always searches the knowledge base first**: it picks where to look by question. The organization's rules, practices, and internal data go to the knowledge base; public information such as outside companies, products, technical terms, and news goes straight to the web; when it is unclear, both are searched. This applies to research mode, agent mode, and subagents. The evaluation has not been rerun with a real model yet.
+- **The web stays available after a knowledge-base search by default**: `BLOCK_WEB_TOOLS_AFTER_KB` in `.env.example` is now `false`. Existing `.env` files do not change; set it to `false` yourself if yours says `true`. With the limit off, it is mainly the system prompt that keeps internal content out of search queries, so keep `true` when the knowledge base holds data that must not leave; see [web restrictions](docs/security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
+
+### Fixed
+
+- **Longer agent-mode work on newer Claude models no longer fails partway**: once tool results passed 40,000 characters, models such as Opus 5.6, Sonnet 5.6, and Haiku 5.5 answered `400` and the whole answer failed. The Claude API now clears older tool results; see [agent mode](docs/agent_en.md#agent-mode).
+- **Claude and GPT-6 no longer give up on long files at the output limit**: when a tool call was cut off halfway, or the whole output went to thinking, the research used to end with "no more tool calls are possible" and no file. The model is now asked to create a shorter version first and add the rest in steps.
+- **Research steps show progress notes again on newer Claude models**: Opus 5.5, Sonnet 5.5, Fable 5, and later models put the notes in another kind of block, so they were always blank.
+- **Slide text no longer sits on the left or runs off the page**: text boxes now match the 16:9 width, and the font size shrinks with the amount of text. When it still does not fit at 24 pt, the research assistant shortens or splits the slide before reporting.
+
 ## [2026.12.3] - 2026-12-27
 
 ### Added

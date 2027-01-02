@@ -14,15 +14,19 @@ from app.core.limits import (
     MAX_MCP_TOOL_CHARS,
     MAX_MCP_TOOL_DEFINITIONS_CHARS,
     MAX_MCP_TOOLS,
+    MAX_TOOL_RESULT_CHARS,
 )
 from app.core.security_logging import log_formatter, sanitize_sensitive_data
 from app.core.tool_secrets import ENCRYPTED_PREFIX
 from app.models import McpServer
 from app.models.database import SessionLocal
+from app.rag.agent import ResearchAgent
+from app.rag.research_session import ResearchSession
 from app.rag.tools import ResearchToolRegistry
 from app.services import mcp_service
 from app.services.mcp_service import McpManager, McpRpcError
 from app.services.oauth_client import OAuthError, token_from_response
+from test_agent_guardrails import ScriptedLLM, answer, collect, research, tool_call
 ADMIN_USER = {"user_id": 1, "username": "admin", "email": "admin@example.com", "role": "admin", "is_admin": True}
 SERVER_PREFIX = "change_test"
 URL = "https://mcp.example.com/mcp"
@@ -207,11 +211,11 @@ def test_tools_that_do_not_fit_the_total_are_reported(client, monkeypatch):
     discovery(monkeypatch, found(READ), found(READ), found(READ))
     server = create(client)
     path = f"/api/mcp/servers/{server['id']}/discover"
-    assert "不會提供給模型" not in client.post(path).json()["message"]
+    assert "要由模型搜尋" not in client.post(path).json()["message"]
     add_server("_one", large)
     add_server("_two", large, display_name="第二台")
     message = client.post(path).json()["message"]
-    assert "不會提供給模型" in message and "第二台" in message
+    assert "要由模型搜尋" in message and "第二台" in message
 def test_changing_the_connection_clears_the_catalog(client, monkeypatch):
     discovery(monkeypatch, found(READ))
     server = create(client)
@@ -408,3 +412,69 @@ def test_long_exception_lines_are_shortened_in_the_log():
     lines = log_formatter().format(record).split("\n")
     assert any(line.startswith("    | ValueError: xxx") for line in lines) and lines[-1].startswith("    | RuntimeError: \\u0000")
     assert max(map(len, lines)) < MAX_LOGGED_TRACEBACK_LINE_CHARS + 100
+ROOM_TOOLS = [
+    {"name": "listMeetingRooms", "description": "列出可以預約的會議室", "inputSchema": {"type": "object", "properties": {"date": {"type": "string"}}, "required": ["date"]}},
+    {"name": "create_invoice", "description": "Create an invoice for a customer", "inputSchema": {"type": "object", "properties": {"amount": {"type": "number"}}}},
+]
+def hidden_name(tool):
+    return mcp_service.mcp_function_name(f"{SERVER_PREFIX}_office", tool)
+def test_tools_that_do_not_fit_can_be_searched(servers, monkeypatch):
+    registry = ResearchToolRegistry()
+    add_server("_small", [READ])
+    assert not {"search_mcp_tools", "call_mcp_tool"} & {t["function"]["name"] for t in registry.get_tool_definitions()}
+    [listed] = published(registry).values()
+    monkeypatch.setattr(mcp_service, "MAX_MCP_TOOL_DEFINITIONS_CHARS", len(json.dumps(listed, ensure_ascii=False)))
+    add_server("_office", ROOM_TOOLS)
+    definitions = {t["function"]["name"]: t["function"] for t in registry.get_tool_definitions()}
+    assert listed["function"]["name"] in definitions and hidden_name("create_invoice") not in definitions
+    assert "_office" in definitions["search_mcp_tools"]["description"] and "call_mcp_tool" in definitions
+    for query, expected in (("預約會議室", "listMeetingRooms"), ("meeting room", "listMeetingRooms"), ("invoices", "create_invoice"), ("amount", "create_invoice")):
+        found = registry._search_mcp_tools(query)
+        assert found["tools"][0]["name"] == hidden_name(expected), query
+    assert found["tools"][0]["parameters"]["properties"] == {"amount": {"type": "number"}}
+    nothing = registry._search_mcp_tools("天氣")
+    assert nothing["tools"] == [] and hidden_name("create_invoice") in nothing["available"]
+def test_search_results_fit_in_one_tool_result(servers, monkeypatch):
+    monkeypatch.setattr(mcp_service, "MAX_MCP_TOOL_DEFINITIONS_CHARS", 0)
+    wide = {"type": "object", "properties": {f"field_{i}": {"type": "string", "description": "說明" * 50} for i in range(200)}, "required": ["field_0"]}
+    add_server("_wide", [{"name": "order_wide", "inputSchema": wide}, {"name": "order_small", "description": "<b>訂單</b>" * 50}])
+    found = ResearchToolRegistry._search_mcp_tools("order")
+    assert [tool["name"].rsplit("_", 1)[1] for tool in found["tools"]] == ["wide", "small"]
+    assert found["tools"][0]["parameters"]["required"] == ["field_0"] and "field_9" in found["tools"][0]["parameters"]["properties"]
+    wrapped = ResearchSession([]).tool_message_content("search_mcp_tools", found)
+    assert len(wrapped) < MAX_TOOL_RESULT_CHARS and "<b>" not in wrapped
+async def ask_through_search(monkeypatch, call, **kwargs):
+    executed = []
+    async def execute(server, name, arguments):
+        executed.append((server["name"], name, arguments))
+        return {"rooms": ["A101"]}
+    monkeypatch.setattr(McpManager, "execute_mcp_tool", execute)
+    monkeypatch.setattr(mcp_service, "MAX_MCP_TOOL_DEFINITIONS_CHARS", 0)
+    llm = ScriptedLLM([tool_call("search_mcp_tools", {"query": "會議室"}, "c1"), tool_call("call_mcp_tool", call, "c2"), answer("有 A101")]).install(monkeypatch)
+    events = await collect(research(ResearchAgent(tool_registry=ResearchToolRegistry()), "明天有哪些會議室", **kwargs))
+    return executed, [e["data"] for e in events if e["event"] == "step_end"], llm.chat_messages[-1]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{"date": "2027-01-03"}, '{"date": "2027-01-03"}'])
+async def test_a_found_tool_runs_under_its_own_name(servers, monkeypatch, arguments):
+    add_server("_office", ROOM_TOOLS, requires_approval=False)
+    executed, steps, messages = await ask_through_search(monkeypatch, {"name": hidden_name("listMeetingRooms"), "arguments": arguments})
+    assert executed == [(f"{SERVER_PREFIX}_office", "listMeetingRooms", {"date": "2027-01-03"})]
+    assert [step["tool"] for step in steps] == ["search_mcp_tools", hidden_name("listMeetingRooms")]
+    assert [m["name"] for m in messages if m["role"] == "tool"] == ["search_mcp_tools", "call_mcp_tool"]
+@pytest.mark.asyncio
+async def test_a_found_tool_still_needs_approval(servers, monkeypatch):
+    add_server("_office", ROOM_TOOLS)
+    executed, steps, _ = await ask_through_search(monkeypatch, {"name": hidden_name("listMeetingRooms"), "arguments": {}})
+    assert executed == [] and steps[1]["status"] == "error" and "核准" in steps[1]["output_preview"]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["web_search", "run_skill_script", "delete_conversation_file", "", None, ["mcp_x"]])
+async def test_only_mcp_tools_can_be_called_by_name(servers, monkeypatch, name):
+    add_server("_office", ROOM_TOOLS, requires_approval=False)
+    executed, steps, _ = await ask_through_search(monkeypatch, {"name": name, "arguments": {"query": "x"}})
+    assert executed == [] and steps[1]["tool"] == "call_mcp_tool" and steps[1]["status"] == "error"
+def test_searching_tools_does_not_count_as_reading_internal_data():
+    session = ResearchSession([])
+    session.record_tool_output("search_mcp_tools", {"tools": [], "message": "沒有"})
+    assert session.internal_data_read is False
+    session.record_tool_output("mcp_office_list", {"rooms": []})
+    assert session.internal_data_read is True

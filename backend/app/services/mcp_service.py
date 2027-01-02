@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 import httpx
 from app import __version__, prompts
 from app.core.error_response import format_client_error, log_and_get_error_id
@@ -105,9 +105,13 @@ def published_mcp_tools(servers: Iterable[Any]) -> Dict[str, Tuple[Any, Dict[str
         distinct.update(clashing)
         names.update({key: _distinct_function_name(names[key], *key) for key in clashing})
     return {name: tools[key] for key, name in names.items() if uses[name] == 1}
-def mcp_tool_definitions(servers: Iterable[Any]) -> Tuple[List[Dict[str, Any]], List[Tuple[Any, str]]]:
+class OmittedMcpTool(NamedTuple):
+    server: Any
+    function_name: str
+    tool: Dict[str, Any]
+def mcp_tool_definitions(servers: Iterable[Any]) -> Tuple[List[Dict[str, Any]], List[OmittedMcpTool]]:
     definitions: List[Dict[str, Any]] = []
-    omitted: List[Tuple[Any, str]] = []
+    omitted: List[OmittedMcpTool] = []
     total = 0
     for function_name, (server, tool) in published_mcp_tools(servers).items():
         if not server.is_enabled:
@@ -117,14 +121,14 @@ def mcp_tool_definitions(servers: Iterable[Any]) -> Tuple[List[Dict[str, Any]], 
             continue
         size = len(json.dumps(definition, ensure_ascii=False))
         if total + size > MAX_MCP_TOOL_DEFINITIONS_CHARS:
-            omitted.append((server, tool["name"]))
+            omitted.append(OmittedMcpTool(server, function_name, tool))
             continue
         total += size
         definitions.append(definition)
     if omitted:
-        shown = "、".join(f"{server.name}/{name}" for server, name in omitted[:LOGGED_SKIPPED_TOOLS])
+        shown = "、".join(f"{item.server.name}/{item.tool['name']}" for item in omitted[:LOGGED_SKIPPED_TOOLS])
         logger.warning(
-            "MCP 工具定義合計超過 %d 字，有 %d 項未提供給模型（只列前 %d 項）：%s", MAX_MCP_TOOL_DEFINITIONS_CHARS, len(omitted), LOGGED_SKIPPED_TOOLS, shown
+            "MCP 工具定義合計超過 %d 字，有 %d 項要由模型搜尋後才能使用（只列前 %d 項）：%s", MAX_MCP_TOOL_DEFINITIONS_CHARS, len(omitted), LOGGED_SKIPPED_TOOLS, shown
         )
     return definitions, omitted
 class McpRpcError(RuntimeError):

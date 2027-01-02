@@ -33,6 +33,7 @@ from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocxTableTexts
 from app.services.file_builders import decode_text, run_file_job, with_checked_file
 from app.services.image_files import IMAGE_CONTENT_TYPES, ImageFileError, is_image, png_bytes, within_side
+from app.services.slide_text import overflows
 from app.services.web_page_check import blocked_in_preview
 HTML_EXTENSIONS = (".html", ".htm")
 LINK_TAG = re.compile(r"<link(?=[\s/>])", re.IGNORECASE)
@@ -283,12 +284,26 @@ def build_preview(filename: str, data: bytes, limits: ExtractionLimits, allow_ht
 def _web_page_check(data: bytes) -> Dict[str, Any]:
     page = _page_text(data)
     return {"characters": len(page), "lines": page.count("\n") + 1, "blocked": blocked_in_preview(page)}
+def _slides_structure(path: str) -> Dict[str, Any]:
+    slides = list(Presentation(path).slides)
+    titles = [slide.shapes.title for slide in slides[:FILE_CHECK_ITEMS]]
+    crowded = [number for number, slide in enumerate(slides, start=1) if any(overflows(shape) for shape in slide.placeholders)]
+    return {
+        "slides": len(slides),
+        "titles": [title.text.strip() if title is not None else "" for title in titles],
+        "crowded": crowded[:FILE_CHECK_ITEMS],
+    }
+def _slides_check(data: bytes, limits: ExtractionLimits) -> Dict[str, Any]:
+    return with_checked_file(data, ".pptx", limits, _slides_structure)
 def structure_check(filename: str, data: bytes, limits: ExtractionLimits) -> Dict[str, Any]:
-    if extension_of(filename) in HTML_EXTENSIONS:
-        try:
+    extension = extension_of(filename)
+    try:
+        if extension in HTML_EXTENSIONS:
             return run_file_job(_web_page_check, limits, data)
-        except ConversationFileError as e:
-            return {"problem": str(e)}
+        if extension == ".pptx":
+            return run_file_job(_slides_check, limits, data, limits)
+    except ConversationFileError as e:
+        return {"problem": str(e)}
     preview = build_preview(filename, data, limits, False)
     kind = preview["type"]
     if kind == "pages":
@@ -306,8 +321,6 @@ def structure_check(filename: str, data: bytes, limits: ExtractionLimits) -> Dic
             {"name": sheet["name"], "rows": len(sheet["rows"]), "columns": max((len(row) for row in sheet["rows"]), default=0), "truncated": sheet["truncated"]}
             for sheet in preview["sheets"][:FILE_CHECK_ITEMS]
         ]}
-    if kind == "slides":
-        return {"slides": len(preview["slides"]), "titles": [slide["title"] for slide in preview["slides"][:FILE_CHECK_ITEMS]]}
     if kind == "unsupported":
         return {"problem": preview["reason"]}
     return {"characters": len(preview["text"]), "lines": preview["text"].count("\n") + 1}

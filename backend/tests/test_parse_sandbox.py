@@ -10,13 +10,14 @@ import time
 import zipfile
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 from PIL import Image
 import pymupdf
 import pytest
 from app.core.config import Settings, settings
 from app.core.landlock import landlock_version
 from app.core.limits import ADMIN_UPLOAD_EXTRACTION_LIMITS, CHAT_ATTACHMENT_EXTRACTION_LIMITS, MIB
-from app.core.seccomp import ALLOW, IO_URING_SETUP, REFUSE, SYSTEMS, X32_CALLS, no_network_program
+from app.core.seccomp import ALLOW, REFUSE, SYSTEMS, X32_CALLS, refusing_program
 from app.core.request_context import begin_request, bind_request_user, end_request
 from app.services import document_processor, file_builders, file_preview, parse_sandbox
 from app.services.conversation_files import ConversationFileError
@@ -168,14 +169,33 @@ def answer(program, number, architecture):
             value = struct.unpack_from("=I", data, operand)[0]
         position += 1 + (0 if code == 0x20 else if_true if (value == operand if code == 0x15 else value >= operand) else if_false)
 @pytest.mark.parametrize("name", SYSTEMS)
-def test_only_calls_that_open_connections_are_refused(name):
-    architecture, socket_call = SYSTEMS[name]["architecture"], SYSTEMS[name]["socket"]
-    program = no_network_program(architecture, socket_call)
-    refused = {number for number in range(600) if answer(program, number, architecture) == REFUSE}
-    assert refused == {socket_call, IO_URING_SETUP}
+def test_only_the_listed_calls_are_refused(name):
+    architecture, calls = SYSTEMS[name]["architecture"], SYSTEMS[name]["refused"]
+    assert set(calls) == {"socket", "io_uring_setup", "ptrace", "process_vm_readv", "process_vm_writev", "request_key"}
+    program = refusing_program(architecture, calls.values())
+    assert {number for number in range(600) if answer(program, number, architecture) == REFUSE} == set(calls.values())
     assert answer(program, 0, architecture) == ALLOW
-    assert answer(program, X32_CALLS + socket_call, architecture) == REFUSE
+    assert answer(program, X32_CALLS + calls["socket"], architecture) == REFUSE
     assert answer(program, 0, 0x40000003) == REFUSE
+@pytest.mark.skipif(sys.platform != "linux", reason="系統呼叫限制只在 Linux 有效")
+def test_linux_refuses_every_listed_call():
+    script = """
+import ctypes, platform
+from app.core.seccomp import SYSTEMS, refuse_network
+libc = ctypes.CDLL(None, use_errno=True)
+def errors():
+    found = {}
+    for name, number in SYSTEMS[platform.machine()]["refused"].items():
+        ctypes.set_errno(0)
+        libc.syscall(number, *(ctypes.c_long(0),) * 6)
+        found[name] = ctypes.get_errno()
+    return found
+before = errors()
+refuse_network()
+print(sorted(name for name, code in errors().items() if code != 13), sorted(name for name, code in before.items() if code == 13))
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parents[1])
+    assert done.stdout.strip() == "[] []", done.stderr
 def test_documents_are_parsed_outside_the_server_process(tmp_path):
     word = file_builders.build_file(".docx", {"content": "# 出差規定\n\n住宿上限 5,500 元"})
     assert DocumentProcessor.extract_document(saved(tmp_path, "a.docx", word), "", ADMIN_UPLOAD_EXTRACTION_LIMITS, None).text == "# 出差規定\n住宿上限 5,500 元"

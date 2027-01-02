@@ -245,6 +245,12 @@ Left open:
 
 ---
 
+## Amendments
+
+- **2027-01-02 | The knowledge base no longer always comes first**: "search the knowledge base first, then the web if nothing is found" in section 1 becomes a choice by question: the organization's rules, practices, and internal data go to the knowledge base, public information goes straight to the web, and both are searched when it is unclear or both may have the answer. The system prompts of research mode, agent mode, and subagents change together with the descriptions of `search_knowledge_base`, the knowledge-base catalog, and `web_search`. The reason is that for public information such as an outside company, the model first spent several searches on the knowledge base and could drift to the organization's own documents. The numbers in section 6 were measured before this change; it has not been rerun with a real model yet.
+
+---
+
 ## References
 
 - The internal survey of 2026-12-02 compared how commercial products, open-source RAG applications, and agent frameworks write their system prompts; the survey draft is not in the repository, and the main sources behind this decision are below.

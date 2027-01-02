@@ -29,7 +29,7 @@ A background task in the backend generates the answer, and this response subscri
 
 **`allow_web`** (the 「上網」 switch beside the chat input box)
 
-- `true`: `web_search` and `web_fetch` are offered; the system prompt asks the model to search the web when the knowledge base has nothing and the question may be about public information.
+- `true`: `web_search` and `web_fetch` are offered; the system prompt sends public information straight to the web, and asks for both the knowledge base and the web when it is unclear where to look.
 - `false`: the two tools are not offered and calls to them are refused; the system prompt tells the model the user turned the web off.
 - With `ENABLE_WEB_SEARCH=false` on the server, neither is offered and no web rule is added.
 
@@ -310,7 +310,7 @@ The tool definitions currently available to the agent (sign-in required), in the
 - Enabled custom API tools (description prefixed with `[自訂 API]`). Tools named like a built-in tool or starting with `mcp_` are not offered; see [Tool names](api-tools_en.md#tool-object).
 - Discovered tools of enabled MCP servers, named `mcp_<server>_<tool>` (description prefixed with `[MCP 工具]`):
   - Names are always lower case, with characters other than letters, digits, and underscores replaced by `_`, at most 64 characters. When two or more tools across all servers (disabled ones included) get the same name, each of them ends with its own 8-character identifier instead.
-  - The tool definitions are limited to 120,000 characters in total, and tools beyond that are not offered.
+  - The tool definitions are limited to 120,000 characters in total. Tools that do not fit are not listed; `search_mcp_tools` and `call_mcp_tool` let the model find and call them instead.
 - When an enabled MCP server has discovered resources or prompts, `read_mcp_resource` (parameters `server`, `uri`) and `get_mcp_prompt` (parameters `server`, `name`, `arguments`), whose descriptions list the available items (see [Server object](mcp_en.md#server-object)).
 - When at least one enabled Agent Skill that the caller can see has its files present, `activate_skill` and `read_skill_resource`, plus `run_skill_script` when one of them has `allow_scripts` turned on (see [Agent Skills](skills_en.md)); otherwise none of them appears.
 

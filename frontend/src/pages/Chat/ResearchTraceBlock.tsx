@@ -31,6 +31,10 @@ const getToolDisplayInfo = (toolName: string): ToolDisplayInfo => {
       return { label: '修改檔案（另存新版本）', icon: 'edit' };
     case 'delete_conversation_file':
       return { label: '刪除對話檔案', icon: 'delete' };
+    case 'zoom_image':
+      return { label: '放大圖片', icon: 'search' };
+    case 'search_mcp_tools':
+      return { label: '搜尋 MCP 工具', icon: 'search' };
     case 'ask_user':
       return { label: '詢問使用者', icon: 'help' };
     case 'delegate_research':

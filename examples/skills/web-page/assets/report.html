@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>倉儲系統換版：第 6 週進度</title>
+<style>
+:root {
+  --ink: #1b2a38;
+  --muted: #55646f;
+  --line: #d5dce1;
+  --wash: #f2f5f7;
+  --accent: #14588c;
+  --late: #a3341c;
+  --risk: #8a5a00;
+  --good: #25693f;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; color: var(--ink); background: #fff; font: 16px/1.7 "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 48px 24px 72px; }
+h1 { max-width: 22em; margin: 0 0 12px; font-size: 34px; line-height: 1.3; text-wrap: balance; }
+h2 { margin: 56px 0 16px; font-size: 20px; line-height: 1.4; }
+p { max-width: 42em; margin: 0 0 12px; }
+.muted, caption, footer { color: var(--muted); font-size: 14px; }
+.figures { display: grid; grid-template-columns: 2fr 1fr 1fr; margin: 36px 0 0; padding: 0; border-block: 2px solid var(--ink); }
+.figures div { padding: 20px 24px 20px 0; }
+.figures div + div { padding-left: 24px; border-left: 1px solid var(--line); }
+dt { color: var(--muted); font-size: 14px; }
+dd { margin: 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.figures .lead dd { color: var(--late); font-size: 34px; line-height: 1.3; }
+.scroll { overflow-x: auto; }
+table { width: 100%; min-width: 620px; border-collapse: collapse; }
+caption { padding-bottom: 8px; text-align: left; }
+th, td { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+thead th { color: var(--muted); font-size: 14px; font-weight: 400; }
+tbody th { font-weight: 700; }
+.bar { position: relative; width: 220px; height: 12px; background: var(--wash); }
+.bar i { position: absolute; inset: 0 auto 0 0; width: var(--done); background: var(--accent); }
+.bar b { position: absolute; top: -4px; bottom: -4px; left: var(--plan); width: 2px; background: var(--ink); }
+.late .bar i { background: var(--late); }
+.state { font-weight: 700; white-space: nowrap; }
+.late .state { color: var(--late); }
+.risk .state { color: var(--risk); }
+.good .state { color: var(--good); }
+.decisions { margin: 0; padding: 0; list-style: none; counter-reset: item; }
+.decisions li { display: grid; grid-template-columns: 2.5em 1fr auto; gap: 0 16px; padding: 16px 0; border-top: 1px solid var(--line); counter-increment: item; }
+.decisions li::before { content: counter(item); color: var(--accent); font-size: 20px; font-weight: 700; }
+.decisions p { margin: 0; }
+.decisions time { color: var(--muted); white-space: nowrap; }
+footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 640px) {
+  main { padding-top: 32px; }
+  h1 { font-size: 27px; }
+  .figures { grid-template-columns: 1fr 1fr; }
+  .figures .lead dd { font-size: 27px; }
+  .figures .lead { grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
+  .figures .lead + div { padding-left: 0; border-left: 0; }
+  .decisions li { grid-template-columns: 2em 1fr; }
+  .decisions time { grid-column: 2; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>資料轉換落後兩週，上線要延到 3 月 15 日</h1>
+    <p>舊系統的料號格式不一致，清理時間比預估長。要趕上原定的 3 月 1 日，這週必須決定是否加派人手。</p>
+    <p class="muted">倉儲系統換版，第 6 週（2 月 8 日至 2 月 12 日）。本頁為示範資料。</p>
+  </header>
+
+  <dl class="figures">
+    <div class="lead"><dt>預計上線日</dt><dd>3 月 15 日，晚 14 天</dd></div>
+    <div><dt>整體完成</dt><dd>62%</dd></div>
+    <div><dt>預算使用</dt><dd>58%</dd></div>
+  </dl>
+
+  <h2>各項工作</h2>
+  <div class="scroll">
+    <table>
+      <caption>長條是實際進度，直線是這週應該到的位置。</caption>
+      <thead><tr><th scope="col">項目</th><th scope="col">負責人</th><th scope="col">進度</th><th scope="col">完成</th><th scope="col">狀態</th></tr></thead>
+      <tbody>
+        <tr class="late"><th scope="row">資料轉換</th><td>林怡君</td><td><div class="bar" style="--done:40%;--plan:70%"><i></i><b></b></div></td><td>40%</td><td class="state">落後 2 週</td></tr>
+        <tr class="good"><th scope="row">條碼機設定</th><td>陳柏翰</td><td><div class="bar" style="--done:90%;--plan:85%"><i></i><b></b></div></td><td>90%</td><td class="state">照計畫</td></tr>
+        <tr class="good"><th scope="row">教育訓練</th><td>王雅婷</td><td><div class="bar" style="--done:55%;--plan:50%"><i></i><b></b></div></td><td>55%</td><td class="state">照計畫</td></tr>
+        <tr class="risk"><th scope="row">報表改寫</th><td>張家豪</td><td><div class="bar" style="--done:62%;--plan:65%"><i></i><b></b></div></td><td>62%</td><td class="state">要注意</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>這週要決定的事</h2>
+  <ol class="decisions">
+    <li><div><strong>加派一位工程師清理料號</strong><p>可以追回約 8 個工作天，費用約 12 萬元。</p></div><time datetime="2027-02-12">2 月 12 日前</time></li>
+    <li><div><strong>停用三年沒有異動的料號</strong><p>要轉換的資料減少三成，需要採購部門確認。</p></div><time datetime="2027-02-15">2 月 15 日前</time></li>
+  </ol>
+
+  <footer>資料來源：專案週報、工時系統（2 月 12 日匯出）。</footer>
+</main>
+</body>
+</html>

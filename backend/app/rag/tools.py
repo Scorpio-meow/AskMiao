@@ -38,8 +38,11 @@ from app.core.limits import (
 from app.core.security_logging import log_fields
 from app.core.tool_names import (
     BUILTIN_TOOL_NAMES,
+    IMAGE_ZOOM_TOOL_NAME,
     KNOWLEDGE_TOOL_NAMES,
+    MCP_CALL_TOOL_NAME,
     MCP_CATALOG_TOOL_NAMES,
+    MCP_SEARCH_TOOL_NAME,
     MCP_TOOL_PREFIX,
     SKILL_SCRIPT_TOOL_NAME,
     SKILL_TOOL_NAMES,
@@ -79,7 +82,7 @@ def _tool_kind(name: str) -> str:
         return "skill_script"
     if name in FILE_TOOL_NAMES:
         return "file"
-    if name in MCP_CATALOG_TOOL_NAMES or name.startswith(MCP_TOOL_PREFIX):
+    if name in (*MCP_CATALOG_TOOL_NAMES, MCP_SEARCH_TOOL_NAME, MCP_CALL_TOOL_NAME) or name.startswith(MCP_TOOL_PREFIX):
         return "mcp"
     return "api"
 def _elapsed_ms(started: float) -> int:
@@ -607,6 +610,7 @@ class ResearchToolRegistry:
             from app.models import CustomApiTool, McpServer
             from app.services.external_tool_definitions import external_tool_definition
             from app.services.mcp_service import mcp_tool_definitions
+            from app.services.mcp_tool_search import search_tool_definitions
             from app.services.openapi_parser import fit_tool_name
             db = SessionLocal()
             custom_tools = db.query(CustomApiTool).filter(CustomApiTool.is_enabled == True).order_by(CustomApiTool.id).all()
@@ -626,7 +630,10 @@ class ResearchToolRegistry:
                 base_tools.append(external_tool_definition(fit_tool_name(ct.name), prompts.CUSTOM_API_TOOL, about, p_schema))
             all_servers = db.query(McpServer).order_by(McpServer.id).all()
             mcp_servers = [ms for ms in all_servers if ms.is_enabled]
-            base_tools.extend(mcp_tool_definitions(all_servers)[0])
+            mcp_tools, omitted = mcp_tool_definitions(all_servers)
+            base_tools.extend(mcp_tools)
+            if omitted:
+                base_tools.extend(search_tool_definitions(omitted))
             base_tools.extend(self._mcp_catalog_tool_definitions(mcp_servers))
             db.close()
         except Exception as e:
@@ -817,6 +824,15 @@ class ResearchToolRegistry:
         server, tool = published_mcp_tools(db.query(McpServer).order_by(McpServer.id).all()).get(name, (None, None))
         return (server, tool["name"]) if server is not None and server.is_enabled else (None, None)
     @staticmethod
+    def _search_mcp_tools(query: str) -> Dict[str, Any]:
+        from app.models.database import SessionLocal
+        from app.models import McpServer
+        from app.services.mcp_service import mcp_tool_definitions
+        from app.services.mcp_tool_search import search_omitted_tools
+        with SessionLocal() as db:
+            _, omitted = mcp_tool_definitions(db.query(McpServer).order_by(McpServer.id).all())
+            return search_omitted_tools(query, omitted)
+    @staticmethod
     def _find_custom_api_tool(db, name: str):
         from app.models import CustomApiTool
         from app.services.openapi_parser import fit_tool_name
@@ -831,7 +847,7 @@ class ResearchToolRegistry:
         user_id: Optional[int] = None,
         conversation_id: Optional[int] = None,
     ) -> Optional[Dict[str, str]]:
-        if name in BUILTIN_TOOL_NAMES:
+        if name in (*BUILTIN_TOOL_NAMES, IMAGE_ZOOM_TOOL_NAME, MCP_SEARCH_TOOL_NAME, MCP_CALL_TOOL_NAME):
             return None
         if name in FILE_TOOL_NAMES:
             return file_tool_approval(name, arguments or {}, user_id, conversation_id)
@@ -930,7 +946,7 @@ class ResearchToolRegistry:
         if argument_error is not None:
             return {"error": argument_error}
         query = arguments.get("query")
-        if name in ("search_knowledge_base", "web_search") and (not isinstance(query, str) or not query.strip()):
+        if name in ("search_knowledge_base", "web_search", MCP_SEARCH_TOOL_NAME) and (not isinstance(query, str) or not query.strip()):
             return {"error": prompts.SEARCH_QUERY_REQUIRED}
         if isinstance(query, str) and len(query) > MAX_SEARCH_QUERY_CHARS:
             query = query.strip()[:MAX_SEARCH_QUERY_CHARS]
@@ -959,6 +975,10 @@ class ResearchToolRegistry:
             return await self.run_skill_script(arguments, user_id)
         elif name in MCP_CATALOG_TOOL_NAMES:
             return await self._execute_mcp_catalog_tool(name, arguments)
+        elif name == MCP_SEARCH_TOOL_NAME:
+            return await asyncio.to_thread(self._search_mcp_tools, query)
+        elif name == MCP_CALL_TOOL_NAME:
+            return {"error": prompts.MCP_CALL_NAME_INVALID}
         elif name.startswith(MCP_TOOL_PREFIX):
             try:
                 from app.models.database import SessionLocal

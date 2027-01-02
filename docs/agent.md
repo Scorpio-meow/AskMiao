@@ -34,9 +34,11 @@ flowchart TB
 | `web_fetch` | 讀取一個網頁並轉成純文字，有 `query` 時只回傳最相關的段落，細節見下方 |
 | 自訂 API 工具 | 依工具設定組裝 HTTP 請求，見 [外部工具與 MCP](#外部工具與-mcp)；`requires_approval` 為 `true` 時先經使用者核准 |
 | `mcp_<伺服器>_<工具>` | 透過 `tools/call` 呼叫 MCP 伺服器；伺服器的 `requires_approval` 為 `true` 時先經使用者核准 |
+| `search_mcp_tools`、`call_mcp_tool` | 只在 MCP 工具的定義放不下時提供：先用關鍵字搜尋沒有列出的工具，再以名稱呼叫；細節見 [外部工具與 MCP](#外部工具與-mcp) |
 | `activate_skill` | 只在有啟用的 Agent Skills 時提供，工具說明列出技能名稱與描述（最多 8,000 字元）。呼叫後重新讀取 `SKILL.md`，回傳去掉 frontmatter 的內文（包在 `<skill_content>`）與技能內的檔案清單，不讀取那些檔案；同一次提問重複啟用時只回覆已載入 |
 | `read_skill_resource` | 讀取已啟用技能目錄內的單一 UTF-8 文字檔（只接受相對路徑，拒絕 `..` 與符號連結），每次最多 20,000 字元；讀取腳本不會執行它 |
 | `run_skill_script` | 只在使用者看得到、開啟 `allow_scripts` 的技能時提供，在技能目錄的暫存複本中執行腳本；預設需要使用者核准，細節見下方 |
+| `zoom_image` | 只在這次提問附有圖片時提供，放大圖片中的一塊區域；細節見下方 |
 | `read_mcp_resource` | 只在啟用中的 MCP 伺服器有已探索的 resources 時提供；以 `resources/read` 讀取清單中的 uri，不在清單中的直接拒絕；核准依伺服器的 `requires_approval` |
 | `get_mcp_prompt` | 只在啟用中的 MCP 伺服器有已探索的 prompts 時提供；以 `prompts/get` 取得清單中的 prompt；核准依伺服器的 `requires_approval` |
 | `list_conversation_files`、`read_conversation_file`、`create_conversation_file`、`edit_conversation_file`、`delete_conversation_file` | 只在聊天中（有對話 id）提供，列出、讀取、建立、修改（另存新版本）與刪除這個對話的檔案；`delete_conversation_file` 一律需要使用者核准，見 [對話檔案](#對話檔案) |
@@ -75,9 +77,17 @@ flowchart TB
 
 **`run_skill_script`**
 
-- **執行**：以後端的 Python（`-I`）、`bash` 或 `node` 執行，環境變數同 `stdio` MCP。
+- **執行**：以後端的 Python（`-I`）、`bash` 或 `node` 執行，環境變數同 `stdio` MCP，另把 `HOME` 與 `TMPDIR` 指到這次執行的暫存目錄。執行後整個目錄刪除。
+- **隔離**：在 Linux 上只能讀系統程式與函式庫，只能寫自己的暫存目錄，而且不能使用網路。限制不到的情況見 [安全設計](security-design.md#工具輸出信任邊界與聯網限制)。
 - **上限**：最多 60 秒，`stdout`、`stderr` 各最多 20,000 字元，同時最多 2 個。輪到時再確認技能仍然啟用而且允許執行腳本。
 - **核准**：一律需要使用者核准，除非管理員為要執行的技能開啟了 `preapprove_tools`，而且該技能已啟用並在 `allowed-tools` 列出 `run_skill_script`。
+
+**`zoom_image`**
+
+- **用途**：模型只看得到縮小後的整張圖，小字與圖表數值看不清楚時，可以指定第幾張圖與區域（以寬高的百分比表示）放大再看。
+- **做法**：後端從使用者上傳的原圖裁下這塊區域，在解析行程中縮放成最長邊 1,024 像素（`IMAGE_ZOOM_SIDE`）。
+- **送給模型**：多數供應商的工具結果不能放圖片，所以放大後的圖另以一則使用者訊息接在工具結果後面。
+- **限制**：每次提問最多 6 次（`MAX_IMAGE_ZOOMS`）；前幾輪對話的圖片與對話檔案裡的圖片不能放大，子代理也不能使用。
 
 **參數、結果與總量的上限**
 
@@ -87,9 +97,7 @@ flowchart TB
 - **錯誤的參數**：參數不是物件時當成空物件。工具執行時拋出例外（例如 `top_k` 為 `null`）會轉成錯誤代碼交給模型，不會中斷整個回答。
 - **研究過程中的參數**：`step_start`、`step_end` 與 `research_trace` 的參數合計超過 `MAX_STEP_ARGUMENT_CHARS`（8,000）字元時只顯示縮短後的內容；工具與核准卡片拿到的仍是完整參數。
 - **單次回答的總量**：呼叫工具的模型回覆合計最多 `MAX_TOOL_CALL_CHARS_PER_ANSWER`（4,000,000）字元、`MAX_TOOL_CALLS_PER_ANSWER`（1,000）次呼叫，子代理的呼叫也計入；超過時附上 `ANSWER_NOW`，請模型以已取得的資料作答。
-- **被輸出上限截斷的呼叫**：模型的回覆因輸出 token 上限中斷時，最後一個工具呼叫的參數不完整，不會執行，回傳 `TOOL_CALL_CUT_OFF`，請模型先寫精簡的內容，再分次補上；同一則回覆中較早的呼叫照常執行。子代理也做同樣的檢查。例外：
-  - Ollama 只送出完整的呼叫，不受影響。
-  - Claude 與走 Responses API 的模型（`gpt-6*`；Foundry 的 `gpt-*`、`o3`、`o4`，`gpt-oss` 與 `o3-mini` 除外）直接回報錯誤。
+- **被輸出上限截斷的呼叫**：模型的回覆因輸出 token 上限中斷時，最後一個工具呼叫的參數不完整，不會執行，回傳 `TOOL_CALL_CUT_OFF`，請模型先寫精簡的內容，再分次補上；同一則回覆中較早的呼叫照常執行。整次輸出都用在思考、沒有寫出任何內容時，附上 `REPLY_CUT_OFF` 請模型再試，最多 `MAX_EMPTY_CUT_OFF_REPLIES`（2）次。子代理也做同樣的檢查。Ollama 只送出完整的呼叫，不受影響。
 
 工具清單（含知識庫目錄、自訂 API 工具與 MCP 工具）在執行緒中組成。
 
@@ -186,7 +194,7 @@ flowchart TB
 
 - **查證**：`SYSTEM_PROMPT` 依序是身分、「怎麼查」四個步驟，以及與代理模式共用的「根據與查不到時」「引用」「回答」「資料安全」四段。四個步驟是：
   1. 問候、閒聊或只是改寫、翻譯使用者給的文字時直接回答。
-  2. 可能和內部文件有關的問題先查知識庫，附件只是線索。
+  2. 其他問題依內容選擇工具：和組織的規定、做法或內部資料有關時查知識庫，附件只是線索；公開資訊直接上網查，見下方「網路」。
   3. 前幾筆結果已足以回答就直接回答，只有缺少回答需要的事實（日期、金額、條文、名稱）時才再查，不為了次要細節再查。
   4. 每次工具結果後面附剩餘額度，工具被拒絕或額度用完時不重試。
 - **一條規則只寫一處**：
@@ -196,13 +204,13 @@ flowchart TB
 - **現在時間**：最新一則使用者訊息開頭附上 `[現在時間：<日期>（<星期>）<時:分>，時區 UTC<時差>]`，取自後端主機的本地時間（`app/rag/agent.py` 的 `with_current_time()`）。系統提示詞要求相對時間與「現在」以它為準，不要上網查時間。
   - 時間不放在系統提示詞，所以系統提示詞固定不變，不影響供應商的提示快取。
   - 前文中先前的使用者訊息不帶時間。
-- **網路**：伺服器提供聯網工具時，依 `POST /api/chat/send` 的 `allow_web`（輸入框旁的「上網」開關，預設開啟並記在瀏覽器），在「怎麼查」第 2 步（代理模式是「工作方式」第 1 步）底下加一個子項目，和「先查知識庫」寫在一起。系統提示詞以 `{web_rule}` 代入：
-  - 開啟時是 `WEB_ALLOWED`，要求知識庫查不到而問題屬於公開資訊時再上網查，網路也查不到才說查不到。
+- **網路**：伺服器提供聯網工具時，依 `POST /api/chat/send` 的 `allow_web`（輸入框旁的「上網」開關，預設開啟並記在瀏覽器），在「怎麼查」第 2 步（代理模式是「工作方式」第 1 步）底下加一個子項目。系統提示詞以 `{web_rule}` 代入：
+  - 開啟時是 `WEB_ALLOWED`：公開資訊直接上網查，不用先查知識庫；看不出屬於哪一邊，或兩邊都可能有答案時兩邊都查，都查不到才說查不到。
   - 關閉時是 `WEB_TURNED_OFF`，告訴模型需要網路資料時照實說明，並請使用者打開開關再問一次。`web_search` 與 `web_fetch` 不在工具清單中，`ResearchSession` 也會拒絕這兩個工具（子代理一併適用）。
   - 伺服器沒有聯網工具時整個拿掉這一行。
 - **檔案**：使用者要求做成檔案、文件、報表或網站時，建立成對話檔案，回答只簡短說明，不把整份內容或程式碼貼在回答裡。檔案工具的說明另外要求內容完整，不留「以下省略」這類占位文字。
 - **根據與查不到時**：事實只根據工具結果與對話內容。
-  - 使用者問的那一項查不到時，第一句就明說查不到，不臆測。沒查到只代表知識庫沒有寫，不說成組織沒有這項規定。
+  - 使用者問的那一項查不到時，第一句就明說在哪裡查不到（知識庫或網路），不臆測。沒查到只代表知識庫沒有寫，不說成組織沒有這項規定。
   - 可以補充查到的相關規定並標 `[n]`，但要說明它不是使用者問的那一項，也不用一般知識補成組織的規定。
 - **引用**：只能使用本次工具結果中的 citation 編號，句末標註 `[n]`。
   - 多個來源寫成 `[1][2]`，不寫成 `[1-3]`（程式不解析範圍寫法）；清單或表格的每一列各自標。
@@ -265,11 +273,12 @@ flowchart TB
 **清掉較早的工具結果**
 
 - 每次呼叫模型前，所有工具結果合計超過 `AGENT_TOOL_RESULT_BUDGET_CHARS` 時，從最舊的開始換成 `TOOL_RESULT_CLEARED`，最新一筆一律保留。需要時模型可以再呼叫一次工具。
+- Claude（直接連 Anthropic 或 Foundry）改由 API 清除（context editing，beta）：輸入超過 `CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS` 時，只留最近 `CLAUDE_KEPT_TOOL_USES` 次工具呼叫的結果。新版 Claude 會檢查歷史訊息，AskMiao 自己改掉舊結果會讓請求回 `400`。
 - `activate_skill`、`ask_user` 與 `delegate_research` 的結果不清除（`KEPT_TOOL_RESULTS`）：技能不能在同一次提問重新載入，使用者的回答與子代理摘要也無法用工具重新取得。
 
 **兩種模式共通**
 
-- **進度說明**：模型呼叫工具時附帶的文字，成為該輪第一個研究步驟的 `note`（最多 `MAX_STEP_NOTE_CHARS` 字），顯示在研究過程中，執行中的步驟也以它當標題。
+- **進度說明**：模型呼叫工具時附帶的文字，成為該輪第一個研究步驟的 `note`（最多 `MAX_STEP_NOTE_CHARS` 字），顯示在研究過程中，執行中的步驟也以它當標題。較新的 Claude（`ANTHROPIC_PROGRESS_MODELS`）把這段文字放在 thinking 區塊，以 `thinking.display: "updates"`（beta）取得。
 - **檔案檢查**：建檔與改檔的工具結果附有 `check`，見 [對話檔案](#對話檔案)。
 - **邊生成邊送出**：每一輪呼叫模型時，文字超過 `MAX_STEP_NOTE_CHARS` 字（比步驟說明長，不會是工具呼叫前的一句進度說明）就開始以 `token` 事件送出，較短的答案在這一輪結束時一次送出。內文中的工具結果標記一樣會濾掉。
 - **撤回**：這一輪最後若仍要呼叫工具，或模型呼叫失敗，送出 `answer_reset` 請前端清掉已顯示的文字。
@@ -456,7 +465,7 @@ sequenceDiagram
 | `.csv` | `sheets` 的第一張，以 UTF-8（含 BOM）寫入 | 同上，也可以用 `sheets` 整份重寫 |
 | `.docx` | `content` 的 Markdown 以 markdown-it-py 解析（不接受原始 HTML），對應到 Word 的標題、項目與編號清單、表格、粗體、斜體、引言與程式碼 | `edits` 在段落與表格儲存格中取代文字並保留段落樣式；比對到的文字跨多個文字片段（run）時只合併這幾段，其他片段的粗體、斜體不受影響。也可以 `content` 整份重寫 |
 | `.xlsx` | `sheets`，標題列粗體並凍結 | `cells` 修改儲存格（`value` 為 `null` 時清空），或以 `sheets` 整份重寫 |
-| `.pptx` | `slides`，16:9 的「標題及內容」版面，`notes` 寫入演講者備忘稿 | `edits` 取代文字，或以 `slides` 整份重寫 |
+| `.pptx` | `slides`，16:9 的「標題及內容」版面，`notes` 寫入演講者備忘稿。字級依文字量決定：內文 32、28 或 24 點，標題 44、36 或 32 點 | `edits` 取代文字（字級不變），或以 `slides` 整份重寫 |
 | `.pdf` | `content` 的 Markdown 轉成 HTML 後以 PyMuPDF 的 `Story` 排版成 A4，中日韓文字用 PyMuPDF 內建字型，存檔前只保留用到的字形 | 只能以 `content` 整份重寫 |
 
 **版本**
@@ -475,10 +484,12 @@ sequenceDiagram
 | PDF | 頁數 |
 | Word | 標題（最多 `FILE_CHECK_ITEMS` 個）、段落數與表格數 |
 | Excel、CSV | 每張工作表的列數與欄數 |
-| PowerPoint | 頁數與各頁標題 |
+| PowerPoint | 頁數與各頁標題；有放不下的頁面時另有 `problem` |
 | 其他文字檔（含網頁） | 字數與行數 |
 | 無法解析的檔案 | `problem` |
 | 沒有取得解析名額的檔案 | 檔案照樣儲存，`problem` 寫明沒有檢查內容 |
+
+投影片的文字估計超出文字框時，以 `problem` 列出頁碼，要求模型精簡或拆頁；使用者上傳的簡報原本就有的則保留。估算在 `slide_text.py`，只看檔案中寫明字級、而且不會自動縮放的標題與內文框。
 
 網頁有下列情況時，另以 `problem` 列出並要求模型先修好再回報；使用者上傳的網頁原本就有的，或使用者指定要用的則保留。檢查由 `web_page_check.blocked_in_preview()` 執行，只看標籤、CSS 與腳本，不看註解與內文：
 
@@ -604,7 +615,7 @@ sequenceDiagram
 | Microsoft Foundry | `{API 位址}/openai/v1/responses`（`gpt-`、`o3`、`o4` 開頭，但 `gpt-oss`、`o3-mini` 除外）或 `/openai/v1/chat/completions`（其他模型，例如 `o1`、`gpt-oss`、`o3-mini`）；`claude-` 開頭的部署走 `{API 位址}/anthropic` | 同時帶 `api-key` 與 `Authorization` 標頭；模型名稱即部署名稱 |
 | OpenAI | `{API 位址}/chat/completions`；`gpt-6*` 走 `{API 位址}/responses` | 原生格式 |
 | Google Gemini | `{API 位址}/v1beta/openai/chat/completions` | 使用 OpenAI 相容端點 |
-| Anthropic Claude | 官方 `anthropic` SDK | system 訊息抽出；連續的工具結果併成一則 `tool_result`；工具呼叫回合原樣送回 `response.content`（含 thinking 區塊）；拒答（`refusal`）與工具參數被截斷時回報錯誤；輸出 token 上限見下方 |
+| Anthropic Claude | 官方 `anthropic` SDK | system 訊息抽出；連續的工具結果併成一則 `tool_result`；工具呼叫回合原樣送回 `response.content`（含 thinking 區塊）；拒答（`refusal`）時回報錯誤；輸出 token 上限見下方 |
 | Ollama | `{API 位址}/api/chat` | 圖片轉為 `images` 欄位；工具呼叫參數轉為物件；可設定 `OLLAMA_TEMPERATURE`、`OLLAMA_NUM_PREDICT`、`OLLAMA_NUM_CTX`（套用到所有 Ollama 連線） |
 | vLLM | `{API 位址}/chat/completions` | OpenAI 相容格式；`reasoning_effort` 直接傳送；回應的 `reasoning` 隨工具呼叫回合原樣送回；伺服器沒有開啟工具呼叫時回報明確的錯誤；輸出 token 上限見下方 |
 | Cloudflare Workers AI | `{API 位址}/chat/completions` | OpenAI 相容格式；推理程度 [依模型對應](configuration.md#連接-cloudflare-workers-ai)；輸出 token 上限見下方 |
@@ -694,7 +705,8 @@ flowchart TB
    - 自訂 API 工具以 `name` 註冊（取自 `operationId` 或方法與路徑，只含英數與底線）；MCP 工具為 `mcp_<伺服器>_<工具>`，名稱中的非英數字元換成底線並轉小寫，`execute_tool` 依此前綴路由。
    - 內建工具的名稱與 `mcp_` 開頭的名稱是保留名稱（`app/core/tool_names.py`），從規格或手動表單產生的名稱遇到時加上 `api_` 前綴，匯入時直接指定則回傳 `400`。資料庫中已有保留名稱的工具不提供給模型，並寫入警告日誌。
    - 不同的 MCP 伺服器或工具對應到同一個名稱時，相同的每一個都加上 8 個字元的雜湊尾碼，停用中的伺服器也納入比較。
-   - 啟用中的 MCP 工具定義合計最多 `MAX_MCP_TOOL_DEFINITIONS_CHARS`（120,000）字元。放不下的工具不提供給模型，寫入警告日誌，並在探索的回應訊息中列出各伺服器有幾項。
+   - 啟用中的 MCP 工具定義合計最多 `MAX_MCP_TOOL_DEFINITIONS_CHARS`（120,000）字元。放不下的工具不直接列給模型，寫入警告日誌，並在探索的回應訊息中列出各伺服器有幾項。
+   - **放不下的工具**：另外提供兩個固定的工具。`search_mcp_tools` 以關鍵字比對名稱、說明與參數名稱（`app/services/mcp_tool_search.py`），回傳最多 5 項的完整定義；`call_mcp_tool` 以名稱呼叫找到的工具，核准、日誌與顯示的步驟都和直接呼叫相同。工具清單在一次回答中不變，因為新版 Claude 不接受中途更改。子代理不能使用這兩個工具。
 3. **HTTP 執行器**：依 `param_styles` 序列化參數（`app/services/api_tool_request.py`），注入認證，再依 `body_content_type` 編碼主體。完整規則見 [工具物件](api/api-tools.md#工具物件)，轉址、遮蔽與各狀態碼見 [測試端點](api/api-tools.md#post-apiapi-toolstool_idtest)。設計重點：
    - **只送宣告過的參數**：呼叫端（模型）只能使用 `parameters_schema` 與 `request_body_schema` 宣告的參數與欄位，未宣告的不送出，直接回傳 `400`。`additionalProperties` 為 `true` 的主體不檢查欄位。
    - **管理員的設定不能覆寫**：參數不能改變網址的 scheme、主機與埠號，不能設定認證、`Content-Type`、`Cookie` 等標頭，也不能覆寫工具網址中固定的查詢參數、API Key 的查詢參數與管理員設定的 Cookie。查詢字串一律自行組好，不依賴 httpx 對既有查詢字串的處理。

@@ -347,6 +347,9 @@ def test_every_built_in_tool_has_a_reserved_name(monkeypatch):
     from app.core.config import settings
     from app.core.tool_names import MCP_TOOL_PREFIX, RESERVED_TOOL_NAMES
     from app.rag import agent_mode
+    from app.rag.image_zoom import IMAGE_ZOOM_TOOL
+    from app.services.mcp_service import OmittedMcpTool
+    from app.services.mcp_tool_search import search_tool_definitions
     Base.metadata.create_all(bind=engine)
     skill = SimpleNamespace(name="report", description="d", allow_scripts=True)
     server = SimpleNamespace(name="docs", display_name="Docs", discovered_resources='[{"uri": "file:///a"}]', discovered_prompts='[{"name": "p"}]')
@@ -356,6 +359,8 @@ def test_every_built_in_tool_has_a_reserved_name(monkeypatch):
     definitions = [
         *registry.get_tool_definitions(1, 10),
         *registry._mcp_catalog_tool_definitions([server]),
+        *search_tool_definitions([OmittedMcpTool(server, "mcp_docs_find", {"name": "find"})]),
+        IMAGE_ZOOM_TOOL,
         *(value for value in vars(agent_mode).values() if isinstance(value, dict) and value.get("type") == "function"),
     ]
     with SessionLocal() as db:

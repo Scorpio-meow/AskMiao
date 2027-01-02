@@ -142,6 +142,9 @@ async def _check(user_id: int, filename: str, data: bytes) -> Dict[str, Any]:
     if blocked:
         problems = "".join(prompts.WEB_PAGE_BLOCKED[name].format(items="、".join(items)) for name, items in blocked.items())
         check["problem"] = prompts.WEB_PAGE_PROBLEM.format(problems=problems)
+    crowded = check.pop("crowded", None)
+    if crowded:
+        check["problem"] = prompts.SLIDES_CROWDED.format(slides="、".join(map(str, crowded)))
     return check
 async def _create(user_id: int, conversation_id: int, arguments: Dict[str, Any]) -> Dict[str, Any]:
     filename = arguments.get("filename")

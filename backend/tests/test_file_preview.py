@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import threading
 import time
@@ -7,6 +8,7 @@ import pymupdf
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pptx import Presentation
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.api import chat as chat_api
@@ -250,7 +252,7 @@ def test_created_files_report_their_structure_for_checking():
     assert check("a.xlsx", file_builders.build_file(".xlsx", {"sheets": [{"name": "表", "rows": [["項目", "上限"], ["住宿", 5500], ["膳雜", 80]]}]})) == {
         "sheets": [{"name": "表", "rows": 3, "columns": 2, "truncated": False}]
     }
-    assert check("a.pptx", file_builders.build_file(".pptx", {"slides": [{"title": "重點"}, {"title": "結論"}]})) == {"slides": 2, "titles": ["重點", "結論"]}
+    assert check("a.pptx", file_builders.build_file(".pptx", {"slides": [{"title": "重點"}, {"title": "結論"}]})) == {"slides": 2, "titles": ["重點", "結論"], "crowded": []}
     assert check("a.pdf", file_builders.build_file(".pdf", {"content": MARKDOWN})) == {"pages": 1}
     assert check("a.md", "第一行\n第二行".encode()) == {"characters": 7, "lines": 2}
     assert check("a.docx", b"not a docx")["problem"]
@@ -312,3 +314,43 @@ async def test_waiting_previews_are_limited_per_user_and_hold_no_connection(tmp_
         finish.set()
     assert [json.loads(preview.body)["type"] for preview in await asyncio.gather(*waiting, other)] == ["markdown"] * 9
     engine.dispose()
+def deck(*bullets, title="出差規定"):
+    return file_builders.build_file(".pptx", {"slides": [{"title": title, "bullets": list(lines)} for lines in bullets]})
+def body_sizes(data):
+    return [{run.font.size.pt for paragraph in slide.placeholders[1].text_frame.paragraphs for run in paragraph.runs} for slide in Presentation(io.BytesIO(data)).slides]
+def test_slides_use_the_whole_width_and_shrink_long_text():
+    short, medium, long = ["住宿上限"] * 5, ["住宿上限"] * 8, ["每日膳雜費依出差地區與天數計算，超過上限時先取得主管同意"] * 9
+    data = deck(short, medium, long)
+    presentation = Presentation(io.BytesIO(data))
+    for shape in presentation.slides[0].placeholders:
+        assert abs(shape.left * 2 + shape.width - presentation.slide_width) < 10
+        assert shape.width > presentation.slide_width * 0.85
+    assert body_sizes(data) == [{32}, {28}, {24}]
+    assert file_preview.structure_check("a.pptx", data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == []
+@pytest.mark.parametrize("bullets,title", [
+    (["一行"], "第三季倉儲系統換版進度與下一步需要主管決定的事項以及預算說明"),
+    ([("Daily allowance depends on the region and the number of days travelled " * 3)[:150]] * 4, "Travel"),
+    (["客服回覆時間從 6 小時縮短為 2 小時"] * 9, "重點")
+])
+def test_text_that_fits_in_powerpoint_is_not_reported(bullets, title):
+    assert file_preview.structure_check("a.pptx", deck(bullets, title=title), CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == []
+def test_slides_with_too_much_text_are_reported():
+    wall = ["每日膳雜費依出差地區與天數計算，超過上限時必須先取得主管同意，並在回程後七天內附上收據辦理核銷"] * 8
+    data = deck(["住宿上限"], wall, ["一行"] * 11, ["住宿上限"])
+    assert file_preview.structure_check("a.pptx", data, CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == [2, 3]
+    assert file_preview.structure_check("a.pptx", deck(["一"], title="很長的標題" * 20), CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == [1]
+    edited = file_builders.edit_file("a.pptx", deck(["住宿上限"]), {"edits": [{"find": "住宿上限", "replace": "每日膳雜費依出差地區與天數計算" * 40}]})
+    assert file_preview.structure_check("a.pptx", edited, CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == [1]
+def test_slide_text_without_its_own_size_is_not_judged():
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+    slide.placeholders[1].text_frame.text = "很長的內文" * 300
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    assert file_preview.structure_check("a.pptx", buffer.getvalue(), CHAT_ATTACHMENT_EXTRACTION_LIMITS)["crowded"] == []
+@pytest.mark.asyncio
+async def test_the_model_is_told_which_slides_are_crowded():
+    from app.rag.file_tools import _check
+    check = await _check(1, "a.pptx", deck(["短"], ["一行"] * 15))
+    assert "第 2 頁" in check["problem"] and "crowded" not in check
+    assert "problem" not in await _check(1, "a.pptx", deck(["短"]))

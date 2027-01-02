@@ -194,6 +194,32 @@ def test_anthropic_effort_options_skip_fallback_on_foundry():
     options = llm_client._anthropic_effort_options("low", "claude-opus-5-5", "foundry")
     assert "extra_headers" not in options
     assert "fallbacks" not in options["extra_body"]
+@pytest.mark.parametrize("model, provider, betas", [
+    ("claude-opus-5-6", "anthropic", "server-side-fallback-2026-07-01,thinking-display-updates-2026-08-18,context-management-2025-06-27"),
+    ("claude-opus-5-6", "foundry", "thinking-display-updates-2026-08-18,context-management-2025-06-27"),
+    ("claude-haiku-5-5", "anthropic", "context-management-2025-06-27"),
+])
+def test_claude_clears_old_tool_results_itself_and_reports_progress_where_supported(model, provider, betas):
+    tools = [KB_TOOL, {"type": "function", "function": {"name": "ask_user"}}]
+    options = llm_client._anthropic_options("high", model, provider, tools, ("activate_skill", "ask_user"))
+    assert options["extra_headers"] == {"anthropic-beta": betas}
+    assert options.get("thinking") == ({"type": "adaptive", "display": "updates"} if "display" in betas else None)
+    assert options["extra_body"]["context_management"] == {"edits": [{
+        "type": "clear_tool_uses_20250919",
+        "trigger": {"type": "input_tokens", "value": 100_000},
+        "keep": {"type": "tool_uses", "value": 6},
+        "exclude_tools": ["ask_user"],
+    }]}
+def test_claude_without_tools_or_outside_agent_mode_gets_no_tool_result_clearing():
+    plain = llm_client._anthropic_effort_options("high", "claude-opus-5-6", "anthropic")
+    assert llm_client._anthropic_options("high", "claude-opus-5-6", "anthropic", None, ("ask_user",)) == plain
+    assert "context_management" not in llm_client._anthropic_options("high", "claude-opus-5-6", "anthropic", [KB_TOOL], None)["extra_body"]
+@pytest.mark.parametrize("provider, model, on_server", [
+    ("anthropic", "claude-opus-5-6", True), ("foundry", "claude-opus-5-5", True), ("foundry", "gpt-6-sol", False),
+    ("anthropic", "other-model", False), ("openrouter", "anthropic/claude-sonnet-5.6", False), ("vllm", "claude-like", False),
+])
+def test_only_claude_on_the_anthropic_api_clears_tool_results_on_the_server(provider, model, on_server):
+    assert llm_client.clears_tool_results_on_server(LlmEndpoint(provider, "https://example.com", None, None, False), model) is on_server
 CLAUDE_TOOL_USE_CONTENT = [
     SimpleNamespace(type="thinking", thinking="", signature="sig-1"),
     SimpleNamespace(type="tool_use", id="toolu_1", name="search_knowledge_base", input={"query": "特休"}),
@@ -223,6 +249,69 @@ async def test_agent_tool_round_trip_with_claude_preserves_raw_content(claude, m
     assert all("temperature" not in call for call in fake_messages.chat_calls)
     assert result["answer"] == "特休依年資計算 [1]"
     assert result["sources"] == ["leave.txt"]
+def without_cache_control(value):
+    if isinstance(value, dict):
+        return {key: without_cache_control(item) for key, item in value.items() if key != "cache_control"}
+    if isinstance(value, list):
+        return [without_cache_control(item) for item in value]
+    return value
+def as_blocks(messages):
+    return [
+        {**message, "content": [{"type": "text", "text": message["content"]}] if isinstance(message["content"], str) else message["content"]}
+        for message in without_cache_control(messages)
+    ]
+def searching(number, progress):
+    return SimpleNamespace(stop_reason="tool_use", stop_details=None, content=[
+        SimpleNamespace(type="thinking", thinking="", signature=f"reasoning-{number}"),
+        SimpleNamespace(type="thinking", thinking=progress, signature=f"progress-{number}"),
+        SimpleNamespace(type="tool_use", id=f"toolu_{number}", name="search_knowledge_base", input={"query": f"特休 {number}"}),
+    ])
+def assert_only_appended(calls):
+    for earlier, later in zip(calls, calls[1:]):
+        sent = as_blocks(earlier["messages"])
+        assert as_blocks(later["messages"])[:len(sent)] == sent
+        assert (later["system"], later["tools"]) == (earlier["system"], earlier["tools"])
+@pytest.mark.asyncio
+async def test_agent_mode_never_edits_earlier_messages_sent_to_claude(claude, monkeypatch):
+    monkeypatch.setattr(agent_module, "AGENT_TOOL_RESULT_BUDGET_CHARS", 10)
+    fake_messages = claude(
+        responses=[
+            searching(1, "先查特休辦法"), searching(2, ""), searching(3, "再查加班辦法"),
+            SimpleNamespace(stop_reason="end_turn", stop_details=None, content=[]),
+        ],
+        stream_chunks=["完成"],
+        output_limits={"claude-opus-5-6": 128000},
+    )
+    events = [event async for event in claude_agent(monkeypatch).stream_research(
+        "整理人事規定", endpoint=CLAUDE, model_name="claude-opus-5-6", allow_web=True, mode="agent"
+    )]
+    calls = fake_messages.chat_calls + fake_messages.answer_stream_calls
+    assert len(calls) == 5
+    assert_only_appended(calls)
+    assert all(call["extra_body"]["context_management"]["edits"][0]["exclude_tools"] == ["ask_user", "delegate_research"] for call in calls)
+    assert [event["data"].get("note") for event in events if event["event"] == "step_start"] == ["先查特休辦法", None, "再查加班辦法"]
+    assert events[-1]["data"]["answer"] == "完成"
+@pytest.mark.asyncio
+async def test_subagents_never_edit_earlier_messages_sent_to_claude(claude, monkeypatch):
+    monkeypatch.setattr(agent_module, "AGENT_TOOL_RESULT_BUDGET_CHARS", 10)
+    reply = lambda text: SimpleNamespace(stop_reason="end_turn", stop_details=None, content=[SimpleNamespace(type="text", text=text)])
+    fake_messages = claude(
+        responses=[
+            SimpleNamespace(stop_reason="tool_use", stop_details=None, content=[SimpleNamespace(
+                type="tool_use", id="toolu_d", name="delegate_research", input={"tasks": [{"title": "特休", "instructions": "查特休辦法"}]}
+            )]),
+            searching(1, "先查特休"), searching(2, ""), searching(3, ""), reply("查到特休依年資計算"), reply("完成"),
+        ],
+        output_limits={"claude-opus-5-6": 128000},
+    )
+    events = [event async for event in claude_agent(monkeypatch).stream_research(
+        "整理人事規定", endpoint=CLAUDE, model_name="claude-opus-5-6", allow_web=True, mode="agent"
+    )]
+    subagent_calls = fake_messages.chat_calls[1:5]
+    assert_only_appended(subagent_calls)
+    assert all("exclude_tools" not in call["extra_body"]["context_management"]["edits"][0] for call in subagent_calls)
+    assert "先查特休" in [event["data"].get("note") for event in events if event["event"] == "step_start"]
+    assert events[-1]["data"]["answer"] == "完成"
 @pytest.mark.asyncio
 async def test_claude_streams_final_answer_when_answer_is_empty(claude, monkeypatch):
     fake_messages = claude(
@@ -1074,8 +1163,8 @@ async def test_responses_chat_reads_the_completed_response_from_the_stream(monke
     assert message["tool_calls"] == [{"id": "call_a", "type": "function", "function": {"name": "search_knowledge_base", "arguments": "{\"query\": \"特休\"}"}}]
 @pytest.mark.asyncio
 async def test_responses_chat_explains_an_incomplete_stream(monkeypatch):
-    install_http(monkeypatch, sse([{"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}]))
-    with pytest.raises(RuntimeError, match="max_output_tokens"):
+    install_http(monkeypatch, sse([{"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}}]))
+    with pytest.raises(RuntimeError, match="content_filter"):
         await llm_client.chat_completion([{"role": "user", "content": "hi"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol")
 def responses_upstream(monkeypatch, upstream, events):
     monkeypatch.setattr(llm_client, "_http_client", None)
@@ -1103,12 +1192,29 @@ async def test_responses_chat_keeps_an_answer_cut_at_the_output_limit(monkeypatc
     assert llm_client.hit_output_limit(stats)
     assert upstream["sent"][0].url == "https://api.openai.com/v1/responses"
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output, content, called", [
+    ([], "", False),
+    ([{"type": "reasoning", "id": "rs_1", "summary": []}], "", False),
+    ([output_text("先查知識庫"), CUT_FUNCTION_CALL], "先查知識庫", True),
+    ([{"type": "reasoning", "id": "rs_1", "summary": []}, CUT_FUNCTION_CALL], "", True),
+])
+async def test_responses_chat_returns_a_reply_cut_before_it_was_complete(monkeypatch, upstream, output, content, called):
+    responses_upstream(monkeypatch, upstream, [incomplete_response("max_output_tokens", output)])
+    stats = {}
+    message = await llm_client.chat_completion(
+        [{"role": "user", "content": "hi"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol", tools=[KB_TOOL], on_stats=stats.update
+    )
+    assert llm_client.hit_output_limit(stats) and message["content"] == content and ("tool_calls" in message) == called
+    if called:
+        assert agent_module.cut_off_tool_call(message["tool_calls"], stats, OPENAI_RESPONSES) is message["tool_calls"][-1]
+        assert llm_client._responses_input([message])[-1] == {"type": "function_call", "call_id": "call_a", "name": "search_knowledge_base", "arguments": "{}"}
+@pytest.mark.asyncio
+async def test_a_responses_reply_without_text_is_an_error_when_no_tool_can_follow(monkeypatch, upstream):
+    responses_upstream(monkeypatch, upstream, [incomplete_response("max_output_tokens", [])])
+    with pytest.raises(RuntimeError, match="不完整"):
+        await llm_client.call_llm([{"role": "user", "content": "辨識這一頁"}], endpoint=OPENAI_RESPONSES, model_name="gpt-6.1-sol")
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reason, output", [
-    ("max_output_tokens", []),
-    ("max_output_tokens", [{"type": "reasoning", "id": "rs_1", "summary": []}]),
-    ("max_output_tokens", [output_text("  \n")]),
-    ("max_output_tokens", [output_text("先查知識庫"), CUT_FUNCTION_CALL]),
-    ("max_output_tokens", [CUT_FUNCTION_CALL]),
     ("content_filter", [output_text("特休依年資")]),
     ("max_messages", [output_text("特休依年資")]),
     (None, [output_text("特休依年資")]),
@@ -1444,12 +1550,21 @@ async def test_claude_replies_are_put_together_like_the_sdk_does(monkeypatch):
     assert stats == llm_client._anthropic_stats(expected, "m") == {"input_tokens": 7, "output_tokens": 9, "cache_read_tokens": 3, "stop_reason": "tool_use", "served_model": "served"}
     assert message["_anthropic_content"] == [vars(block) for block in FULL_CLAUDE_REPLY.content]
     assert shown == ["特休依年資計算"]
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stop_reason, error", [("max_tokens", "調高 API 連線"), ("tool_use", "不是完整的 JSON")])
-async def test_claude_tool_input_that_was_cut_off_is_an_error(monkeypatch, stop_reason, error):
+def cut_claude_call(monkeypatch, stop_reason):
     reply = SimpleNamespace(stop_reason=stop_reason, stop_details=None, content=[SimpleNamespace(type="tool_use", id="t", name="search", input={"query": "x"})])
     real_claude(monkeypatch, claude_sse(claude_events(reply)).replace(b'uery\\": \\"x\\"}', b""))
-    with pytest.raises(RuntimeError, match=error):
+@pytest.mark.asyncio
+async def test_claude_tool_input_cut_off_at_the_output_limit_is_returned_empty(monkeypatch):
+    cut_claude_call(monkeypatch, "max_tokens")
+    stats = {}
+    reply = await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m", on_stats=stats.update)
+    assert llm_client.hit_output_limit(stats)
+    assert reply["tool_calls"][0]["function"] == {"name": "search", "arguments": "{}"}
+    assert reply["_anthropic_content"] == [{"type": "tool_use", "id": "t", "name": "search", "input": {}}]
+@pytest.mark.asyncio
+async def test_claude_tool_input_that_is_broken_is_an_error(monkeypatch):
+    cut_claude_call(monkeypatch, "tool_use")
+    with pytest.raises(RuntimeError, match="不是完整的 JSON"):
         await llm_client.chat_completion([{"role": "user", "content": "問"}], endpoint=CLAUDE, model_name="m")
 def claude_deltas(first, count):
     start, block, *_ = claude_events(SimpleNamespace(stop_reason="tool_use", stop_details=None, content=[SimpleNamespace(type="tool_use", id="t", name="n", input={})]))

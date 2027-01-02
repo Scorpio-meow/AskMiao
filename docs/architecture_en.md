@@ -125,8 +125,10 @@ AskMiao/
 │   │   │   ├── tool_secrets.py         # Tool credential encryption and admin API masking
 │   │   │   ├── tool_names.py           # Names of the built-in tools and reserved names custom API tools cannot use
 │   │   │   ├── limits.py               # Resource limit constants
+│   │   │   ├── personal_data.py        # Finds ID, phone, and card numbers and emails in search queries
 │   │   │   ├── landlock.py             # Restricts a process's file and network access with Linux Landlock
-│   │   │   ├── seccomp.py              # Keeps a process from opening sockets, with seccomp
+│   │   │   ├── seccomp.py              # Keeps a process from opening sockets or reaching other processes, with seccomp
+│   │   │   ├── script_sandbox.py       # Restricts files and network, then runs a skill script
 │   │   │   ├── error_response.py       # Client-facing error codes
 │   │   │   ├── security_logging.py     # Two-layer log redaction, control character escapes, and stack trace prefixes
 │   │   │   ├── untrusted_text.py       # Neutralizes hidden characters, forged markers, and role tokens before content reaches the model
@@ -146,6 +148,7 @@ AskMiao/
 │   │   │   ├── tools.py                # Built-in tools plus custom API and MCP tool registration and execution
 │   │   │   ├── file_tools.py           # Conversation file tools: create, read, edit, and delete
 │   │   │   ├── web_pages.py            # Web page reading and relevant passages
+│   │   │   ├── image_zoom.py           # Magnifies images attached by the user
 │   │   │   ├── tool_approval.py        # In-chat approval for tools with side effects
 │   │   │   ├── pipeline.py             # Chunking and the agent streaming pipeline
 │   │   │   ├── types.py                # The chunk type and its search text (file name, section, and content)
@@ -153,6 +156,7 @@ AskMiao/
 │   │   │   ├── tokenizers.py           # jieba tokenizer and tokenizer signature
 │   │   │   ├── evaluator.py            # Retrieval evaluation (hit@k, MRR, negative rejection)
 │   │   │   ├── answer_evaluator.py     # Answer-level evaluation
+│   │   │   ├── question_generator.py   # Writes retrieval questions from knowledge base chunks
 │   │   │   ├── agent_evaluator.py      # Agent mode evaluation: cases, checks, and grading
 │   │   │   ├── indices/                # chunk_store (rag_chunks), vector_store (FAISS), bm25_store
 │   │   │   └── retrievers/hybrid.py    # RRF fusion, exact matches, reranking, relevance threshold
@@ -170,12 +174,14 @@ AskMiao/
 │   │   │   ├── file_builders.py        # Creates and edits Word, Excel, PowerPoint, PDF, and other files
 │   │   │   ├── file_preview.py         # File previews and structure checks
 │   │   │   ├── web_page_check.py       # Finds what the preview blocks in web page files
+│   │   │   ├── slide_text.py           # Font size of slides and whether their text fits
 │   │   │   ├── openapi_*.py, jsonpath.py, arazzo.py  # OpenAPI, Overlay, and Arazzo parsing
 │   │   │   ├── spec_budget.py, linear_regex.py  # Work budget while parsing specs, linear-time regex matching
 │   │   │   ├── api_tool_request.py     # Parameter serialization for custom API tools
 │   │   │   ├── oauth_client.py         # OAuth2 client credentials
 │   │   │   ├── mcp_service.py, mcp_tools.py, mcp_oauth.py  # MCP client, tool conversion, and OAuth
 │   │   │   ├── external_tool_definitions.py  # External tool definitions as the model sees them, with option aliases
+│   │   │   ├── mcp_tool_search.py      # Searches MCP tools that are not listed to the model
 │   │   │   ├── agent_skills.py         # Installing, loading, and running Agent Skills scripts
 │   │   │   ├── mailer.py               # Email: letter texts, the waiting queue, and SMTP delivery
 │   │   │   └── llm_connections.py, system_models.py  # API connections and system models
@@ -214,6 +220,7 @@ AskMiao/
 │   ├── gen-env.sh                      # Generates deploy/.env with random secrets
 │   └── filter_requirements.py          # Drops GPU-only and test-only packages when building the image
 ├── site/                               # GitHub Pages intro site (static)
+├── examples/skills/                    # Example skills, ready to upload
 ├── docs/
 │   ├── api.md, api/                    # API reference and per-path endpoint documents
 │   ├── architecture.md                 # Architecture (this document)
@@ -589,6 +596,7 @@ Run them from `backend/` with `python scripts/<script>`:
 | `create_user.py` | Create an account (including the first admin): `--username` and `--email` are required, `--admin` creates an admin, and the password is entered interactively; see [Create the first admin](../README_en.md#4-create-the-first-admin) |
 | `send_test_email.py` | Sends a test letter to the given address with the current settings and prints whether it worked or why it failed; sends nothing with `EMAIL_ENABLED=false`; see [Sending email](configuration_en.md#sending-email) |
 | `evaluate_retrieval.py` | Evaluate retrieval quality with a golden set and compare relevance thresholds (read-only, safe to run alongside the backend; `--corpus` builds a knowledge base from given files in a temporary environment instead); see [calibrating the relevance threshold](configuration_en.md#calibrating-the-relevance-threshold) |
+| `generate_questions.py` | Write retrieval evaluation questions from the knowledge base documents with a given model (read-only, safe to run alongside the backend; `--corpus` uses given files instead); see [generating questions](configuration_en.md#calibrating-the-relevance-threshold) |
 | `evaluate_answers.py` | Run the full research loop with a given model and grade the final answers (facts, citations, whether the knowledge base was searched, a judge model), repeating each question to measure stability; builds a knowledge base from the `--corpus` files in a temporary environment; see [evaluating the final answers](configuration_en.md#calibrating-the-relevance-threshold) |
 | `evaluate_agent.py` | Run the agent question set with a given model: multi-step tasks with files, subagents, follow-up questions, multi-turn conversations, and long-term instructions, grading task completion and agent behavior (planning, asking, delegating, whether subagent instructions stand on their own); builds a knowledge base and conversations in a temporary environment; see [evaluating agent mode](configuration_en.md#calibrating-the-relevance-threshold) |
 | `reprocess_existing_docs.py` | Runs the same rebuild as Rebuild index, offline: re-extract text, generate summaries for documents without one (existing summaries are kept), re-chunk, and re-index. Stop the backend first |

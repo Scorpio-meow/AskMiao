@@ -29,7 +29,7 @@
 
 **`allow_web`**（聊天頁輸入框旁的「上網」開關）
 
-- `true`：提供 `web_search` 與 `web_fetch`；系統提示詞要求知識庫查不到而問題可能是公開資訊時接著上網查。
+- `true`：提供 `web_search` 與 `web_fetch`；系統提示詞要求公開資訊直接上網查，看不出該查哪裡時知識庫與網路都查。
 - `false`：不提供這兩個工具，呼叫也會被拒絕；系統提示詞告訴模型使用者關閉了上網。
 - 伺服器 `ENABLE_WEB_SEARCH=false` 時兩者都不提供，也不附上網路規則。
 
@@ -310,7 +310,7 @@ data: {"message_id": 108, "conversation_id": 42, "answer": "特休假需先在�
 - 啟用中的自訂 API 工具（說明前綴 `[自訂 API]`）。名稱和內建工具相同或以 `mcp_` 開頭的不提供，見 [工具名稱](api-tools.md#工具物件)。
 - 啟用中 MCP 伺服器的已探索工具，名稱為 `mcp_<伺服器>_<工具>`（說明前綴 `[MCP 工具]`）：
   - 名稱一律小寫，英數字與底線以外的字元換成 `_`，最多 64 字元。所有伺服器（包括停用的）中有兩個以上的工具得到相同的名稱時，各自改以 8 個字元的識別碼結尾。
-  - 工具定義合計最多 120,000 字元，超過的工具不提供。
+  - 工具定義合計最多 120,000 字元。放不下的工具不列出，另有 `search_mcp_tools` 與 `call_mcp_tool` 供模型搜尋與呼叫。
 - 啟用中的 MCP 伺服器有已探索的 resources 或 prompts 時，另有 `read_mcp_resource`（參數 `server`、`uri`）與 `get_mcp_prompt`（參數 `server`、`name`、`arguments`），說明中列出可用的項目（見 [伺服器物件](mcp.md#伺服器物件)）。
 - 呼叫者看得到、啟用且檔案存在的 Agent Skills 時，另有 `activate_skill` 與 `read_skill_resource`；其中有開啟 `allow_scripts` 的技能時再加上 `run_skill_script`（見 [Agent Skills](skills.md)）。沒有時這些工具都不出現。
 

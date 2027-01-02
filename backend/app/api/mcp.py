@@ -211,9 +211,9 @@ async def _omitted_notice(db: Session) -> str:
     _, omitted = await asyncio.to_thread(mcp_tool_definitions, servers)
     if not omitted:
         return ""
-    counts = Counter(server.id for server, _ in omitted)
+    counts = Counter(item.server.id for item in omitted)
     listed = "、".join(f"「{server.display_name}」{counts[server.id]} 項" for server in servers if server.id in counts)
-    return f"；所有伺服器的工具定義合計超過上限，以下工具不會提供給模型：{listed}"
+    return f"；所有伺服器的工具定義合計超過上限，以下工具要由模型搜尋後才會使用：{listed}"
 OAUTH_REQUIRED_MESSAGE = "MCP 伺服器要求 OAuth 授權，請按「OAuth 授權」完成登入後再重新探索"
 OAUTH_SCOPE_MESSAGE = "MCP 伺服器要求額外的 OAuth 權限，請按「OAuth 授權」重新授權後再重新探索"
 def _discovery_error_message(e: Exception, error_id: str) -> str:

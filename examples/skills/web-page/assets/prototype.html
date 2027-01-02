@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>會議室預約原型</title>
+<style>
+:root {
+  --ink: #16302b;
+  --muted: #51665f;
+  --line: #cbd8d3;
+  --wash: #edf3f0;
+  --accent: #0f6b52;
+  --accent-deep: #0a4e3c;
+  --error: #a32b1d;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; color: var(--ink); background: #fff; font: 16px/1.6 "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif; }
+button, input { font: inherit; color: var(--ink); }
+button { min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { color: var(--muted); background: var(--wash); border-color: var(--wash); cursor: not-allowed; }
+:focus-visible { outline: 3px solid #e0a100; outline-offset: 2px; }
+.primary { color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.primary:hover { background: var(--accent-deep); }
+.plain { border-color: transparent; color: var(--accent); }
+.demo { padding: 8px 24px; background: var(--wash); color: var(--muted); font-size: 14px; }
+.app { max-width: 880px; margin: 0 auto; padding: 24px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.bar strong { font-size: 20px; }
+h1 { margin: 32px 0 4px; font-size: 27px; line-height: 1.35; }
+p { margin: 0 0 16px; }
+.muted { color: var(--muted); }
+.room { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; padding: 20px 0; border-bottom: 1px solid var(--line); }
+.room h2 { margin: 0; font-size: 20px; }
+.slots { display: flex; flex-wrap: wrap; gap: 8px; }
+.summary { margin: 24px 0; padding: 20px 24px; background: var(--wash); border-radius: 6px; }
+.summary strong { display: block; font-size: 20px; }
+label { display: block; margin-bottom: 4px; font-weight: 700; }
+input { width: 100%; max-width: 420px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--muted); border-radius: 6px; }
+input[aria-invalid="true"] { border-color: var(--error); }
+.error { min-height: 1.6em; margin: 4px 0 16px; color: var(--error); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.booking { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.booking p { margin: 0; }
+[role="status"] { min-height: 1.6em; margin-top: 24px; color: var(--accent-deep); font-weight: 700; }
+[hidden] { display: none !important; }
+@media (max-width: 600px) { .room { grid-template-columns: 1fr; gap: 8px; } }
+</style>
+</head>
+<body>
+<div class="demo">可以操作的原型，使用示範資料。重新載入後會回到最初的狀態。</div>
+<div class="app">
+  <div class="bar">
+    <strong>會議室預約</strong>
+    <nav aria-label="主選單">
+      <button type="button" class="plain" data-go="rooms">找會議室</button>
+      <button type="button" class="plain" data-go="mine">我的預約（<span id="count">0</span>）</button>
+    </nav>
+  </div>
+  <div role="status" id="status"></div>
+
+  <section id="rooms">
+    <h1>今天下午的空檔</h1>
+    <p class="muted">選一個時段開始預約，每次一小時。</p>
+    <div id="room-list"></div>
+  </section>
+
+  <section id="form" hidden>
+    <h1>填寫預約</h1>
+    <div class="summary"><strong id="chosen-room"></strong><span id="chosen-time"></span></div>
+    <label for="topic">會議主題</label>
+    <input id="topic" type="text" maxlength="40" aria-describedby="topic-error">
+    <p class="error" id="topic-error"></p>
+    <div class="actions">
+      <button type="button" class="primary" id="book">送出預約</button>
+      <button type="button" data-go="rooms">改選時段</button>
+    </div>
+  </section>
+
+  <section id="mine" hidden>
+    <h1>我的預約</h1>
+    <div id="booking-list"></div>
+  </section>
+</div>
+<script>
+const rooms = [
+  { name: "玉山", detail: "8 人，有投影機", slots: { "13:00": true, "14:00": false, "15:00": true, "16:00": true } },
+  { name: "雪山", detail: "4 人，有白板", slots: { "13:00": false, "14:00": true, "15:00": true, "16:00": false } },
+  { name: "合歡", detail: "20 人，可以視訊", slots: { "13:00": false, "14:00": false, "15:00": false, "16:00": true } }
+];
+const bookings = [];
+let chosen = null;
+const find = id => document.getElementById(id);
+const make = (tag, text, attributes = {}) => Object.assign(document.createElement(tag), { textContent: text, ...attributes });
+
+function show(view) {
+  for (const id of ["rooms", "form", "mine"]) find(id).hidden = id !== view;
+  if (view === "rooms") drawRooms();
+  if (view === "mine") drawBookings();
+}
+
+function go(view) {
+  find("status").textContent = "";
+  show(view);
+}
+
+function drawRooms() {
+  find("room-list").replaceChildren(...rooms.map(room => {
+    const row = make("div", "", { className: "room" });
+    const about = make("div", "");
+    about.append(make("h2", room.name), make("span", room.detail, { className: "muted" }));
+    const slots = make("div", "", { className: "slots" });
+    for (const [time, free] of Object.entries(room.slots)) {
+      const button = make("button", free ? time : `${time} 已滿`, { type: "button", disabled: !free });
+      button.setAttribute("aria-label", `${room.name} ${time}${free ? "" : " 已滿"}`);
+      button.addEventListener("click", () => choose(room, time));
+      slots.append(button);
+    }
+    row.append(about, slots);
+    return row;
+  }));
+}
+
+function choose(room, time) {
+  chosen = { room, time };
+  find("chosen-room").textContent = `${room.name}會議室`;
+  find("chosen-time").textContent = `今天 ${time}，一小時`;
+  find("topic").value = "";
+  setError("");
+  go("form");
+  find("topic").focus();
+}
+
+function setError(message) {
+  find("topic-error").textContent = message;
+  find("topic").setAttribute("aria-invalid", String(Boolean(message)));
+}
+
+function book() {
+  const topic = find("topic").value.trim();
+  if (!topic) {
+    setError("請填寫會議主題，其他人才知道這個時段的用途。");
+    find("topic").focus();
+    return;
+  }
+  chosen.room.slots[chosen.time] = false;
+  bookings.push({ ...chosen, topic });
+  find("status").textContent = `已預約${chosen.room.name}會議室，今天 ${chosen.time}。`;
+  show("mine");
+}
+
+function cancel(booking) {
+  booking.room.slots[booking.time] = true;
+  bookings.splice(bookings.indexOf(booking), 1);
+  find("status").textContent = `已取消「${booking.topic}」，時段重新開放。`;
+  drawBookings();
+}
+
+function drawBookings() {
+  find("count").textContent = bookings.length;
+  if (!bookings.length) {
+    find("booking-list").replaceChildren(make("p", "目前沒有預約。到「找會議室」選一個時段就能開始。", { className: "muted" }));
+    return;
+  }
+  find("booking-list").replaceChildren(...bookings.map(booking => {
+    const row = make("div", "", { className: "booking" });
+    const about = make("div", "");
+    about.append(make("strong", booking.topic), make("p", `${booking.room.name}會議室，今天 ${booking.time}`, { className: "muted" }));
+    const button = make("button", "取消預約", { type: "button" });
+    button.addEventListener("click", () => cancel(booking));
+    row.append(about, button);
+    return row;
+  }));
+}
+
+for (const button of document.querySelectorAll("[data-go]")) button.addEventListener("click", () => go(button.dataset.go));
+find("book").addEventListener("click", book);
+find("topic").addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) book(); });
+show("rooms");
+</script>
+</body>
+</html>

@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Hashable, List, Optional, Tuple, Union
 from app.core.config import settings
 from app.core.limits import (
+    CLAUDE_KEPT_TOOL_USES,
+    CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS,
     MAX_CACHED_MODEL_LIMITS,
     MAX_DISCOVERED_MODELS,
     MAX_REPLY_EXTRA_CHARS,
@@ -45,6 +47,7 @@ FOUNDRY_ANTHROPIC_HOST_SUFFIX = ".services.ai.azure.com"
 REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 OPENAI_MODEL_PREFIXES = ("gpt-", "o1", "o3", "o4")
 ANTHROPIC_CONTENT_KEY = "_anthropic_content"
+ANTHROPIC_PROGRESS_KEY = "_anthropic_progress"
 OLLAMA_HEADERS = {
     "Content-Type": "application/json",
     "ngrok-skip-browser-warning": "true"
@@ -168,6 +171,9 @@ ANTHROPIC_MODELS_WITHOUT_EFFORT = "claude-haiku-4-5"
 ANTHROPIC_MODELS_WITH_OPT_IN_THINKING = ("claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6")
 ANTHROPIC_FALLBACK_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+ANTHROPIC_PROGRESS_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
+ANTHROPIC_PROGRESS_BETA = "thinking-display-updates-2026-08-18"
+ANTHROPIC_TOOL_CLEARING_BETA = "context-management-2025-06-27"
 ANTHROPIC_TEXT_DELTAS = {
     "text_delta": ("text", "text"),
     "thinking_delta": ("thinking", "thinking"),
@@ -744,23 +750,12 @@ def _responses_payload(
 def _responses_endpoint(endpoint: LlmEndpoint) -> Tuple[str, Dict[str, str]]:
     url, headers = _openai_endpoint(endpoint)
     return url.rsplit("/chat/completions", 1)[0] + "/responses", headers
-def _responses_cut_at_output_limit(data: Dict[str, Any]) -> bool:
-    output = data.get("output") or []
-    text = "".join(
-        part.get("text") or ""
-        for item in output if item.get("type") == "message"
-        for part in item.get("content") or [] if part.get("type") == "output_text"
-    )
-    return (
-        _responses_incomplete_reason(data) == RESPONSES_OUTPUT_LIMIT_REASON
-        and bool(text.strip())
-        and not any(item.get("type") == "function_call" for item in output)
-    )
 def _responses_message(data: Dict[str, Any]) -> Dict[str, Any]:
     status = data.get("status")
     if status == "failed":
         raise RuntimeError(f"openai Responses 失敗: {((data.get('error') or {}).get('message') or '')[:500]}")
-    if status == "incomplete" and not _responses_cut_at_output_limit(data):
+    cut_off = status == "incomplete"
+    if cut_off and _responses_incomplete_reason(data) != RESPONSES_OUTPUT_LIMIT_REASON:
         raise RuntimeError(f"openai Responses 回應不完整（{str(_responses_incomplete_reason(data))[:500]}）")
     output = data.get("output") or []
     _ReplySize().keep("output", output)
@@ -779,7 +774,9 @@ def _responses_message(data: Dict[str, Any]) -> Dict[str, Any]:
                 "type": "function",
                 "function": {"name": item["name"], "arguments": item.get("arguments") or "{}"}
             })
-    message: Dict[str, Any] = {"role": "assistant", "content": "".join(texts), OPENAI_OUTPUT_KEY: output}
+    message: Dict[str, Any] = {"role": "assistant", "content": "".join(texts)}
+    if not cut_off:
+        message[OPENAI_OUTPUT_KEY] = output
     if tool_calls:
         message["tool_calls"] = tool_calls
     return message
@@ -827,7 +824,10 @@ async def _responses_chat(
             raise _responses_interrupted(event)
     if final is None:
         raise RuntimeError(f"{endpoint.provider} Responses 串流在回應完成前就結束")
-    return _responses_message(final), _responses_stats(final)
+    message, stats = _responses_message(final), _responses_stats(final)
+    if not tools and hit_output_limit(stats) and not message["content"].strip():
+        raise RuntimeError(f"openai Responses 回應不完整（{RESPONSES_OUTPUT_LIMIT_REASON}）")
+    return message, stats
 async def _responses_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
@@ -991,6 +991,8 @@ async def _ollama_stream(
             yield LlmStreamStats(_ollama_stats(chunk))
 def _uses_anthropic_api(endpoint: LlmEndpoint, model: str) -> bool:
     return endpoint.provider == "anthropic" or (endpoint.provider == "foundry" and model.startswith("claude-"))
+def clears_tool_results_on_server(endpoint: LlmEndpoint, model: str) -> bool:
+    return _uses_anthropic_api(endpoint, model) and model.startswith("claude-")
 def _send_api_key_header(request):
     authorization = request.headers.get("Authorization", "")
     if authorization.startswith(BEARER_PREFIX) and "X-Api-Key" not in request.headers:
@@ -1138,6 +1140,32 @@ def _anthropic_effort_options(reasoning_effort: Optional[str], model: str, provi
     if extra_body:
         options["extra_body"] = extra_body
     return options
+def _anthropic_options(
+    reasoning_effort: Optional[str],
+    model: str,
+    provider: str,
+    tools: Optional[List[Dict[str, Any]]],
+    kept_tool_results: Optional[Tuple[str, ...]]
+) -> Dict[str, Any]:
+    options = _anthropic_effort_options(reasoning_effort, model, provider)
+    betas = list(options.pop("extra_headers", {}).values())
+    if tools and model in ANTHROPIC_PROGRESS_MODELS:
+        options["thinking"] = {"type": "adaptive", "display": "updates"}
+        betas.append(ANTHROPIC_PROGRESS_BETA)
+    if tools and kept_tool_results is not None:
+        clearing: Dict[str, Any] = {
+            "type": "clear_tool_uses_20250919",
+            "trigger": {"type": "input_tokens", "value": CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS},
+            "keep": {"type": "tool_uses", "value": CLAUDE_KEPT_TOOL_USES},
+        }
+        offered = [tool["function"]["name"] for tool in tools if tool["function"]["name"] in kept_tool_results]
+        if offered:
+            clearing["exclude_tools"] = offered
+        options.setdefault("extra_body", {})["context_management"] = {"edits": [clearing]}
+        betas.append(ANTHROPIC_TOOL_CLEARING_BETA)
+    if betas:
+        options["extra_headers"] = {"anthropic-beta": ",".join(betas)}
+    return options
 def _raise_if_refused(reply: Dict[str, Any]) -> None:
     stop_reason = reply.get("stop_reason")
     if stop_reason == "refusal":
@@ -1150,8 +1178,6 @@ def _anthropic_message(reply: Dict[str, Any]) -> Dict[str, Any]:
     _raise_if_refused(reply)
     blocks = reply["content"]
     tool_uses = [block for block in blocks if block["type"] == "tool_use"]
-    if tool_uses and reply.get("stop_reason") == "max_tokens":
-        raise RuntimeError("Claude 的工具呼叫參數被輸出 token 上限截斷：請調高 API 連線的「輸出 token 上限」（系統模型請調整所指定的共用連線）；已是模型的上限時，請要求分段產生或縮短內容")
     message: Dict[str, Any] = {
         "role": "assistant",
         "content": "".join(block["text"] for block in blocks if block["type"] == "text"),
@@ -1263,14 +1289,15 @@ async def _anthropic_chat(
     tools: Optional[List[Dict[str, Any]]],
     reasoning_effort: Optional[str],
     timeout: float,
-    on_text: Callable[[str], None]
+    on_text: Callable[[str], None],
+    kept_tool_results: Optional[Tuple[str, ...]] = None
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     client = _anthropic_client(endpoint).with_options(timeout=timeout)
     request = {
         "model": model,
         "max_tokens": await _anthropic_max_tokens(endpoint, model),
         **_anthropic_request(messages, tools),
-        **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
+        **_anthropic_options(reasoning_effort, model, endpoint.provider, tools, kept_tool_results)
     }
     reply = _AnthropicReply()
     async with aclosing(_anthropic_events(client, request)) as events:
@@ -1279,20 +1306,26 @@ async def _anthropic_chat(
             if text:
                 on_text(text)
     final_message = reply.message()
-    return _anthropic_message(final_message), _anthropic_stats(final_message, model)
+    message = _anthropic_message(final_message)
+    if tools and model in ANTHROPIC_PROGRESS_MODELS:
+        message[ANTHROPIC_PROGRESS_KEY] = "\n".join(
+            block["thinking"] for block in final_message["content"] if block["type"] == "thinking" and block["thinking"]
+        )
+    return message, _anthropic_stats(final_message, model)
 async def _anthropic_stream(
     endpoint: LlmEndpoint,
     messages: List[Dict[str, Any]],
     model: str,
     tools: Optional[List[Dict[str, Any]]],
-    reasoning_effort: Optional[str]
+    reasoning_effort: Optional[str],
+    kept_tool_results: Optional[Tuple[str, ...]] = None
 ) -> AsyncIterator[Union[str, LlmStreamStats]]:
     client = _anthropic_client(endpoint)
     request = {
         "model": model,
         "max_tokens": await _anthropic_max_tokens(endpoint, model),
         **_anthropic_request(messages, tools),
-        **_anthropic_effort_options(reasoning_effort, model, endpoint.provider)
+        **_anthropic_options(reasoning_effort, model, endpoint.provider, tools, kept_tool_results)
     }
     if tools:
         request["tool_choice"] = {"type": "none"}
@@ -1314,7 +1347,8 @@ async def chat_completion(
     reasoning_effort: Optional[str] = None,
     timeout: Optional[float] = None,
     on_text: Optional[Callable[[str], None]] = None,
-    on_stats: Optional[StatsCallback] = None
+    on_stats: Optional[StatsCallback] = None,
+    kept_tool_results: Optional[Tuple[str, ...]] = None
 ) -> Dict[str, Any]:
     messages = _messages_without_role_tokens(messages)
     tools = tool_definitions_as_text(tools)
@@ -1331,7 +1365,9 @@ async def chat_completion(
             on_text(text)
     try:
         if _uses_anthropic_api(endpoint, model_name):
-            message, stats = await _anthropic_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
+            message, stats = await _anthropic_chat(
+                endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive, kept_tool_results
+            )
         elif uses_responses_api(provider, model_name):
             message, stats = await _responses_chat(endpoint, messages, model_name, tools, reasoning_effort, request_timeout, receive)
         elif provider == "ollama":
@@ -1358,14 +1394,15 @@ async def stream_completion(
     model_name: str,
     tools: Optional[List[Dict[str, Any]]] = None,
     reasoning_effort: Optional[str] = None,
-    on_stats: Optional[StatsCallback] = None
+    on_stats: Optional[StatsCallback] = None,
+    kept_tool_results: Optional[Tuple[str, ...]] = None
 ) -> AsyncIterator[str]:
     messages = _messages_without_role_tokens(messages)
     tools = tool_definitions_as_text(tools)
     provider = endpoint.provider
     call_log = _LlmCallLog("stream", endpoint, model_name, messages, tools, reasoning_effort, settings.LLM_TIMEOUT)
     if _uses_anthropic_api(endpoint, model_name):
-        stream = _anthropic_stream(endpoint, messages, model_name, tools, reasoning_effort)
+        stream = _anthropic_stream(endpoint, messages, model_name, tools, reasoning_effort, kept_tool_results)
     elif uses_responses_api(provider, model_name):
         stream = _responses_stream(endpoint, messages, model_name, tools, reasoning_effort)
     elif provider == "ollama":

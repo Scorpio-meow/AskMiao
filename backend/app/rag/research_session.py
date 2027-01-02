@@ -19,6 +19,8 @@ from app.core.limits import (
     MAX_URL_TRIMMED_FORMS,
     MAX_WEB_URL_CHARS,
 )
+from app.core.personal_data import personal_data
+from app.core.tool_names import MCP_SEARCH_TOOL_NAME
 from app.rag.file_tools import (
     CREATE_FILE_TOOL_NAME,
     DELETE_FILE_TOOL_NAME,
@@ -197,7 +199,9 @@ class ResearchSession:
                 self._url_sources |= extract_url_tokens(text)
                 self._user_numbers |= number_tokens(text, True)
         self._offered_urls: Set[str] = set()
-        self._offer_urls(*typed_texts)
+        self._typed_personal_data: Set[str] = set()
+        for text in typed_texts:
+            self._add_typed_text(text)
         self._used = {"chars": 0, "tool_calls": 0, "linked_fetches": 0}
         self._citation_numbers: Dict[str, int] = {}
         self._citation_details: Dict[int, Dict[str, Any]] = {}
@@ -292,7 +296,9 @@ class ResearchSession:
             return {"error": prompts.KNOWLEDGE_SEARCH_REPEATED}
         self._knowledge_calls.add(key)
         return None
-    def _refuse_web_search(self) -> Optional[Dict[str, Any]]:
+    def _refuse_web_search(self, query: str) -> Optional[Dict[str, Any]]:
+        if personal_data(query[:MAX_SEARCH_QUERY_CHARS]) - self._typed_personal_data:
+            return {"error": prompts.WEB_SEARCH_PERSONAL_DATA}
         if self.web_search_limit is None:
             return None
         if self.web_searches >= self.web_search_limit:
@@ -317,7 +323,7 @@ class ResearchSession:
                 self.must_answer = True
             return {"error": prompts.WEB_BLOCKED_AFTER_INTERNAL_DATA}
         if name == WEB_SEARCH_TOOL_NAME:
-            refused = self._refuse_web_search()
+            refused = self._refuse_web_search(str(arguments.get("query", "")))
             if refused is not None:
                 return refused
         if name == "activate_skill" and arguments.get("name") in self.activated_skills:
@@ -416,12 +422,16 @@ class ResearchSession:
                     "snippet": content[:SNIPPET_LENGTH],
                 }, output.get("title"), content)
             self._add_url_source(content)
-        elif name not in (CREATE_FILE_TOOL_NAME, DELETE_FILE_TOOL_NAME):
+        elif name not in (CREATE_FILE_TOOL_NAME, DELETE_FILE_TOOL_NAME, MCP_SEARCH_TOOL_NAME):
             self.internal_data_read = True
     def add_user_text(self, text: str, typed: bool) -> None:
         if typed:
-            self._offer_urls(text)
+            self._add_typed_text(text)
         self._user_numbers |= number_tokens(text, True)
+    def _add_typed_text(self, text: Optional[str]) -> None:
+        if text:
+            self._offer_urls(text)
+            self._typed_personal_data |= personal_data(text)
     def _add_url_source(self, *texts: Optional[str]) -> None:
         for text in texts:
             if text:

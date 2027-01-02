@@ -18,7 +18,7 @@ from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
 from cryptography.fernet import Fernet
 import psutil
 from app.core.config import Settings, settings
-from app.core.landlock import restrict_this_process
+from app.core.landlock import SYSTEM_READ_PATHS, restrict_this_process
 from app.core.limits import MAX_IDLE_PARSE_WORKER_BYTES, MAX_IDLE_PARSE_WORKERS, MAX_PARSE_ERROR_BYTES, PARSE_WATCH_INTERVAL_SECONDS, ExtractionLimits
 from app.core.request_context import current_request
 from app.core.seccomp import refuse_network
@@ -28,7 +28,6 @@ WORKER_LOCALE_VARS = ("TZ", "LANG", "LC_ALL", "PYTHONUTF8")
 PARSE_STOPPED = "解析這個檔案超過時間或記憶體上限"
 PARSE_RESULT_TOO_LARGE = "解析出的內容超過上限"
 REPLY_LENGTH = struct.Struct("<Q")
-SYSTEM_READ_PATHS = ("/usr", "/lib", "/lib64", "/etc")
 RETURNED_DATA = {
     "ExtractionResult": "app.services.structured_data.models",
     "StructuredRecord": "app.services.structured_data.models",

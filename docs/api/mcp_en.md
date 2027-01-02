@@ -213,7 +213,7 @@ The frontend lists the differences item by item above the server list.
 | `；與上次相比，工具新增 A 項、移除 B 項、修改 C 項` ("compared with last time, A tools added, B removed, C changed") | The content differs from last time; resources and prompts are listed in the same form |
 | `，這台伺服器已恢復為呼叫前需要核准` ("this server needs approval before calls again") | `approval_reset` is `true` |
 | `；下列技能的免核准已關閉，確認後請重新開啟：…` ("pre-approval was turned off for these skills; check them and turn it on again") | A skill's pre-approval was turned off |
-| `；所有伺服器的工具定義合計超過上限，以下工具不會提供給模型：「…」N 項` ("the tool definitions of all servers exceed the total limit; these tools are not offered to the model") | The definitions of enabled MCP tools exceed 120,000 characters in total |
+| `；所有伺服器的工具定義合計超過上限，以下工具要由模型搜尋後才會使用：「…」N 項` ("the tool definitions of all servers exceed the total limit; the model has to search for these tools before using them") | The definitions of enabled MCP tools exceed 120,000 characters in total; see [external tools and MCP](../agent_en.md#external-tools-and-mcp) |
 
 | Status | When |
 |---|---|

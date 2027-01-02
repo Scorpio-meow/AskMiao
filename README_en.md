@@ -10,7 +10,7 @@ It searches your documents and the web, and cites sources you can open and check
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.3-2563eb?style=flat)](CHANGELOG_en.md)
+[![Version](https://img.shields.io/badge/version-2027.1.0-2563eb?style=flat)](CHANGELOG_en.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -20,6 +20,7 @@ It searches your documents and the web, and cites sources you can open and check
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?style=flat&logo=bun&logoColor=white)](https://bun.sh/)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/scorpio-meow/askmiao)](https://m8ven.ai/mcp/scorpio-meow/askmiao?s=readme)
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Scorpio-meow/badge.svg)](https://hub.xerj.org/contributors/Scorpio-meow)
 
 [Website](https://scorpio-meow.github.io/AskMiao/) · [Quick Start](#quick-start) · [Documentation](#documentation) · [Changelog](CHANGELOG_en.md) · [Upgrade Guide](docs/upgrading_en.md)
 
@@ -120,8 +121,9 @@ The [Agent Skills](https://agentskills.io/specification) specification is suppor
 
 - **Upload**: under "AI tools → Upload skill", choose a folder, a `.zip`, or a single `SKILL.md`. A collection such as `~/.agents/skills` installs in one go; invalid or duplicate skills are skipped and listed with the reason.
 - **Loading**: the model first sees only names and descriptions, reads `SKILL.md` after activating a skill, and reads reference files when needed. Start a message with `/skill-name` to choose a skill yourself.
-- **Scripts**: not run by default. After an admin turns them on, each run still needs the asking user's approval, except as noted under [tool call approval](#tool-call-approval). Scripts run as the backend's OS account and are **not sandboxed**, so enable them only for trusted skills; updating a skill's scripts or resource files turns the setting off.
+- **Scripts**: not run by default. After an admin turns them on, each run still needs the asking user's approval, except as noted under [tool call approval](#tool-call-approval). On Linux, scripts cannot use the network or read the backend's settings and data; other systems have no such limits, so enable scripts only for trusted skills. Updating a skill's scripts or resource files turns the setting off.
 - **Who can use it**: everyone, or only chosen accounts.
+- **Example**: [`examples/skills/web-page`](examples/skills/web-page/SKILL.md) teaches the model to build single-file web pages, with report, prototype, and explainer templates (in Traditional Chinese). Upload the folder to use it.
 
 ### Tool call approval
 

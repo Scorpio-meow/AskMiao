@@ -265,6 +265,36 @@ async def test_plans_and_subagent_calls_cut_by_the_output_limit_are_not_run(monk
     assert not replies and executed == []
     assert not any(event["event"] == "plan" and event["data"]["items"] for event in events)
     assert cut[1]["tool_calls"][0]["function"]["arguments"] == "{}"
+async def research_with_empty_replies(monkeypatch, replies, stop_reasons, mode="agent"):
+    agent, _ = make_agent(monkeypatch)
+    llm = ScriptedLLM(replies, stream_text="先這樣").install(monkeypatch)
+    scripted, seen = agent_module.chat_completion, iter(stop_reasons)
+    async def chat(messages, *, on_stats=None, **kwargs):
+        reply = await scripted(messages, **kwargs)
+        on_stats({"stop_reason": next(seen)})
+        return reply
+    monkeypatch.setattr(agent_module, "chat_completion", chat)
+    return llm, (await collect(research(agent, "做網頁", mode=mode, approval_user_id=7)))[-1]["data"]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["agent", "research"])
+async def test_a_reply_that_only_thought_until_the_limit_gets_another_turn(monkeypatch, mode):
+    llm, done = await research_with_empty_replies(monkeypatch, [answer(""), tool_call("search_knowledge_base", {"query": "特休"}), answer("完成")], ["max_tokens", "tool_use", "end_turn"], mode)
+    assert llm.chat_messages[1][-1] == {"role": "user", "content": prompts.REPLY_CUT_OFF}
+    assert done["answer"] == "完成" and llm.stream_messages == []
+@pytest.mark.asyncio
+async def test_empty_replies_do_not_repeat_forever(monkeypatch):
+    llm, done = await research_with_empty_replies(monkeypatch, [answer("")] * 3, ["length"] * 3)
+    assert len(llm.chat_messages) == 3 and done["answer"] == "先這樣"
+    assert llm.stream_messages[0][-1] == {"role": "user", "content": prompts.ANSWER_NOW}
+@pytest.mark.asyncio
+async def test_an_empty_reply_below_the_limit_is_answered_directly(monkeypatch):
+    llm, done = await research_with_empty_replies(monkeypatch, [answer("")], ["end_turn"])
+    assert len(llm.chat_messages) == 1 and done["answer"] == "先這樣"
+@pytest.mark.asyncio
+async def test_a_subagent_that_only_thought_until_the_limit_gets_another_turn(monkeypatch):
+    llm, done = await research_with_empty_replies(monkeypatch, [delegate("國內"), answer(""), answer("查完"), answer("完成")], ["tool_use", "max_tokens", "end_turn", "end_turn"])
+    assert llm.chat_messages[2][-1] == {"role": "user", "content": prompts.REPLY_CUT_OFF}
+    assert "查完" in llm.chat_messages[3][-1]["content"] and done["answer"] == "完成"
 @pytest.mark.parametrize("provider, arguments, sent_back", [
     ("vllm", '{"content": "<p>x', "{}"),
     ("vllm", '{"content": "x"}', '{"content": "x"}'),

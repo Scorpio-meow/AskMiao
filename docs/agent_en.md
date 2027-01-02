@@ -34,9 +34,11 @@ flowchart TB
 | `web_fetch` | Reads one web page and converts it to plain text; with `query`, returns only the most relevant passages; details below |
 | Custom API tools | Build an HTTP request from the tool settings; see [external tools and MCP](#external-tools-and-mcp). When `requires_approval` is `true`, the user approves first |
 | `mcp_<server>_<tool>` | Call the MCP server with `tools/call`. When the server's `requires_approval` is `true`, the user approves first |
+| `search_mcp_tools`, `call_mcp_tool` | Offered only when some MCP tool definitions do not fit: search the unlisted tools by keyword, then call one by name; see [external tools and MCP](#external-tools-and-mcp) |
 | `activate_skill` | Offered only when Agent Skills are enabled. Its description lists each skill's name and description (at most 8,000 characters). A call rereads `SKILL.md` and returns the body without frontmatter (wrapped in `<skill_content>`) plus the list of files in the skill, without reading them; activating the same skill again within one question only replies that it is already loaded |
 | `read_skill_resource` | Reads one UTF-8 text file inside an enabled skill's directory (relative paths only; `..` and symbolic links are rejected), at most 20,000 characters per call; reading a script does not run it |
 | `run_skill_script` | Offered only for skills the user can see that have `allow_scripts` on; runs a script in a temporary copy of the skill directory; needs the user's approval by default; details below |
+| `zoom_image` | Offered only when this question has images attached; magnifies one region of an image; details below |
 | `read_mcp_resource` | Offered only when an enabled MCP server has discovered resources; reads a listed URI with `resources/read`, and URIs not in the list are refused; approval follows the server's `requires_approval` |
 | `get_mcp_prompt` | Offered only when an enabled MCP server has discovered prompts; gets a listed prompt with `prompts/get`; approval follows the server's `requires_approval` |
 | `list_conversation_files`, `read_conversation_file`, `create_conversation_file`, `edit_conversation_file`, `delete_conversation_file` | Offered only in chat (when there is a conversation id); list, read, create, edit (saved as a new version), and delete this conversation's files; `delete_conversation_file` always needs the user's approval; see [Conversation files](#conversation-files) |
@@ -75,9 +77,17 @@ flowchart TB
 
 **`run_skill_script`**
 
-- **Running**: uses the backend's Python (`-I`), `bash`, or `node`, with the same environment variables as `stdio` MCP.
+- **Running**: uses the backend's Python (`-I`), `bash`, or `node`, with the same environment variables as `stdio` MCP, plus `HOME` and `TMPDIR` pointing to this run's temporary directory. The whole directory is deleted afterwards.
+- **Isolation**: on Linux a script can read only system programs and libraries, write only to its own temporary directory, and cannot use the network. For what is not restricted, see [security design](security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
 - **Limits**: at most 60 seconds, at most 20,000 characters each of `stdout` and `stderr`, and at most 2 at once. When its turn comes, it checks again that the skill is still enabled and allows scripts.
 - **Approval**: always needs the user's approval, unless an admin turned on `preapprove_tools` for the skill whose script runs, and that skill is activated and lists `run_skill_script` in `allowed-tools`.
+
+**`zoom_image`**
+
+- **Purpose**: the model sees only a reduced version of the whole image. When small print or chart values are unreadable, it can name an image and a region (in percent of width and height) to see it magnified.
+- **How it works**: the backend crops the region from the image the user uploaded and scales it, in a parsing process, to 1,024 pixels on the longest side (`IMAGE_ZOOM_SIDE`).
+- **Reaching the model**: most providers do not accept images in tool results, so the magnified image follows the tool results in a user message.
+- **Limits**: at most 6 times per question (`MAX_IMAGE_ZOOMS`). Images from earlier turns and images in conversation files cannot be magnified, and subagents cannot use the tool.
 
 **Limits on arguments, results, and totals**
 
@@ -87,9 +97,7 @@ flowchart TB
 - **Bad arguments**: arguments that are not an object are treated as an empty object. A tool that raises (for example on a `null` `top_k`) returns an error code to the model instead of ending the whole answer.
 - **Arguments in the research trace**: when the arguments in `step_start`, `step_end`, and `research_trace` total more than `MAX_STEP_ARGUMENT_CHARS` (8,000) characters, only a shortened form is shown; the tool and the approval card still get the full arguments.
 - **Total per answer**: model replies that call tools may total at most `MAX_TOOL_CALL_CHARS_PER_ANSWER` (4,000,000) characters and `MAX_TOOL_CALLS_PER_ANSWER` (1,000) calls, subagents' calls included; past either, `ANSWER_NOW` is appended and the model answers from what it has.
-- **Calls cut off by the output limit**: when a model reply stops at the output token limit, the arguments of its last tool call are incomplete, so that call does not run and returns `TOOL_CALL_CUT_OFF`, which asks the model to write a shorter version first and add the rest in steps; earlier calls in the same reply run as usual. Subagents make the same check. Exceptions:
-  - Ollama only sends complete calls and is not affected.
-  - Claude and models on the Responses API (`gpt-6*`; `gpt-*`, `o3`, and `o4` on Foundry, except `gpt-oss` and `o3-mini`) report an error instead.
+- **Calls cut off by the output limit**: when a model reply stops at the output token limit, the arguments of its last tool call are incomplete, so that call does not run and returns `TOOL_CALL_CUT_OFF`, which asks the model to write a shorter version first and add the rest in steps; earlier calls in the same reply run as usual. When the whole output went to thinking and nothing was written, `REPLY_CUT_OFF` asks the model to try again, at most `MAX_EMPTY_CUT_OFF_REPLIES` (2) times. Subagents make the same check. Ollama only sends complete calls and is not affected.
 
 The tool list (knowledge-base catalog, custom API tools, and MCP tools) is assembled in a worker thread.
 
@@ -186,7 +194,7 @@ Rewritten on 2026-12-03, after a survey and an evaluation, into shared sections 
 
 - **Verification**: `SYSTEM_PROMPT` holds, in order, the identity, the four steps of 「怎麼查」 (how to search), and four sections shared with agent mode: 「根據與查不到時」 (grounding and no data), 「引用」 (citations), 「回答」 (answers), and 「資料安全」 (data safety). The four steps:
   1. Greetings, small talk, and plain rewording or translation of the user's text are answered directly.
-  2. Questions that may concern internal documents go to the knowledge base first; attachments are only leads.
+  2. For other questions the model picks the tool by content: the organization's rules, practices, and internal data go to the knowledge base, with attachments only as leads; public information goes straight to the web (see "Web" below).
   3. Once the first results are enough, the model answers. It searches again only when a fact the answer needs (a date, amount, clause, or name) is missing, not for minor details.
   4. Each tool result carries the remaining budget; a refused tool or a spent budget is not retried.
 - **Each rule lives in one place**:
@@ -196,13 +204,13 @@ Rewritten on 2026-12-03, after a survey and an evaluation, into shared sections 
 - **Current time**: the latest user message starts with `[現在時間：<date>（<weekday>）<HH:MM>，時區 UTC<offset>]`, taken from the backend host's local time (`with_current_time()` in `app/rag/agent.py`). The system prompt says to rely on it for relative times and "now", not to search the web for the time.
   - The time is not in the system prompt, so the system prompt stays fixed and the provider's prompt cache is not affected.
   - Earlier user messages in the history carry no time.
-- **Web**: when the server offers web tools, a sub-item is added under step 2 of 「怎麼查」 (step 1 of 「工作方式」 in agent mode), next to "search the knowledge base first", according to `allow_web` on `POST /api/chat/send` (the 「上網」 switch beside the input box, on by default and remembered in the browser). The system prompt takes it through `{web_rule}`:
-  - On: `WEB_ALLOWED` asks the model to search the web when the knowledge base has nothing and the question is about public information, and to say nothing was found only when the web has nothing either.
+- **Web**: when the server offers web tools, a sub-item is added under step 2 of 「怎麼查」 (step 1 of 「工作方式」 in agent mode), according to `allow_web` on `POST /api/chat/send` (the 「上網」 switch beside the input box, on by default and remembered in the browser). The system prompt takes it through `{web_rule}`:
+  - On: `WEB_ALLOWED` sends public information straight to the web, without searching the knowledge base first. When it is unclear which side a question belongs to, or both may have the answer, the model searches both, and says nothing was found only when neither has it.
   - Off: `WEB_TURNED_OFF` tells the model to say so when an answer needs web data, and to ask the user to turn the switch on and ask again. `web_search` and `web_fetch` are not in the tool list, and `ResearchSession` refuses them too (subagents included).
   - When the server has no web tools, the line is left out.
 - **Files**: when the user asks for a file, document, report, or website, create it as a conversation file and keep the answer to a short description, without pasting the whole content or code into it. The file tool description also asks for complete content, with no placeholders such as "the rest is omitted".
 - **Grounding and no data**: facts come only from tool results and the conversation.
-  - When the item the user asked about is not found, the first sentence says so, without guessing. Not finding it only means the knowledge base does not say; it is not stated as the organization having no such rule.
+  - When the item the user asked about is not found, the first sentence says so and where it was not found (the knowledge base or the web), without guessing. Not finding it only means the knowledge base does not say; it is not stated as the organization having no such rule.
   - Related rules that were found may be added with their `[n]`, but the answer must say they are not the item asked about, and general knowledge is not presented as the organization's rules.
 - **Citations**: use only citation numbers from this question's tool results, citing as `[n]` at the end of a sentence.
   - Several sources are written `[1][2]`, never `[1-3]` (the code does not parse ranges); each row of a list or table is cited on its own.
@@ -265,11 +273,12 @@ When `mode` in `POST /api/chat/send` is `agent` (「代理」 in the switch belo
 **Clearing older tool results**
 
 - Before every model call, when all tool results together exceed `AGENT_TOOL_RESULT_BUDGET_CHARS`, the oldest are replaced with `TOOL_RESULT_CLEARED`, always keeping the newest. The model can call the tool again when it needs the data.
+- For Claude (directly on Anthropic or on Foundry) the API does the clearing (context editing, beta): once the input exceeds `CLAUDE_TOOL_CLEARING_TRIGGER_TOKENS`, only the results of the latest `CLAUDE_KEPT_TOOL_USES` tool calls stay. Newer Claude models check earlier messages, so if AskMiao replaced old results itself, the request would fail with a `400`.
 - Results of `activate_skill`, `ask_user`, and `delegate_research` are never cleared (`KEPT_TOOL_RESULTS`): a skill cannot be loaded again within the same question, and the user's answers and subagent summaries cannot be fetched again with a tool.
 
 **Common to both modes**
 
-- **Progress notes**: text the model writes alongside its tool calls becomes the `note` of that round's first research step (at most `MAX_STEP_NOTE_CHARS` characters), shown in the research trace and used as the title of a running step.
+- **Progress notes**: text the model writes alongside its tool calls becomes the `note` of that round's first research step (at most `MAX_STEP_NOTE_CHARS` characters), shown in the research trace and used as the title of a running step. Newer Claude models (`ANTHROPIC_PROGRESS_MODELS`) put this text in a thinking block, which is requested with `thinking.display: "updates"` (beta).
 - **File check**: file create and edit results carry a `check`; see [Conversation files](#conversation-files).
 - **Streaming as it is generated**: on each model call, text is sent as `token` events once it passes `MAX_STEP_NOTE_CHARS` characters (longer than a step note, so it cannot be the one-sentence progress note before a tool call); a shorter answer is sent in one piece when the round ends. Tool result markers in the text are filtered out either way.
 - **Withdrawing**: if the round still ends with a tool call, or the model call fails, `answer_reset` tells the frontend to clear the text already shown.
@@ -456,7 +465,7 @@ The research assistant can create, read, edit, and delete files in a conversatio
 | `.csv` | The first sheet of `sheets`, written in UTF-8 (with BOM) | As above, or `sheets` rewrites the whole file |
 | `.docx` | The Markdown in `content` is parsed with markdown-it-py (raw HTML is not accepted) and mapped to Word headings, bulleted and numbered lists, tables, bold, italics, quotes, and code | `edits` replace text in paragraphs and table cells, keeping paragraph styles; when the matched text spans several runs (pieces of text with their own formatting), only those runs are merged, so bold and italics elsewhere stay as they were. `content` can also rewrite the whole file |
 | `.xlsx` | `sheets`, with a bold, frozen header row | `cells` change cells (a `null` `value` clears the cell), or `sheets` rewrites the whole file |
-| `.pptx` | `slides`, in the 16:9 "Title and Content" layout, with `notes` written to the speaker notes | `edits` replace text, or `slides` rewrites the whole file |
+| `.pptx` | `slides`, in the 16:9 "Title and Content" layout, with `notes` written to the speaker notes. The font size follows the amount of text: 32, 28, or 24 pt for the body and 44, 36, or 32 pt for the title | `edits` replace text (the font size stays), or `slides` rewrites the whole file |
 | `.pdf` | The Markdown in `content` is converted to HTML and laid out on A4 with PyMuPDF's `Story`; CJK text uses PyMuPDF's built-in fonts, and only the glyphs used are kept before saving | Only `content` rewriting the whole file |
 
 **Versions**
@@ -475,10 +484,12 @@ Create and edit results carry a `check` built from the preview parser (`file_pre
 | PDF | Page count |
 | Word | Headings (at most `FILE_CHECK_ITEMS`), paragraph count, and table count |
 | Excel, CSV | Row and column counts of each sheet |
-| PowerPoint | Slide count and the title of each slide |
+| PowerPoint | Slide count and the title of each slide, plus `problem` when the text of a slide does not fit |
 | Other text files (web pages included) | Character and line counts |
 | Files that cannot be parsed | `problem` |
 | Files that got no parsing slot | The file is saved all the same, and `problem` says its content was not checked |
+
+When the text of a slide is estimated to run past its text box, `problem` lists the slide numbers and tells the model to shorten or split them; what a deck uploaded by the user already had is left alone. The estimate is in `slide_text.py` and covers only title and body boxes whose font size is written in the file and that do not resize automatically.
 
 In the cases below, a web page also gets a `problem` that lists them and tells the model to fix the page before reporting, except for what a page uploaded by the user already had or what the user asked for. `web_page_check.blocked_in_preview()` runs the check and looks only at tags, CSS, and scripts, not at comments or text:
 
@@ -604,7 +615,7 @@ To preview one, the frontend first gets a token that expires after 5 minutes fro
 | Microsoft Foundry | `{API address}/openai/v1/responses` (names starting with `gpt-`, `o3`, or `o4`, except `gpt-oss` and `o3-mini`) or `/openai/v1/chat/completions` (other models, such as `o1`, `gpt-oss`, and `o3-mini`); deployments starting with `claude-` use `{API address}/anthropic` | Sends both the `api-key` and `Authorization` headers; the model name is the deployment name |
 | OpenAI | `{API address}/chat/completions`; `gpt-6*` uses `{API address}/responses` | Native format |
 | Google Gemini | `{API address}/v1beta/openai/chat/completions` | OpenAI-compatible endpoint |
-| Anthropic Claude | Official `anthropic` SDK | The system message is extracted; consecutive tool results merge into one `tool_result` message; tool-call turns send `response.content` back verbatim (including thinking blocks); refusals (`refusal`) and truncated tool arguments raise errors; for the output token limit, see below |
+| Anthropic Claude | Official `anthropic` SDK | The system message is extracted; consecutive tool results merge into one `tool_result` message; tool-call turns send `response.content` back verbatim (including thinking blocks); refusals (`refusal`) raise errors; for the output token limit, see below |
 | Ollama | `{API address}/api/chat` | Images move to the `images` field; tool-call arguments become objects; `OLLAMA_TEMPERATURE`, `OLLAMA_NUM_PREDICT`, and `OLLAMA_NUM_CTX` are optional and apply to every Ollama connection |
 | vLLM | `{API address}/chat/completions` | OpenAI-compatible format; `reasoning_effort` is passed as is; the `reasoning` of a response goes back unchanged with its tool-call turn; a server without tool calling enabled yields a clear error; for the output token limit, see below |
 | Cloudflare Workers AI | `{API address}/chat/completions` | OpenAI-compatible format; reasoning effort is [mapped per model](configuration_en.md#connecting-cloudflare-workers-ai); for the output token limit, see below |
@@ -694,7 +705,8 @@ flowchart TB
    - Custom API tools register under their `name` (from `operationId` or the method and path, letters, digits, and underscores only); MCP tools are `mcp_<server>_<tool>` with non-alphanumeric characters replaced by underscores and lowercased, and `execute_tool` routes on that prefix.
    - The names of built-in tools and names starting with `mcp_` are reserved (`app/core/tool_names.py`): a name generated from a spec or the manual form gets an `api_` prefix, while an import that asks for one directly gets `400`. A tool already stored under a reserved name is not offered to the model, and a warning is logged.
    - When different MCP servers or tools map to the same name, every one of them gets an 8-character hash suffix, with disabled servers compared as well.
-   - The definitions of enabled MCP tools may total at most `MAX_MCP_TOOL_DEFINITIONS_CHARS` (120,000) characters. Tools that do not fit are not offered to the model and are logged as a warning, and the discovery response message says how many each server has.
+   - The definitions of enabled MCP tools may total at most `MAX_MCP_TOOL_DEFINITIONS_CHARS` (120,000) characters. Tools that do not fit are not listed to the model directly and are logged as a warning, and the discovery response message says how many each server has.
+   - **Tools that do not fit**: two fixed tools cover them. `search_mcp_tools` matches keywords against names, descriptions, and parameter names (`app/services/mcp_tool_search.py`) and returns the full definitions of up to 5 tools; `call_mcp_tool` calls one by name, with the same approval, logging, and displayed step as a direct call. The tool list stays the same within an answer because newer Claude models do not accept changes partway. Subagents cannot use these two tools.
 3. **HTTP executor**: serializes parameters by `param_styles` (`app/services/api_tool_request.py`), injects auth, and encodes the body by `body_content_type`. For the full rules, see [Tool object](api/api-tools_en.md#tool-object); for redirects, redaction, and status codes, see the [test endpoint](api/api-tools_en.md#post-apiapi-toolstool_idtest). Design points:
    - **Only declared parameters are sent**: the caller (the model) may use only the parameters and fields declared in `parameters_schema` and `request_body_schema`; undeclared ones are never sent but answered with `400`. The fields of a body whose `additionalProperties` is `true` are not checked.
    - **Admin settings cannot be overridden**: parameters cannot change the URL's scheme, host, or port, cannot set auth, `Content-Type`, `Cookie`, or similar headers, and cannot override query parameters fixed in the tool URL, the query parameter of an API key, or cookies configured by the admin. The query string is always assembled here rather than relying on how httpx treats an existing one.

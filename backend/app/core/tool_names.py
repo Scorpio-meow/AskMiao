@@ -20,10 +20,16 @@ ASK_USER_TOOL_NAME = "ask_user"
 DELEGATE_TOOL_NAME = "delegate_research"
 MCP_CATALOG_TOOL_NAMES = ("read_mcp_resource", "get_mcp_prompt")
 MCP_TOOL_PREFIX = "mcp_"
+MCP_SEARCH_TOOL_NAME = "search_mcp_tools"
+MCP_CALL_TOOL_NAME = "call_mcp_tool"
+IMAGE_ZOOM_TOOL_NAME = "zoom_image"
 RESERVED_TOOL_NAMES = frozenset((
     *BUILTIN_TOOL_NAMES,
     *FILE_TOOL_NAMES,
     *MCP_CATALOG_TOOL_NAMES,
+    MCP_SEARCH_TOOL_NAME,
+    MCP_CALL_TOOL_NAME,
+    IMAGE_ZOOM_TOOL_NAME,
     SKILL_SCRIPT_TOOL_NAME,
     UPDATE_PLAN_TOOL_NAME,
     ASK_USER_TOOL_NAME,

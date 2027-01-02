@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出差費用怎麼報銷</title>
+<style>
+:root {
+  --ink: #2a1f33;
+  --muted: #64586d;
+  --line: #d9d1df;
+  --wash: #f4f0f7;
+  --accent: #6a2c83;
+  --accent-deep: #4b1c5f;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; color: var(--ink); background: #fff; font: 17px/1.8 "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 56px 24px 80px; }
+h1 { margin: 0 0 12px; font-size: 36px; line-height: 1.3; text-wrap: balance; }
+h2 { margin: 0 0 8px; font-size: 22px; line-height: 1.4; }
+p { max-width: 38em; margin: 0 0 16px; }
+.muted { color: var(--muted); font-size: 14px; }
+:focus-visible { outline: 3px solid #d08a00; outline-offset: 3px; }
+.guide { display: grid; grid-template-columns: 300px 1fr; gap: 24px 56px; margin: 48px 0 64px; }
+.steps { margin: 0; padding: 0; list-style: none; }
+.steps li { position: relative; }
+.steps li + li::before { content: ""; position: absolute; left: 21px; top: -10px; height: 20px; border-left: 2px solid var(--line); }
+.steps button { position: relative; display: grid; grid-template-columns: 44px 1fr; align-items: center; gap: 16px; width: 100%; min-height: 64px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.steps .number { display: grid; place-items: center; width: 44px; height: 44px; border: 2px solid var(--line); border-radius: 50%; background: #fff; font-weight: 700; }
+.steps button:hover .number { border-color: var(--accent); }
+.steps [aria-current="step"] { color: var(--accent-deep); font-weight: 700; }
+.steps [aria-current="step"] .number { color: #fff; background: var(--accent); border-color: var(--accent); }
+.detail { min-height: 300px; padding: 28px 32px; background: var(--wash); }
+.detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 24px; margin: 0 0 24px; }
+.detail dt { color: var(--muted); }
+.detail dd { margin: 0; }
+.next { min-height: 44px; padding: 8px 20px; border: 0; border-radius: 4px; color: #fff; background: var(--accent); font: inherit; font-weight: 700; cursor: pointer; }
+.next:hover { background: var(--accent-deep); }
+.scroll { overflow-x: auto; }
+table { width: 100%; min-width: 480px; border-collapse: collapse; }
+th, td { padding: 12px 24px 12px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+thead th { color: var(--muted); font-size: 14px; font-weight: 400; }
+details { border-bottom: 1px solid var(--line); }
+summary { padding: 14px 0; font-weight: 700; cursor: pointer; }
+section + section { margin-top: 56px; }
+@media (max-width: 760px) {
+  main { padding-top: 32px; }
+  h1 { font-size: 28px; }
+  .guide { grid-template-columns: 1fr; }
+  .detail { padding: 20px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>回來後七天內送出，十個工作天內入帳</h1>
+  <p>報銷分四步。多數退件都是因為少了收據，所以出差時就先拍照留存。</p>
+  <p class="muted">本頁為示範內容，實際金額與期限以公司辦法為準。</p>
+
+  <div class="guide">
+    <ol class="steps" id="steps"></ol>
+    <div class="detail" aria-live="polite">
+      <h2 id="title"></h2>
+      <p id="text"></p>
+      <dl>
+        <dt>誰來做</dt><dd id="who"></dd>
+        <dt>期限</dt><dd id="when"></dd>
+        <dt>需要</dt><dd id="needs"></dd>
+      </dl>
+      <button type="button" class="next" id="next"></button>
+    </div>
+  </div>
+
+  <section>
+    <h2>可以報多少</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">項目</th><th scope="col">上限</th><th scope="col">說明</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">住宿</th><td>每晚 3,000 元</td><td>超過時先取得主管同意</td></tr>
+          <tr><th scope="row">膳食</th><td>每天 600 元</td><td>不必附收據</td></tr>
+          <tr><th scope="row">交通</th><td>實際費用</td><td>附票根或電子收據</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>常見問題</h2>
+    <details><summary>收據不見了怎麼辦？</summary><p>先向店家補開。無法補開時，填寫支出證明單並請主管簽名，每次以 1,000 元為限。</p></details>
+    <details><summary>可以請同事代為送出嗎？</summary><p>不行。申請人要用自己的帳號送出，才能把款項匯入本人的薪資帳戶。</p></details>
+  </section>
+</main>
+<script>
+const steps = [
+  { name: "收好收據", text: "每筆費用都拍照，照片要看得到日期、金額與店名。", who: "出差的人", when: "出差期間", needs: "手機" },
+  { name: "填寫報銷單", text: "在系統選擇這次的出差單，逐筆填入金額並附上照片。", who: "出差的人", when: "回來後 7 天內", needs: "出差單號、收據照片" },
+  { name: "主管核准", text: "主管確認行程與金額。退回時會寫明原因，修改後可以直接重送。", who: "直屬主管", when: "3 個工作天內", needs: "完整的報銷單" },
+  { name: "款項入帳", text: "會計核對後匯入薪資帳戶，並寄出通知信。", who: "會計", when: "核准後 7 個工作天內", needs: "已核准的報銷單" }
+];
+const find = id => document.getElementById(id);
+const buttons = steps.map((step, index) => {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  const number = document.createElement("span");
+  button.type = "button";
+  number.className = "number";
+  number.textContent = index + 1;
+  button.append(number, step.name);
+  button.addEventListener("click", () => show(index));
+  item.append(button);
+  find("steps").append(item);
+  return button;
+});
+let current = 0;
+
+function show(index) {
+  current = index;
+  const step = steps[index];
+  for (const field of ["text", "who", "when", "needs"]) find(field).textContent = step[field];
+  find("title").textContent = step.name;
+  find("next").textContent = index + 1 < steps.length ? `下一步：${steps[index + 1].name}` : "回到第一步";
+  buttons.forEach((button, position) => {
+    if (position === index) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+find("next").addEventListener("click", () => show((current + 1) % steps.length));
+show(0);
+</script>
+</body>
+</html>

@@ -45,6 +45,7 @@ from app.core.untrusted_text import (
 from app.services.conversation_files import ConversationFileError, extension_of
 from app.services.document_processor import DocumentProcessor, DocumentRejected, spend_text
 from app.services.parse_sandbox import run_isolated
+from app.services.slide_text import BODY_SIZES, TITLE_SIZES, set_fitting_size
 from app.services.structured_data import TextBudget
 WEB_PAGE_START = re.compile(r"\s{0,100}(?:<!doctype html|<html)\b", re.IGNORECASE)
 WEB_PAGE_TITLE = re.compile(r"<title>([^<]{1,100})</title", re.IGNORECASE)
@@ -337,8 +338,13 @@ def _build_pdf(content: str) -> bytes:
         return document.tobytes(garbage=3, deflate=True)
 def _build_pptx(slides: List[Dict[str, Any]]) -> bytes:
     presentation = Presentation()
+    template_width = presentation.slide_width
     presentation.slide_width = Inches(13.333)
     presentation.slide_height = Inches(7.5)
+    widening = presentation.slide_width / template_width
+    for shape in presentation.slide_master.placeholders:
+        left, top, width, height = shape.left, shape.top, shape.width, shape.height
+        shape.left, shape.top, shape.width, shape.height = round(left * widening), top, round(width * widening), height
     layout = presentation.slide_layouts[1]
     for spec in slides:
         slide = presentation.slides.add_slide(layout)
@@ -348,6 +354,8 @@ def _build_pptx(slides: List[Dict[str, Any]]) -> bytes:
         for position, bullet in enumerate(spec["bullets"]):
             paragraph = body.paragraphs[0] if position == 0 else body.add_paragraph()
             paragraph.text = bullet
+        set_fitting_size(slide.shapes.title, TITLE_SIZES)
+        set_fitting_size(slide.placeholders[1], BODY_SIZES)
         if spec["notes"]:
             slide.notes_slide.notes_text_frame.text = spec["notes"]
     buffer = io.BytesIO()

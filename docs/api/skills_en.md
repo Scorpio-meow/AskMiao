@@ -15,12 +15,12 @@ Skill content is admin-installed instructions and is not wrapped in `<untrusted_
 
 **Running scripts**: off by default. After an admin turns on the skill's `allow_scripts` with [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings), the agent gets `run_skill_script` (parameters `skill`, `path`, `args`, `stdin`).
 
-> This is **not a sandbox**: scripts run as the backend's OS account, can read any file that account can read, and can reach the network, so enable it only for trusted skills.
+> On Linux, scripts cannot use the network or read the backend's settings and data; other systems have no such limits. Enable it only for trusted skills; see [security design](../security-design_en.md#tool-output-trust-boundary-and-web-restrictions).
 
 - **Approval**: by default every run needs the asking user's approval (see [`POST /api/chat/approvals/{approval_id}`](chat_en.md#post-apichatapprovalsapproval_id)). The exception is a skill with `preapprove_tools` on whose `allowed-tools` lists `run_skill_script`; see "Tool pre-approval" below.
 - **Changing settings**: when an admin disables the skill or turns off its scripts or pre-approval, questions in progress follow the new setting from the next call.
 - **Interpreters**: only `.py` (the backend's Python, run with `-I`), `.sh` (`bash`), and `.js` and `.mjs` (`node`) are run; other extensions, or a missing interpreter on the host, are refused.
-- **Environment**: scripts run in a temporary copy of the skill directory, so the installed skill cannot be modified; environment variables are the same as for [`stdio` MCP subprocesses](mcp_en.md#server-object), and backend settings and keys are not passed.
+- **Environment**: scripts run in a temporary copy of the skill directory, so the installed skill cannot be modified and files they write are deleted afterwards; environment variables are the same as for [`stdio` MCP subprocesses](mcp_en.md#server-object), and backend settings and keys are not passed.
 - **Limits**: the whole process group is killed on timeout; for the time, output, and argument limits see [configuration reference: resource limits](../configuration_en.md#resource-limits).
 - **Result**: `exit_code`, `timed_out`, `duration_seconds`, `stdout`, `stderr`, and `output_truncated`, wrapped as untrusted like external tool results.
 

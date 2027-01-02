@@ -9,13 +9,14 @@ import tempfile
 import threading
 import time
 from datetime import datetime
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple, Union
 from app.core.limits import (
     AGENT_TOOL_RESULT_BUDGET_CHARS,
     CHAT_ATTACHMENT_EXTRACTION_LIMITS,
     MAX_AGENT_KNOWLEDGE_MISSES,
     MAX_AGENT_KNOWLEDGE_SEARCHES,
     MAX_AGENT_TURNS,
+    MAX_EMPTY_CUT_OFF_REPLIES,
     MAX_ATTACHMENT_TEXT_CHARS,
     MAX_RESEARCH_KNOWLEDGE_SEARCHES,
     MAX_RESEARCH_TURNS,
@@ -31,6 +32,7 @@ from app.rag.agent_mode import (
     ASK_USER_TOOL_NAME,
     DELEGATE_TOOL,
     DELEGATE_TOOL_NAME,
+    KEPT_TOOL_RESULTS,
     SUBAGENT_TOOL_NAMES,
     UPDATE_PLAN_TOOL,
     UPDATE_PLAN_TOOL_NAME,
@@ -42,8 +44,17 @@ from app.rag.agent_mode import (
     turn_note,
 )
 from app import prompts
-from app.core.llm_client import LlmEndpoint, chat_completion, hit_output_limit, stream_completion
+from app.core.llm_client import (
+    ANTHROPIC_PROGRESS_KEY,
+    LlmEndpoint,
+    chat_completion,
+    clears_tool_results_on_server,
+    hit_output_limit,
+    stream_completion,
+)
+from app.core.tool_names import IMAGE_ZOOM_TOOL_NAME, MCP_CALL_TOOL_NAME, MCP_TOOL_PREFIX
 from app.rag.file_tools import FILE_TOOL_NAMES
+from app.rag.image_zoom import IMAGE_ZOOM_TOOL, ImageZoom
 from app.services.file_builders import ExtractionBusy, extraction_slots, ocr_slots
 from app.rag.tools import KNOWLEDGE_TOOL_NAMES, WEB_TOOL_NAMES, ResearchToolRegistry
 from app.services.agent_skills import SKILL_NAME_PATTERN
@@ -81,6 +92,11 @@ def parse_arguments(raw_args: Any) -> Dict[str, Any]:
     else:
         args = raw_args or {}
     return args if isinstance(args, dict) else {}
+def called_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    target = arguments.get("name") if name == MCP_CALL_TOOL_NAME else None
+    if isinstance(target, str) and target.startswith(MCP_TOOL_PREFIX):
+        return target, parse_arguments(arguments.get("arguments"))
+    return name, arguments
 def shown_arguments(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if len(json.dumps(arguments, ensure_ascii=False)) <= MAX_STEP_ARGUMENT_CHARS:
         return arguments
@@ -156,6 +172,13 @@ def query_with_attachments(query: str, doc_contexts: List[str]) -> str:
     if not doc_contexts:
         return query
     return "\n\n".join([*doc_contexts, prompts.ATTACHMENT_QUESTION.format(query=query)])
+def tool_result_clearing(messages: List[Dict[str, Any]], endpoint: LlmEndpoint, model_name: str) -> Dict[str, Any]:
+    if clears_tool_results_on_server(endpoint, model_name):
+        return {"kept_tool_results": KEPT_TOOL_RESULTS}
+    clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
+    return {}
+def reply_note(reply: Dict[str, Any]) -> Optional[str]:
+    return turn_note(reply.get("content")) or turn_note(reply.get(ANTHROPIC_PROGRESS_KEY))
 def tool_budget(turns_left: int, searches: Dict[str, int]) -> str:
     items = [prompts.TOOL_BUDGET_TURNS.format(count=turns_left)]
     if "knowledge" in searches:
@@ -242,22 +265,27 @@ class ResearchAgent:
             {"role": "system", "content": prompts.SUBAGENT_SYSTEM_PROMPT.format(max_turns=MAX_SUBAGENT_TURNS)},
             {"role": "user", "content": with_current_time(prompts.SUBAGENT_TASK.format(**task), local_now())},
         ]
+        empty_replies = 0
         for turns_used in range(1, MAX_SUBAGENT_TURNS + 1):
-            clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
             stats: Dict[str, Any] = {}
             reply = await chat_completion(
-                messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort, on_stats=stats.update
+                messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort, on_stats=stats.update,
+                **tool_result_clearing(messages, endpoint, model_name)
             )
             calls = reply.get("tool_calls")
             if not calls:
                 content = await asyncio.to_thread(session.drop_unknown_citations, strip_tool_result_blocks(reply.get("content") or ""))
+                if not content.strip() and hit_output_limit(stats) and empty_replies < MAX_EMPTY_CUT_OFF_REPLIES:
+                    empty_replies += 1
+                    messages.append({"role": "user", "content": prompts.REPLY_CUT_OFF})
+                    continue
                 return content.strip() or prompts.SUBAGENT_EMPTY
             if not session.accepts_reply(reply):
                 messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             messages.append(reply)
             cut_off_call = cut_off_tool_call(calls, stats, endpoint)
-            note = turn_note(reply.get("content"))
+            note = reply_note(reply)
             for call in calls:
                 await asyncio.sleep(0)
                 name = call.get("function", {}).get("name", "")
@@ -301,11 +329,13 @@ class ResearchAgent:
             messages[-1]["content"] += "\n" + tool_budget(MAX_SUBAGENT_TURNS - turns_used, session.remaining_searches()) + session.knowledge_notice()
         else:
             messages.append({"role": "user", "content": prompts.SUBAGENT_TURN_LIMIT.format(limit=MAX_SUBAGENT_TURNS)})
-        clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
         result_filter = ToolResultFilter()
         text = "".join([
             result_filter.feed(chunk)
-            async for chunk in stream_completion(messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort)
+            async for chunk in stream_completion(
+                messages, endpoint=endpoint, model_name=model_name, tools=tools, reasoning_effort=reasoning_effort,
+                **tool_result_clearing(messages, endpoint, model_name)
+            )
         ]) + result_filter.flush()
         return (await asyncio.to_thread(session.drop_unknown_citations, text)).strip() or prompts.SUBAGENT_EMPTY
     async def stream_research(
@@ -423,7 +453,9 @@ class ResearchAgent:
             yield {"event": "attachments_extracted", "data": {"contents": attachment_texts}}
         effective_query = query_with_attachments(query, doc_contexts)
         timed_query = with_current_time(effective_query, local_now())
+        image_zoom = ImageZoom(image_data_urls)
         if image_data_urls:
+            tools_def = [*tools_def, IMAGE_ZOOM_TOOL]
             user_content = [{"type": "text", "text": timed_query}]
             for img_url in image_data_urls:
                 user_content.append({"type": "image_url", "image_url": {"url": img_url}})
@@ -453,19 +485,19 @@ class ResearchAgent:
         turns_used = 0
         turn_limit = MAX_AGENT_TURNS if agent_mode else MAX_RESEARCH_TURNS
         next_step = itertools.count(len(research_trace) + 1).__next__
+        empty_replies = 0
         while True:
             if turns_used >= turn_limit:
                 messages.append({"role": "user", "content": prompts.AGENT_TURN_LIMIT.format(limit=turn_limit) if agent_mode else prompts.ANSWER_NOW})
                 break
-            if agent_mode:
-                clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
+            clearing = tool_result_clearing(messages, endpoint, model_name) if agent_mode else {}
             turns_used += 1
             drafts: asyncio.Queue = asyncio.Queue()
             draft = DraftAnswer(MAX_STEP_NOTE_CHARS)
             turn_stats: Dict[str, Any] = {}
             model_call = asyncio.ensure_future(chat_completion(
                 messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort,
-                on_text=drafts.put_nowait, on_stats=turn_stats.update
+                on_text=drafts.put_nowait, on_stats=turn_stats.update, **clearing
             ))
             relayed = relay(model_call, drafts)
             try:
@@ -502,6 +534,10 @@ class ResearchAgent:
                 else:
                     if draft.shown:
                         yield {"event": "answer_reset", "data": {}}
+                    if hit_output_limit(turn_stats) and empty_replies < MAX_EMPTY_CUT_OFF_REPLIES:
+                        empty_replies += 1
+                        messages.append({"role": "user", "content": prompts.REPLY_CUT_OFF})
+                        continue
                     messages.append({"role": "user", "content": prompts.ANSWER_NOW})
                 break
             if not session.accepts_reply(assistant_msg):
@@ -510,12 +546,14 @@ class ResearchAgent:
                 break
             messages.append(assistant_msg)
             cut_off_call = cut_off_tool_call(tool_calls, turn_stats, endpoint)
-            note = turn_note(assistant_msg.get("content"))
+            note = reply_note(assistant_msg)
             for tc in tool_calls:
                 await asyncio.sleep(0)
                 fn = tc.get("function", {})
-                fn_name = fn.get("name", "")
-                args = with_original_options(parse_arguments(fn.get("arguments", {})), option_values.get(fn_name, {}))
+                requested_name = fn.get("name", "")
+                fn_name, args = called_tool(
+                    requested_name, with_original_options(parse_arguments(fn.get("arguments", {})), option_values.get(requested_name, {}))
+                )
                 if agent_mode and fn_name == UPDATE_PLAN_TOOL_NAME:
                     new_plan, plan_error = (None, prompts.TOOL_CALL_CUT_OFF) if tc is cut_off_call else parse_plan(args)
                     if new_plan is None:
@@ -644,7 +682,10 @@ class ResearchAgent:
                     skipped_status = "cached" if tool_output is not None else skipped_status
                 if tool_output is None:
                     try:
-                        tool_output = await self.tools.execute_tool(fn_name, args, user_id=approval_user_id, conversation_id=conversation_id)
+                        if fn_name == IMAGE_ZOOM_TOOL_NAME:
+                            tool_output = await image_zoom.zoom(approval_user_id, args)
+                        else:
+                            tool_output = await self.tools.execute_tool(fn_name, args, user_id=approval_user_id, conversation_id=conversation_id)
                     except Exception as e:
                         error_id = log_and_get_error_id(logger, f"工具 {fn_name} 執行失敗", e)
                         tool_output = {"error": f"工具執行失敗，請檢查參數格式後再試（錯誤代碼：{error_id}）"}
@@ -675,13 +716,13 @@ class ResearchAgent:
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call_id,
-                    "name": fn_name,
+                    "name": requested_name,
                     "_is_error": "error" in tool_output,
                     "content": prompts.ASK_USER_ANSWER.format(answer=user_answer) if user_answer is not None
                     else session.tool_message_content(fn_name, tool_output)
                 })
             if session.must_answer:
-                messages.append({"role": "user", "content": prompts.ANSWER_NOW})
+                messages += [*image_zoom.pending_messages(), {"role": "user", "content": prompts.ANSWER_NOW}]
                 break
             searches = session.remaining_searches()
             if not offers_web:
@@ -690,15 +731,15 @@ class ResearchAgent:
             if plan and any(item["status"] != "completed" for item in plan):
                 reminder += prompts.PLAN_PROGRESS.format(done=sum(item["status"] == "completed" for item in plan), total=len(plan))
             messages[-1]["content"] += "\n" + reminder
+            messages += image_zoom.pending_messages()
         if not final_answer:
-            if agent_mode:
-                clear_old_tool_results(messages, AGENT_TOOL_RESULT_BUDGET_CHARS)
+            clearing = tool_result_clearing(messages, endpoint, model_name) if agent_mode else {}
             tool_result_filter = ToolResultFilter()
             final_stats: Dict[str, Any] = {}
             try:
                 async for chunk in stream_completion(
                     messages, endpoint=endpoint, model_name=model_name, tools=tools_def, reasoning_effort=reasoning_effort,
-                    on_stats=final_stats.update
+                    on_stats=final_stats.update, **clearing
                 ):
                     text = tool_result_filter.feed(chunk)
                     if text:

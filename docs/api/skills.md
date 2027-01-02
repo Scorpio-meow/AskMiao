@@ -15,12 +15,12 @@
 
 **腳本執行**：預設不執行。管理員以 [`PATCH /api/skills/{skill_id}/settings`](#patch-apiskillsskill_idsettings) 開啟技能的 `allow_scripts` 後，Agent 多出 `run_skill_script`（參數 `skill`、`path`、`args`、`stdin`）。
 
-> 這**不是沙箱**：腳本以後端的系統帳號執行，能讀取該帳號可讀的檔案、也能連上網路，只對信任的技能開啟。
+> 在 Linux 上，腳本不能使用網路，也讀不到後端的設定與資料；其他系統沒有這層限制。只對信任的技能開啟，說明見 [安全設計](../security-design.md#工具輸出信任邊界與聯網限制)。
 
 - **核准**：預設每次執行都需要發問的使用者核准（見 [`POST /api/chat/approvals/{approval_id}`](chat.md#post-apichatapprovalsapproval_id)）。技能開啟 `preapprove_tools` 且 `allowed-tools` 列出 `run_skill_script` 時例外，見下方「工具免核准」。
 - **變更設定**：管理員停用技能，或關閉腳本執行、免核准時，進行中的提問從下一次呼叫起就依新的設定。
 - **直譯器**：只執行 `.py`（後端的 Python，以 `-I` 執行）、`.sh`（`bash`）、`.js` 與 `.mjs`（`node`），主機上沒有對應的直譯器或其他副檔名時拒絕。
-- **執行環境**：在技能目錄的暫存複本中執行，無法修改安裝的技能；環境變數與 [`stdio` MCP 子行程](mcp.md#伺服器物件) 相同，後端的設定與金鑰不會傳入。
+- **執行環境**：在技能目錄的暫存複本中執行，無法修改安裝的技能，寫出的檔案在執行後刪除；環境變數與 [`stdio` MCP 子行程](mcp.md#伺服器物件) 相同，後端的設定與金鑰不會傳入。
 - **上限**：逾時時整個行程群組終止；時間、輸出與參數上限見 [設定參考：資源上限](../configuration.md#資源上限)。
 - **結果**：`exit_code`、`timed_out`、`duration_seconds`、`stdout`、`stderr`、`output_truncated`，與外部工具一樣包上不可信標記。
 

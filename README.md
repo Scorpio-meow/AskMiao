@@ -10,7 +10,7 @@
 
 [繁體中文](README.md) | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-2026.12.3-2563eb?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2027.1.0-2563eb?style=flat)](CHANGELOG.md)
 [![CI](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml/badge.svg?branch=New)](https://github.com/Scorpio-meow/AskMiao/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -20,6 +20,7 @@
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?style=flat&logo=bun&logoColor=white)](https://bun.sh/)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/scorpio-meow/askmiao)](https://m8ven.ai/mcp/scorpio-meow/askmiao?s=readme)
+[![XERJ Corpus Hub 貢獻者](https://hub.xerj.org/contributors/Scorpio-meow/badge.svg)](https://hub.xerj.org/contributors/Scorpio-meow)
 
 [介紹網站](https://scorpio-meow.github.io/AskMiao/) · [快速開始](#快速開始) · [文件導覽](#文件導覽) · [版本變更紀錄](CHANGELOG.md) · [升級指南](docs/upgrading.md)
 
@@ -122,8 +123,9 @@ flowchart LR
 
 - **上傳**：在「AI 工具 → 上傳技能」選資料夾、`.zip` 或單一 `SKILL.md`；`~/.agents/skills` 這類技能集合可以一次裝完，不合規或同名的會略過並列出原因。
 - **載入**：模型先看到技能名稱與描述，啟用後才讀 `SKILL.md`，需要時再讀參考檔。訊息以 `/技能名稱` 開頭可直接指定技能。
-- **腳本**：預設不執行。管理員開啟後，每次執行仍要發問者核准，例外見 [工具呼叫核准](#工具呼叫核准)。腳本以後端的系統帳號執行，**不是沙箱**，只對信任的技能開啟；技能的腳本或資源檔更新後，這項設定會自動關閉。
+- **腳本**：預設不執行。管理員開啟後，每次執行仍要發問者核准，例外見 [工具呼叫核准](#工具呼叫核准)。在 Linux 上，腳本不能上網，也讀不到後端的設定與資料；其他系統沒有這層限制，只對信任的技能開啟。技能的腳本或資源檔更新後，這項設定會自動關閉。
 - **使用範圍**：開放給所有人，或只給指定的帳號。
+- **範例**：[`examples/skills/web-page`](examples/skills/web-page/SKILL.md) 教模型製作單檔網頁，附報告、原型與說明頁三個範本，上傳資料夾就能使用。
 
 ### 工具呼叫核准
 

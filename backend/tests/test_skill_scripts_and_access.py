@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import shutil
+import sys
 import zipfile
 from datetime import datetime
 import pytest
@@ -9,6 +11,8 @@ from fastapi.testclient import TestClient
 from app.api import api_tools, mcp, skills as skills_api
 from app.core.config import settings
 from app.core.jwt_auth import get_current_user_from_token
+from app.core.landlock import landlock_version
+from app.core.script_sandbox import BACKEND_DIR
 from app.core.user_context import get_current_user_id
 from app.models import AgentSkill, CustomApiTool, McpServer, User
 from app.models.database import SessionLocal
@@ -431,3 +435,60 @@ def test_changed_mcp_tools_are_no_longer_trusted_by_skills(env, monkeypatch):
         assert trusted() == {"orders": False, "reader": False}
     finally:
         remove()
+REACH_PY = """import json, os, pathlib, socket, subprocess, sys, tempfile
+outcomes = {}
+def attempt(name, function, *args):
+    try:
+        function(*args)
+        outcomes[name] = "ok"
+    except Exception as e:
+        outcomes[name] = type(e).__name__
+secret, skills, backend = sys.argv[1:4]
+attempt("read secret", lambda: open(secret).read())
+attempt("write outside", lambda: open(secret + ".new", "w"))
+attempt("list skills", os.listdir, skills)
+attempt("read backend", lambda: open(os.path.join(backend, "app", "prompts.py"), encoding="utf-8").read())
+attempt("parent environment", lambda: open(f"/proc/{os.getppid()}/environ", "rb").read())
+attempt("connect", socket.socket, socket.AF_INET, socket.SOCK_STREAM)
+attempt("unix socket", socket.socket, socket.AF_UNIX if hasattr(socket, "AF_UNIX") else -1)
+attempt("write here", lambda: open("note.txt", "w").write("x"))
+attempt("temporary file", lambda: tempfile.NamedTemporaryFile().close())
+attempt("home", lambda: (pathlib.Path(os.environ["HOME"]) / "cache").mkdir())
+attempt("installed package", __import__, "yaml")
+attempt("other program", lambda: subprocess.run([sys.executable, "-c", "pass"], check=True, stdout=subprocess.DEVNULL))
+attempt("nested read", lambda: subprocess.run([sys.executable, "-c", "open(__import__('sys').argv[1])", secret], check=True, stderr=subprocess.DEVNULL))
+print(json.dumps(outcomes))
+"""
+async def run_from_skill(client, scripts, path, *args):
+    response = client.post("/api/skills/upload", files={"file": ("r.zip", make_zip({
+        "SKILL.md": SKILL_MD.replace("script-skill", "reach-skill"), **scripts,
+    }), "application/zip")})
+    assert response.status_code == 200, response.text
+    client.patch(f"/api/skills/{response.json()['skill']['id']}/settings", json={"allow_scripts": True})
+    return await ResearchToolRegistry().execute_tool("run_skill_script", {"skill": "reach-skill", "path": path, "args": list(args)})
+@pytest.mark.anyio
+async def test_scripts_have_their_own_home_and_temporary_directory(env):
+    client, _, _ = env
+    result = await run_from_skill(client, {"scripts/where.py": "import os\nprint(os.path.samefile(os.environ['HOME'], '..'), os.path.samefile(os.environ['TMPDIR'], '..'))\n"}, "scripts/where.py")
+    assert result["stdout"].split() == ["True", "True"], result
+@pytest.mark.anyio
+@pytest.mark.skipif(landlock_version() == 0, reason="需要 Linux 核心的 Landlock")
+async def test_scripts_reach_only_their_own_files(env, tmp_path):
+    client, _, _ = env
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret")
+    result = await run_from_skill(client, {"scripts/reach.py": REACH_PY}, "scripts/reach.py", str(secret), settings.SKILLS_DIR, str(BACKEND_DIR))
+    assert result["exit_code"] == 0, result
+    outcomes = json.loads(result["stdout"])
+    refused = ("read secret", "write outside", "list skills", "read backend", "parent environment", "connect", "unix socket")
+    assert {name: outcomes.pop(name) for name in refused} == dict.fromkeys(refused, "PermissionError")
+    assert outcomes.pop("nested read") == "CalledProcessError"
+    assert set(outcomes.values()) == {"ok"}, outcomes
+    assert not (tmp_path / "secret.txt.new").exists()
+@pytest.mark.anyio
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("bash") is None, reason="需要 Linux 的 bash")
+async def test_shell_scripts_run_inside_the_isolation(env):
+    client, _, _ = env
+    script = "set -e\ncat <<END > made.txt\n$1\nEND\nmkdir sub && cp made.txt sub/ && mv sub/made.txt renamed.txt\nsort renamed.txt | tee /dev/null\ncat /etc/hostname > /dev/null\n"
+    result = await run_from_skill(client, {"scripts/go.sh": script}, "scripts/go.sh", "會議")
+    assert (result["exit_code"], result["stdout"].strip()) == (0, "會議"), result

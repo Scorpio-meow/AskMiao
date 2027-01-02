@@ -37,10 +37,10 @@ export const DEFAULT_TOOLS_METADATA = [
     category: 'web',
     categoryName: '聯網與外部',
     icon: 'language',
-    summary: '當內部知識庫未收錄相關資料時，透過自架的 SearXNG 搜尋公開網路，並自動讀取前幾筆結果的網頁，附上與問題最相關的段落。',
+    summary: '透過自架的 SearXNG 搜尋公開網路，並自動讀取前幾筆結果的網頁，附上與問題最相關的段落。',
     executionMode: '自主呼叫 / 自動讀取前幾筆結果',
     priority: '即時外部資訊優先',
-    triggerTiming: '當詢問外部時事新聞、最新科技動態、或內部知識庫無收錄的外部公開資訊時自動呼叫。',
+    triggerTiming: '當詢問外部公司、時事新聞、最新科技動態等公開資訊，或內部知識庫查不到時自動呼叫，不必先查知識庫。',
     examples: [
       '搜尋目前最新的 AI 技術發展動態',
       '查詢今日最新科技產業時事新聞',

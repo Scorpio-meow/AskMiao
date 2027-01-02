@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app import prompts
 from app.core import safe_yaml
 from app.core.config import settings
+from app.core.script_sandbox import isolated_command
 from app.core.security_logging import log_security_event
 from app.models import AgentSkill
 from app.services.openapi_parser import fit_tool_name
@@ -415,6 +416,7 @@ def script_interpreter(path: PurePosixPath) -> Optional[List[str]]:
     program = {".sh": "bash", ".js": "node", ".mjs": "node"}.get(suffix)
     located = shutil.which(program) if program else None
     return [located] if located else None
+SCRIPT_DIRECTORY_VARS = ("HOME", "TMPDIR", "TEMP", "TMP")
 _script_slots = asyncio.Semaphore(MAX_CONCURRENT_SKILL_SCRIPTS)
 async def _read_capped(stream: asyncio.StreamReader) -> Tuple[str, bool]:
     kept = bytearray()
@@ -454,13 +456,16 @@ async def run_skill_script(
         with tempfile.TemporaryDirectory(prefix="askmiao-skill-") as workdir:
             copy = Path(workdir) / name
             await asyncio.to_thread(shutil.copytree, skill_directory(name), copy, symlinks=False)
+            command, start_directory = isolated_command(
+                [*interpreter, str(copy.joinpath(*path.parts)), *map(str, args)], workdir, str(copy)
+            )
             process = await asyncio.create_subprocess_exec(
-                *interpreter, str(copy.joinpath(*path.parts)), *[str(arg) for arg in args],
+                *command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=build_stdio_env({}),
-                cwd=str(copy),
+                env=build_stdio_env(dict.fromkeys(SCRIPT_DIRECTORY_VARS, workdir)),
+                cwd=start_directory,
                 **PROCESS_GROUP_KWARGS,
             )
             async def communicate():

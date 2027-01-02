@@ -32,6 +32,7 @@
 - [backend/app/services/file_builders.py](backend/app/services/file_builders.py): md、txt、csv、json、docx、xlsx、pptx、pdf 的產生、修改與讀取；`extraction_slots` 與 `ocr_slots` 限制同時處理的檔案數
 - [backend/app/services/chat_generations.py](backend/app/services/chat_generations.py): 正在產生的回答：事件紀錄、接回串流與停止
 - [backend/app/rag/evaluator.py](backend/app/rag/evaluator.py) 與 [backend/scripts/evaluate_retrieval.py](backend/scripts/evaluate_retrieval.py): 檢索評估與相關性門檻校準
+- [backend/app/rag/question_generator.py](backend/app/rag/question_generator.py) 與 [backend/scripts/generate_questions.py](backend/scripts/generate_questions.py): 從知識庫的文件出檢索評估的題目
 - [backend/app/rag/answer_evaluator.py](backend/app/rag/answer_evaluator.py) 與 [backend/scripts/evaluate_answers.py](backend/scripts/evaluate_answers.py): 用真實模型跑完整研究迴圈的答案評估，題組在 `backend/eval/answer_golden.jsonl`
 - [backend/app/rag/agent_evaluator.py](backend/app/rag/agent_evaluator.py) 與 [backend/scripts/evaluate_agent.py](backend/scripts/evaluate_agent.py): 代理模式評估，題組在 `backend/eval/agent_golden.jsonl`
 - [backend/config/domain_profile.json](backend/config/domain_profile.json): 領域詞、記錄日期欄位與摘要備援規則，由 `app/core/domain_profile.py` 嚴格驗證
@@ -70,7 +71,7 @@
 - [backend/app/services/document_processor.py](backend/app/services/document_processor.py) 與 [backend/app/services/pdf_service.py](backend/app/services/pdf_service.py): 文字擷取、PDF OCR、AI 摘要
 - [backend/app/core/landlock.py](backend/app/core/landlock.py) 與 [backend/app/core/seccomp.py](backend/app/core/seccomp.py): 以 Linux Landlock 限制文件解析行程能存取的檔案與行程，以 seccomp 禁止它使用網路
 - [backend/app/services/parse_sandbox.py](backend/app/services/parse_sandbox.py): 以 `run_isolated()` 在獨立行程中解析、預覽與修改文件，超過時間或記憶體上限就強制結束；處理過檔案的行程依 `request_context` 只給同一位使用者用，沒有使用者時用完就結束
-- [backend/app/api/skills.py](backend/app/api/skills.py) 與 [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills 的上傳（zip、`SKILL.md` 或資料夾）、路徑檢查、安裝與 `run_skill_script`（在主機上以後端帳號執行腳本，不是沙箱），見 [docs/api/skills.md](docs/api/skills.md)
+- [backend/app/api/skills.py](backend/app/api/skills.py) 與 [backend/app/services/agent_skills.py](backend/app/services/agent_skills.py): Agent Skills 的上傳（zip、`SKILL.md` 或資料夾）、路徑檢查、安裝與 `run_skill_script`（以後端帳號執行腳本，在 Linux 上限制檔案並禁止網路），見 [docs/api/skills.md](docs/api/skills.md)
 - [backend/app/api/llm_connections.py](backend/app/api/llm_connections.py) 與 [backend/app/services/llm_connections.py](backend/app/services/llm_connections.py): 各帳號的 API 連線與管理員的共用連線；金鑰以 `TOOL_SECRETS_KEY` 加密，非管理員的連線位址經 SSRF 驗證並固定 IP
 - [backend/app/services/mcp_oauth.py](backend/app/services/mcp_oauth.py): 遠端 MCP 伺服器的 OAuth（中繼資料探索、PKCE、動態註冊與 Client ID Metadata Document）；管理員自行填入 client_id 時，以 `client_issuer` 確認授權伺服器
 - [backend/app/services/system_models.py](backend/app/services/system_models.py): 文件摘要與 PDF OCR 的系統模型（存放在 `system_models` 資料表）；`page_ocr()` 讓文件執行緒經主事件迴圈呼叫模型
